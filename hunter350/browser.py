@@ -25,8 +25,122 @@ from .scope import scope_asset_from_api, target_url, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
 
+from .resource_guard import exclusive_memory_stage
+
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
+
+
+def _browser_page_limit(requested: int) -> int:
+    """Hard cap this worker to one active page, regardless of caller settings."""
+    try:
+        return 1 if int(requested) > 0 else 0
+    except (TypeError, ValueError):
+        return 1
+
+
+def _browser_memory_admission() -> tuple[bool, str, dict]:
+    """Require substantial *raw* cgroup headroom before starting Chromium."""
+    from .resource_guard import memory_snapshot
+
+    snapshot = memory_snapshot()
+    limit = snapshot.get("limit_mb")
+    available = snapshot.get("available_mb")
+    if not isinstance(limit, int) or not isinstance(available, int):
+        return False, "CGROUP_MEMORY_METRICS_UNAVAILABLE", snapshot
+    try:
+        configured = int(os.getenv("HUNTER350_BROWSER_MIN_RAW_HEADROOM_MB", "384"))
+    except (TypeError, ValueError):
+        configured = 384
+    configured = max(192, min(configured, 448))
+    required = min(configured, max(192, int(limit * 0.75)))
+    if available < required:
+        return False, f"RAW_HEADROOM_{available}MB_BELOW_{required}MB", snapshot
+    return True, "ADMITTED", snapshot
+
+
+def _browser_process_snapshot() -> dict:
+    """Count Chromium processes without reading command lines or environment."""
+    processes = {}
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return {"pids": [], "count": 0, "available": False}
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry.name}/status", encoding="utf-8") as handle:
+                    name = next((line.split(":", 1)[1].strip()
+                                 for line in handle if line.startswith("Name:")), "")
+                if name.lower() in {"headless_shell", "chromium", "chrome"}:
+                    processes[int(entry.name)] = name
+            except OSError:
+                continue
+    return {"pids": sorted(processes), "count": len(processes), "available": True}
+
+
+def _reap_browser_processes(baseline_pids: set[int], *, timeout: float = 2.0) -> dict:
+    """Wait for Chromium children to exit; terminate only new browser-named PIDs."""
+    deadline = time.monotonic() + max(0.1, timeout)
+    remaining = {}
+    while time.monotonic() < deadline:
+        snapshot = _browser_process_snapshot()
+        remaining = {
+            pid: name for pid, name in _browser_process_details().items()
+            if pid not in baseline_pids
+        }
+        if not remaining:
+            return {"clean": True, "remaining": 0, "terminated": 0}
+        time.sleep(0.05)
+    terminated = 0
+    for pid, name in remaining.items():
+        if name.lower() not in {"headless_shell", "chromium", "chrome"}:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            terminated += 1
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue
+    time.sleep(0.1)
+    for pid, name in remaining.items():
+        if name.lower() not in {"headless_shell", "chromium", "chrome"}:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+    final = _browser_process_details()
+    leftovers = [pid for pid in final if pid not in baseline_pids]
+    return {"clean": not leftovers, "remaining": len(leftovers), "terminated": terminated}
+
+
+def _browser_process_details() -> dict[int, str]:
+    """Return PID/name pairs for Chromium processes, used only during teardown."""
+    snapshot = _browser_process_snapshot()
+    result = {}
+    for pid in snapshot.get("pids", []):
+        try:
+            with open(f"/proc/{pid}/status", encoding="utf-8") as handle:
+                name = next((line.split(":", 1)[1].strip()
+                             for line in handle if line.startswith("Name:")), "")
+            if name:
+                result[pid] = name
+        except OSError:
+            continue
+    return result
+
+
+def _browser_memory_abort_threshold_mb() -> int:
+    """Keep Chromium well below the cgroup ceiling on a 512-MiB worker."""
+    try:
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "220"))
+    except (TypeError, ValueError):
+        configured = 220
+    return max(160, min(configured, 320))
 
 
 def _browser_memory_abort_threshold_mb() -> int:
@@ -54,20 +168,29 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
         memory_state["current_mb"] = snapshot.get("current_mb")
         memory_state["available_mb"] = snapshot.get("available_mb")
         memory_state["effective_current_mb"] = snapshot.get("effective_current_mb")
+        memory_state["limit_mb"] = snapshot.get("limit_mb")
     except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
         memory_state["current_mb"] = None
         memory_state["available_mb"] = None
         memory_state["effective_current_mb"] = None
+        memory_state["limit_mb"] = None
     current = memory_state.get("current_mb")
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
+    limit = memory_state.get("limit_mb")
+    raw_abort_mb = max(1, int(limit) - 192) if isinstance(limit, int) else 320
     if (
-        (effective is not None and effective >= int(memory_state["threshold_mb"]))
-        or (current is not None and current >= 440)
-        or (available is not None and available <= 96)
+        effective is None or current is None or available is None
+        or effective >= int(memory_state["threshold_mb"])
+        or current >= raw_abort_mb
+        or available <= 192
     ):
         memory_state["exceeded"] = True
-        memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
+        memory_state["pressure_reason"] = (
+            "CGROUP_MEMORY_METRICS_UNAVAILABLE"
+            if effective is None or current is None or available is None
+            else "CGROUP_MEMORY_PRESSURE"
+        )
     # Check the active profile periodically rather than walking its files on
     # every request. This is a real per-task storage guard, not only stale-file
     # cleanup; persistent research state is outside this disposable directory.
@@ -248,6 +371,7 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
             "--disable-sync", "--disable-default-apps",
             "--no-first-run", "--no-default-browser-check",
             "--disk-cache-size=16777216", "--media-cache-size=8388608",
+            "--renderer-process-limit=1",
             f"--host-resolver-rules={resolver_rules}",
         ],
     }
@@ -394,6 +518,7 @@ def _stop_healthcheck_process_group(process) -> None:
         pass
 
 
+@exclusive_memory_stage("browser_healthcheck")
 def browser_runtime_healthcheck() -> dict:
     """Check Chromium in an isolated process group and reap any surviving descendants."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
@@ -653,6 +778,7 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
     return pinned_hosts, sorted(set(failed_required_hosts))
 
 
+@exclusive_memory_stage("browser_recon")
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
@@ -700,11 +826,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    try:
-        configured_page_limit = int(os.getenv("HUNTER350_BROWSER_MAX_PAGES", "1"))
-    except (TypeError, ValueError):
-        configured_page_limit = 1
-    page_limit = max(1, min(int(max_pages), max(1, min(configured_page_limit, 3))))
+    # Hard one-page ceiling: caller and environment settings cannot fan out Chromium.
+    page_limit = _browser_page_limit(max_pages)
     if eligible_pages:
         offset %= len(eligible_pages)
     else:
@@ -807,9 +930,23 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "pages_rendered": 0, "endpoints_discovered": 0,
                 "coverage_complete": False, "inventory_digest": inventory_digest,
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
+    admitted, admission_reason, admission_snapshot = _browser_memory_admission()
+    if not admitted:
+        return {"status": "BROWSER_MEMORY_ADMISSION_DENIED",
+                "reason": admission_reason,
+                "cgroup_current_mb": admission_snapshot.get("current_mb"),
+                "cgroup_available_mb": admission_snapshot.get("available_mb"),
+                "required_raw_headroom_mb": min(384, max(192, int((admission_snapshot.get("limit_mb") or 512) * 0.75))),
+                "pages_rendered": 0, "endpoints_discovered": 0,
+                "coverage_complete": False, "inventory_digest": inventory_digest,
+                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
+    browser_baseline = set(_browser_process_snapshot().get("pids", []))
+    browser = None
+    context = None
+    page = None
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
@@ -844,6 +981,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     "current_mb": None,
                     "available_mb": None,
                     "effective_current_mb": None,
+                    "limit_mb": admission_snapshot.get("limit_mb"),
                 }
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
@@ -1046,13 +1184,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         break
                                     # A separate fresh context for each proof run prevents
                                     # reuse of cookies, storage, cache, or page state from recon.
-                                    xss_context_options = {
-                                        "accept_downloads": False, "service_workers": "block",
-                                        "ignore_https_errors": False, "java_script_enabled": True,
-                                    }
-                                    if required_user_agent:
-                                        xss_context_options["user_agent"] = required_user_agent
-                                    xss_context = browser.new_context(**xss_context_options)
+                                    # Reuse the sole anonymous context and page. The canary
+                                    # navigation replaces the recon document; no extra renderer,
+                                    # context, or page is created for proof repetitions.
+                                    xss_context = context
+                                    xss_context.clear_cookies()
                                     xss_context.add_init_script("""
                                         (() => {
                                           try { Object.defineProperty(Document.prototype, 'cookie', {
@@ -1075,7 +1211,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                           document.addEventListener('submit', event => event.preventDefault(), true);
                                         })();
                                     """)
-                                    xss_page = xss_context.new_page()
+                                    xss_page = page
                                     xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                                     xss_requests = {"document": 0, "blocked": 0}
                                     expected_origin_tuple = (
@@ -1114,6 +1250,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             request_counts["blocked"] += 1
                                             route.abort()
 
+                                    xss_page.unroute("**/*")
                                     xss_page.route("**/*", xss_route)
                                     try:
                                         response = xss_page.goto(
@@ -1136,8 +1273,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "blocked_subresource_requests": xss_requests["blocked"],
                                         })
                                     finally:
-                                        xss_page.close()
-                                        xss_context.close()
+                                        # The outer page/context owner closes both once
+                                        # after this single bounded session has completed.
+                                        pass
                                 authorization_evidence = _active_validation_authorization_evidence(
                                     active_validation_guard,
                                 )
@@ -1337,16 +1475,28 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
         try:
-            if "context" in locals():
-                context.close()
-        except Exception:  # noqa: BLE001
+            if page is not None and not page.is_closed():
+                page.close()
+        except Exception:  # noqa: BLE001 - continue teardown after page-close failure
             pass
         try:
-            if "browser" in locals():
+            if context is not None:
+                context.close()
+        except Exception:  # noqa: BLE001 - browser close remains the final fallback
+            pass
+        try:
+            if browser is not None:
                 browser.close()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - Playwright stop below also reaps its driver
             pass
         _cleanup_browser_temp_dir()
+        cleanup = _reap_browser_processes(browser_baseline)
+        print(
+            "Browser process cleanup: "
+            f"baseline={len(browser_baseline)} remaining={cleanup['remaining']} "
+            f"terminated={cleanup['terminated']} clean={cleanup['clean']}",
+            flush=True,
+        )
     next_offset = offset + processed_pages
     cycle_complete = next_offset >= len(eligible_pages)
     if cycle_complete:
