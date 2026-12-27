@@ -368,6 +368,7 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertIn("delta=60MB", output.getvalue())
         self.assertIn("sampled_peak=120MB", output.getvalue())
         self.assertIn("peak_process_rss_top", output.getvalue())
+        self.assertIn("memory_events=", output.getvalue())
 
     def test_serialized_stage_propagates_errors_after_recording_memory(self):
         samples = [
