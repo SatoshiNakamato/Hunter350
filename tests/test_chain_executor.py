@@ -20,7 +20,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [], "coverage_complete": True}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"},
@@ -60,7 +60,7 @@ class ChainExecutorTests(unittest.TestCase):
         calls = []
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [], "coverage_complete": True}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, planned["plans"], validator, delay=0,
@@ -71,12 +71,83 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(len(set(calls)), 260)
 
 
+    def test_positive_check_counter_without_nested_outcome_is_not_revalidated(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "CHECKS_COMPLETED", "checks_run": 1,
+                "coverage_complete": True, "results": [],
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [],
+            validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+        )
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["components_processed"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["components_without_executed_checks"], 1)
+        self.assertEqual(result["pending_components"][0]["status"], "CHECKS_COMPLETED")
+
+    def test_empty_validator_inventory_is_not_counted_as_revalidated(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0,
+                "coverage_complete": True, "results": [],
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+        )
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["components_processed"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["pending_components"][0]["status"], "NO_ELIGIBLE_ENDPOINTS")
+
+    def test_validator_and_nested_statuses_are_reported_separately_from_proof(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "CHECKS_COMPLETED", "checks_run": 1,
+                "coverage_complete": True,
+                "results": [{
+                    "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                    "status": "SKIPPED_NO_OWNED_FIXTURE",
+                    "proof_status": "NOT_PROVEN",
+                }],
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+        )
+        self.assertEqual(result["validator_status_counts"], {"CHECKS_COMPLETED": 1})
+        self.assertEqual(
+            result["nested_status_counts"],
+            {"OWNED_SYNTHETIC_AUTHORIZATION:SKIPPED_NO_OWNED_FIXTURE": 1},
+        )
+        self.assertEqual(result["evidence_package_candidates"], 0)
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["components_processed"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["results"][0]["status"], "COMPONENT_REVALIDATION_INCOMPLETE")
+        self.assertEqual(result["results"][0]["proof_status"], "NOT_PROVEN")
+
     def test_invalid_or_cross_program_components_are_not_dispatched(self):
         calls = []
 
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory)
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": []}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
 
         plans = [
             {"program": "another-program", "components": [{
@@ -232,7 +303,7 @@ class ChainExecutorTests(unittest.TestCase):
             endpoint = inventory["observations"][0]["surface_manifest"]["endpoints"][0]
             calls.append(endpoint["class_hints"])
             return {"status": "CHECKS_COMPLETED", "checks_run": 1,
-                    "results": [], "coverage_complete": True}
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, [], validator,
             component_inventory=components, delay=0,
@@ -252,7 +323,7 @@ class ChainExecutorTests(unittest.TestCase):
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
             return {"status": "CHECKS_COMPLETED", "checks_run": 1,
-                    "results": [], "coverage_complete": True}
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, [], validator,
             component_inventory=components, start_offset=2,
@@ -311,7 +382,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def validator(program, inventory, *, max_checks, delay):
             return {"status": "COMPLETE", "checks_run": 1,
-                    "coverage_complete": True, "results": []}
+                    "coverage_complete": True, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
 
         first = execute_chain_revalidation(
             {"handle": "sample-program"}, [], validator,
@@ -347,7 +418,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def complete(program, inventory, *, max_checks, delay):
             return {"status": "COMPLETE", "checks_run": 1,
-                    "coverage_complete": True, "results": []}
+                    "coverage_complete": True, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
 
         second = execute_chain_revalidation(
             {"handle": "sample-program"}, [], complete,
@@ -409,7 +480,8 @@ class ChainExecutorTests(unittest.TestCase):
             if url.endswith("resource-0"):
                 return {"status": "PARTIAL_DEFERRED", "checks_run": 0, "results": [],
                         "coverage_complete": False, "deferred_endpoints": 1}
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [],
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1,
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}],
                     "coverage_complete": True}
 
         result = execute_chain_revalidation(
@@ -466,7 +538,7 @@ class ChainExecutorTests(unittest.TestCase):
             visited.append(url)
             return {
                 "status": "CHECKS_COMPLETED", "checks_run": 1,
-                "results": [], "coverage_complete": True,
+                "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True,
             }
 
         for _ in range(5):

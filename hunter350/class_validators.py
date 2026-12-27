@@ -11,6 +11,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from .class_proof_contracts import contract_catalog
+from .live_proof_registry import trusted_live_adapter
+
+LIVE_ADAPTER_IDS = {
+    "owned_synthetic_authorization": "owned_synthetic_authorization.v1",
+    "owned_callback_ssrf": "owned_callback_ssrf.v1",
+    "isolated_browser_dom_canary": "isolated_browser_dom_canary.v1",
+}
 
 
 @dataclass(frozen=True)
@@ -188,9 +195,24 @@ def coverage_catalog(program_handle: str = "") -> dict[str, dict[str, Any]]:
                 )
             except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 ready, runtime_status = False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
+        live_adapter_id = LIVE_ADAPTER_IDS.get(spec.adapter or "", "")
+        report_proof_capable = bool(
+            live_adapter_id and trusted_live_adapter(live_adapter_id, name)
+        )
+        report_proof_ready = report_proof_capable and ready
+        capability_gap = (
+            "" if report_proof_ready else
+            "LIVE_PROOF_ADAPTER_NOT_RUNTIME_READY" if report_proof_capable else
+            "FIXTURE_ONLY_NOT_REPORT_PROOF" if spec.mode == "approved_fixture" else
+            "SIGNAL_ONLY_NOT_REPORT_PROOF" if spec.mode in {"bounded_live_signal", "signal_only"} else
+            "NO_TRUSTED_LIVE_PROOF_ADAPTER"
+        )
         catalog[name] = {
             "adapter": spec.adapter,
             "mode": spec.mode,
+            "report_proof_capable": report_proof_capable,
+            "report_proof_ready": report_proof_ready,
+            "capability_gap": capability_gap,
             "status": (
                 "AUTOMATED_SIGNAL_ONLY" if spec.mode == "signal_only"
                 else "AUTOMATED_BOUNDED_PROOF" if spec.mode == "bounded_live_proof"

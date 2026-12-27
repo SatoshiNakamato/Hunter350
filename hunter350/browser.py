@@ -1470,17 +1470,27 @@ def _browser_memory_admission() -> dict:
     effective_available = snapshot.get("effective_available_mb")
     if not isinstance(limit, int) or not isinstance(raw_available, int):
         return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
-    # A 512-MB worker must have at least 384 MB raw headroom before launch.
-    # This bounds the browser's expected allocation while retaining emergency
-    # reserve for Python, the OS and cleanup. Smaller/nonstandard cgroups scale
-    # the requirement proportionally, never below 75% of the limit.
-    required = min(384, max(192, int(limit * 0.75)))
-    if raw_available < required:
-        return {"admitted": False, "reason": f"RAW_HEADROOM_{raw_available}MB_BELOW_{required}MB"}
-    if isinstance(effective_available, int) and effective_available < required:
-        return {"admitted": False, "reason": f"EFFECTIVE_HEADROOM_{effective_available}MB_BELOW_{required}MB"}
+    # The raw counter includes inactive page cache, which can be reclaimed by
+    # the kernel but is not guaranteed to disappear instantly. Keep a separate
+    # hard raw reserve, while using the conservative cache-adjusted estimate for
+    # the larger working-set requirement. Requiring 75% raw headroom caused a
+    # permanent deferral pattern after discovery populated reclaimable cache.
+    raw_required = min(224, max(192, int(limit * 0.46)))
+    effective_required = min(320, max(192, int(limit * 0.65)))
+    if raw_available < raw_required:
+        return {"admitted": False,
+                "reason": f"RAW_HEADROOM_{raw_available}MB_BELOW_{raw_required}MB",
+                "required_raw_headroom_mb": raw_required,
+                "required_effective_headroom_mb": effective_required}
+    if not isinstance(effective_available, int) or effective_available < effective_required:
+        return {"admitted": False,
+                "reason": f"EFFECTIVE_HEADROOM_{effective_available if isinstance(effective_available, int) else 'UNKNOWN'}MB_BELOW_{effective_required}MB",
+                "required_raw_headroom_mb": raw_required,
+                "required_effective_headroom_mb": effective_required}
     return {"admitted": True, "reason": "", "raw_available_mb": raw_available,
-            "effective_available_mb": effective_available, "required_headroom_mb": required}
+            "effective_available_mb": effective_available,
+            "required_raw_headroom_mb": raw_required,
+            "required_effective_headroom_mb": effective_required}
 
 
 @_serialized_browser_service

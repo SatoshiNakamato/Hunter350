@@ -316,7 +316,9 @@ def release_process_memory() -> bool:
         return False
 
 
-def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]:
+def heavy_stage_deferred(
+    stage: str, *, sample: bool = True, raw_floor_mb: int | None = None,
+) -> tuple[bool, str]:
     """Return (deferred, reason) for a heavy stage such as nuclei or browser_recon.
 
     Within a stage's cooldown the answer is cached, so repeated calls in one
@@ -369,7 +371,10 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     # Cache credit never removes the kernel-headroom backstop. This independent
     # raw reserve protects against a sudden allocation spike or non-reclaimable
     # pages being misclassified by a container/runtime.
-    raw_floor = raw_memory_floor_mb()
+    raw_floor = (
+        raw_memory_floor_mb() if raw_floor_mb is None
+        else max(0, min(int(raw_floor_mb), 4096))
+    )
     if raw_floor and raw_available is not None and raw_available < raw_floor:
         reasons.append(
             f"memory_available={raw_available}MB(raw_floor={raw_floor}MB)"

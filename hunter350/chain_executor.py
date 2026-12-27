@@ -113,6 +113,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         if callable(rate_limit_checker) and rate_limit_checker(endpoint, scope_ref):
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "DEFERRED_ASSET_RATE_LIMIT"})
+            retryable_pending = True
             results.append({
                 "endpoint": endpoint, "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
@@ -152,9 +153,30 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             if outcome.get("rate_limited") is True:
                 rate_limited = True
                 retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
+            # A completed empty validator inventory is not a revalidated
+            # component: no request/check ran, so it cannot count as coverage.
+            nested_checks = [
+                row for row in outcome.get("results", [])
+                if isinstance(row, dict)
+            ] if isinstance(outcome.get("results"), list) else []
+            non_execution_prefixes = (
+                "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
+                "NO_", "UNTESTED", "PENDING", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
+            )
+            # A positive aggregate checks_run counter is not enough: malformed
+            # adapters and old callers can report checks without returning any
+            # per-check outcome. Require at least one explicit executed result.
+            executed_checks = [
+                row for row in nested_checks
+                if str(row.get("status") or "").strip()
+                and not str(row.get("status") or "").strip().upper().startswith(
+                    non_execution_prefixes
+                )
+            ]
             is_complete = (
                 outcome.get("coverage_complete") is True
-                and (checks_run > 0 or validator_status == "NO_ELIGIBLE_ENDPOINTS")
+                and checks_run > 0
+                and bool(executed_checks)
             )
             if not is_complete:
                 pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
@@ -206,6 +228,48 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             })
             break
 
+    # Surface nested validator outcomes separately from component coverage.
+    # A completed check is not an independently validated vulnerability.
+    validator_status_counts: dict[str, int] = {}
+    nested_status_counts: dict[str, int] = {}
+    evidence_package_candidates = 0
+    components_with_executed_checks = 0
+    components_without_executed_checks = 0
+    for row in results:
+        validator_status = str(
+            row.get("validator_status") or row.get("status") or "UNKNOWN"
+        ).upper()
+        validator_status_counts[validator_status] = (
+            validator_status_counts.get(validator_status, 0) + 1
+        )
+        nested_rows = row.get("results") if isinstance(row.get("results"), list) else []
+        has_executed_check = any(
+            isinstance(nested, dict)
+            and str(nested.get("status") or "").strip()
+            and not str(nested.get("status") or "").strip().upper().startswith((
+                "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
+                "NO_", "NOT_RUN", "UNTESTED", "PENDING", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
+            ))
+            for nested in nested_rows
+        )
+        if has_executed_check:
+            components_with_executed_checks += 1
+        elif row.get("endpoint") and row.get("scope_reference"):
+            components_without_executed_checks += 1
+        for nested in nested_rows:
+            if not isinstance(nested, dict):
+                continue
+            nested_status = ":".join(filter(None, (
+                str(nested.get("check") or "").upper(),
+                str(nested.get("status") or "").upper(),
+            ))) or "UNKNOWN"
+            nested_status_counts[nested_status] = nested_status_counts.get(nested_status, 0) + 1
+            if (nested.get("proof_status") == "EVIDENCE_CAPTURED"
+                    and isinstance(nested.get("evidence_package"), dict)
+                    and nested.get("fixture_only") is not True
+                    and str(nested.get("proof_origin") or "").upper() != "APPROVED_FIXTURE_ONLY"):
+                evidence_package_candidates += 1
+
     next_offset = offset + processed
     page_clean = (processed == len(page) and not pending and not retryable_pending
                   and not rate_limited)
@@ -239,6 +303,11 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             "cycle_complete": cycle_complete,
         },
         "processed_components": processed,
+        "validator_status_counts": validator_status_counts,
+        "nested_status_counts": nested_status_counts,
+        "evidence_package_candidates": evidence_package_candidates,
+        "components_with_executed_checks": components_with_executed_checks,
+        "components_without_executed_checks": components_without_executed_checks,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "

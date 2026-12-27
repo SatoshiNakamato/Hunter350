@@ -1421,7 +1421,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                               "pages_rendered": 0, "endpoints_discovered": 0,
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
-            browser_deferred, browser_guard_reason = heavy_stage_deferred("browser_recon")
+            browser_deferred, browser_guard_reason = heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=224,
+            )
             pressure = memory_snapshot()
             print(
                 f"Resource guard memory @{handle}: "
@@ -2563,6 +2565,38 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         if edge_row.get("status") == "BLOCKED_AUTHORIZATION":
             auth_reason = str(edge_row.get("authorization_reason") or "AUTHORIZATION_REASON_NOT_REPORTED")
             chain_authorization_reasons[auth_reason] = chain_authorization_reasons.get(auth_reason, 0) + 1
+
+    # Distinguish a configured synthetic fixture from an adapter that can
+    # independently prove a production-target issue and pass the report gate.
+    from .class_validators import coverage_catalog
+    capability_catalog = coverage_catalog(handle)
+    report_proof_ready_classes = sorted(
+        name for name, item in capability_catalog.items()
+        if item.get("report_proof_ready") is True
+    )
+    report_proof_capable_classes = sorted(
+        name for name, item in capability_catalog.items()
+        if item.get("report_proof_capable") is True
+    )
+    fixture_configured_classes = sorted(
+        name for name, item in capability_catalog.items()
+        if item.get("mode") == "approved_fixture" and item.get("runtime_ready") is True
+    )
+    capability_gaps = [
+        f"{name}:{item.get('capability_gap') or 'UNKNOWN'}"
+        for name, item in sorted(capability_catalog.items())
+        if item.get("report_proof_ready") is not True
+    ]
+    print(
+        f"Live proof capability inventory for @{handle}: "
+        f"classes={len(capability_catalog)}; "
+        f"report_proof_capable={len(report_proof_capable_classes)}; "
+        f"report_proof_ready={len(report_proof_ready_classes)}; "
+        f"fixture_classes_configured={len(fixture_configured_classes)}; "
+        f"ready_classes={report_proof_ready_classes or 'none'}; "
+        f"gaps={capability_gaps or 'none'}.",
+        flush=True,
+    )
     print(
         f"Chain component inventory for @{handle}: "
         f"plans={len(chain_plans)}; "
@@ -2570,9 +2604,12 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"component_cycle_complete={chain_execution.get('cycle_complete') is True}; "
         f"component_revalidation={chain_execution.get('status', 'none')}; "
         f"components_revalidated={chain_execution.get('components_revalidated', 0)}; "
+        f"components_with_executed_checks={chain_execution.get('components_with_executed_checks', 0)}; "
+        f"components_without_executed_checks={chain_execution.get('components_without_executed_checks', 0)}; "
         f"pending_components={len(chain_execution.get('pending_components') or [])}; "
         f"validator_statuses={chain_execution.get('validator_status_counts') or 'none'}; "
         f"nested_statuses={chain_execution.get('nested_status_counts') or 'none'}; "
+        f"proof_package_candidates={chain_execution.get('evidence_package_candidates', 0)}; "
         f"live_validation={live_validation.get('status', 'none')}; "
         f"persisted_independent_proofs={len(persisted_component_proofs)}.",
         flush=True,
