@@ -39,17 +39,17 @@ from .program_library import (
 from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
+    exclusive_memory_stage,
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
     raw_memory_floor_mb,
     serialized_memory_stage,
-    exclusive_memory_stage,
 )
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
 
-# Surface discovery shares the same one-at-a-time memory budget as other services.
+# Discovery and other bounded services share slots; Chromium owns the exclusive slot.
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
 
