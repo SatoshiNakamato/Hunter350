@@ -345,6 +345,7 @@ def _browser_runtime_healthcheck_local() -> dict:
                 playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
             )
             version = str(browser.version)
+            page = None
             try:
                 # Exercise real Chromium navigation locally; this data URL
                 # makes no request to any program or third-party service.
@@ -376,7 +377,11 @@ def _browser_runtime_healthcheck_local() -> dict:
                     "sandbox_requested": True,
                 }
             finally:
-                browser.close()
+                try:
+                    if page is not None:
+                        page.close()
+                finally:
+                    browser.close()
         return {
             "status": "READY", "version": version,
             "startup_navigation_probe": "LOCAL_DATA_URL_OK",
