@@ -1,0 +1,92 @@
+"""Hard 512-MiB browser resource budget and teardown regression tests."""
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from hunter350 import browser, resource_guard
+
+
+class BrowserResourceLimitTests(unittest.TestCase):
+    def test_page_limit_is_hard_capped_at_one(self):
+        self.assertEqual(browser._browser_page_limit(3), 1)
+        self.assertEqual(browser._browser_page_limit(1), 1)
+        self.assertEqual(browser._browser_page_limit(0), 0)
+
+    def test_512mb_admission_requires_384mb_of_raw_headroom(self):
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "limit_mb": 512, "current_mb": 69, "available_mb": 443,
+            "effective_current_mb": 69, "effective_available_mb": 443,
+        }):
+            admitted, reason, snapshot = browser._browser_memory_admission()
+        self.assertTrue(admitted)
+        self.assertEqual(reason, "ADMITTED")
+        self.assertEqual(snapshot["available_mb"], 443)
+
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "limit_mb": 512, "current_mb": 130, "available_mb": 382,
+            "effective_current_mb": 80, "effective_available_mb": 432,
+        }):
+            admitted, reason, _snapshot = browser._browser_memory_admission()
+        self.assertFalse(admitted)
+        self.assertEqual(reason, "RAW_HEADROOM_382MB_BELOW_384MB")
+
+    def test_512mb_runtime_abort_triggers_with_192mb_raw_headroom(self):
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 220,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "limit_mb": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "limit_mb": 512, "current_mb": 320, "available_mb": 192,
+            "effective_current_mb": 200, "effective_available_mb": 312,
+        }):
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertTrue(state["exceeded"])
+        self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
+
+    def test_missing_runtime_memory_metrics_abort_closed(self):
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 220,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "limit_mb": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "limit_mb": 512, "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+        }):
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_METRICS_UNAVAILABLE")
+
+    def test_browser_process_cleanup_reports_no_new_chromium_processes(self):
+        with patch("hunter350.browser._browser_process_details", return_value={}):
+            cleanup = browser._reap_browser_processes({101, 102}, timeout=0.1)
+        self.assertEqual(cleanup, {"clean": True, "remaining": 0, "terminated": 0})
+
+    def test_exclusive_browser_tasks_never_overlap_each_other(self):
+        coordinator = resource_guard._StageCoordinator()
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+
+        def browser_task():
+            nonlocal active, peak
+            with coordinator.slot(exclusive=True):
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.03)
+                with lock:
+                    active -= 1
+
+        workers = [threading.Thread(target=browser_task) for _ in range(3)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=2)
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertEqual(peak, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
