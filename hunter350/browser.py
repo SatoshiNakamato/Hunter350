@@ -470,47 +470,50 @@ def _browser_runtime_healthcheck_local() -> dict:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as playwright:
-            browser = _launch_chromium(
-                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
-            )
-            version = str(browser.version)
             try:
-                # Exercise real Chromium navigation locally; this data URL
-                # makes no request to any program or third-party service.
-                page = browser.new_page()
-                page.goto(
-                    "data:text/html,<title>Hunter350%20local%20probe</title>"
-                    "<main id='hunter350-probe'>ready</main>",
-                    wait_until="domcontentloaded",
-                    timeout=5000,
+                browser = _launch_chromium(
+                    playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
                 )
-                probe_ok = (
-                    page.title() == "Hunter350 local probe"
-                    and page.locator("#hunter350-probe").inner_text() == "ready"
-                )
-                if not probe_ok:
+                version = str(browser.version)
+                try:
+                    # Exercise real Chromium navigation locally; this data URL
+                    # makes no request to any program or third-party service.
+                    page = browser.new_page()
+                    page.goto(
+                        "data:text/html,<title>Hunter350%20local%20probe</title>"
+                        "<main id='hunter350-probe'>ready</main>",
+                        wait_until="domcontentloaded",
+                        timeout=5000,
+                    )
+                    probe_ok = (
+                        page.title() == "Hunter350 local probe"
+                        and page.locator("#hunter350-probe").inner_text() == "ready"
+                    )
+                    if not probe_ok:
+                        return {
+                            "status": "BROWSER_NAVIGATION_PROBE_FAILED",
+                            "version": version,
+                            "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
+                            "sandbox_requested": True,
+                        }
+                except Exception as probe_exc:  # noqa: BLE001 - local browser probe failure is diagnostic only
                     return {
                         "status": "BROWSER_NAVIGATION_PROBE_FAILED",
                         "version": version,
                         "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
+                        "error_type": type(probe_exc).__name__,
+                        "error_detail": " ".join(str(probe_exc).split())[:500],
                         "sandbox_requested": True,
                     }
-            except Exception as probe_exc:  # noqa: BLE001 - local browser probe failure is diagnostic only
-                return {
-                    "status": "BROWSER_NAVIGATION_PROBE_FAILED",
-                    "version": version,
-                    "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
-                    "error_type": type(probe_exc).__name__,
-                    "error_detail": " ".join(str(probe_exc).split())[:500],
-                    "sandbox_requested": True,
-                }
+                finally:
+                    browser.close()
+            return {
+                "status": "READY", "version": version,
+                "startup_navigation_probe": "LOCAL_DATA_URL_OK",
+                "sandbox_requested": True,
+            }
             finally:
-                browser.close()
-        return {
-            "status": "READY", "version": version,
-            "startup_navigation_probe": "LOCAL_DATA_URL_OK",
-            "sandbox_requested": True,
-        }
+                session_cleanup = _close_browser_session(page, context, browser)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         try:
             from playwright.sync_api import sync_playwright
@@ -989,6 +992,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         flush=True,
     )
     cleanup = {"clean": True, "remaining": 0, "terminated": 0}
+    session_cleanup = {
+        "page_closed": True, "context_closed": True,
+        "browser_closed": True, "clean": True,
+    }
     browser = None
     context = None
     page = None
@@ -1528,7 +1535,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
-        session_cleanup = _close_browser_session(page, context, browser)
         _cleanup_browser_temp_dir()
         process_cleanup = _reap_browser_processes(browser_baseline)
         cleanup = {**process_cleanup, **session_cleanup}
