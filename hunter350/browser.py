@@ -148,9 +148,8 @@ def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
 
 def _safe_browser_error_detail(value: object) -> str:
     """Keep actionable browser errors without persisting target URLs or query tokens."""
-    detail = re.sub(r"https?://[^\\s\\\"'<>]+", "<url>", str(value or ""))
-    return " ".join(detail.replace("\\r", " ").replace("\\n", " ").split())[:160]
-
+    detail = re.sub(r"https?://[^\s\"'<>]+", "<url>", str(value or ""))
+    return " ".join(detail.replace("\r", " ").replace("\n", " ").split())[:160]
 
 def _browser_memory_abort_result(seed_url: str, memory_state: dict) -> dict:
     """Normalize memory-pressure aborts, including navigation errors from route.abort()."""
