@@ -1,4 +1,5 @@
 """Tests for the hardened Chromium launch path and failure diagnostics."""
+import os
 import shlex
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
     _browser_memory_abort_result,
+    _browser_memory_admission,
     _browser_memory_abort_threshold_mb,
     _browser_process_counts,
     _browser_memory_pressure,
@@ -26,7 +28,6 @@ from hunter350.browser import (
     browser_runtime_preflight,
 )
 from hunter350.resource_guard import memory_snapshot
-from hunter350.browser import _browser_memory_admission as _browser_memory_admission_for_test
 
 
 class BrowserRuntimeTests(unittest.TestCase):
@@ -309,7 +310,7 @@ class BrowserRuntimeTests(unittest.TestCase):
         """Run named browser/driver stand-ins under the 512-MB cgroup and reap them."""
         snapshot = memory_snapshot()
         self.assertEqual(snapshot.get("limit_mb"), 512)
-        self.assertTrue(_browser_memory_admission_for_test())
+        self.assertTrue(_browser_memory_admission())
 
         sleep_binary = shutil.which("sleep")
         if not sleep_binary:
