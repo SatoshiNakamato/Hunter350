@@ -252,6 +252,8 @@ def _cleanup_browser_temp_dir() -> None:
     except Exception:  # noqa: BLE001 - reclamation is best-effort only
         pass
 
+
+
 def _browser_process_counts() -> dict[str, int]:
     """Count browser-related processes without reading command lines or arguments."""
     counts = {"headless_shell": 0, "chrome": 0, "node": 0}
