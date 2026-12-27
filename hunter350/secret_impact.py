@@ -128,6 +128,7 @@ def _send(
             status = int(getattr(response, "status", 200) or 200)
     except HTTPError as exc:
         status = int(exc.code)
+        exc.close()
     except Exception as exc:  # noqa: BLE001 - transport boundary
         return {"status": -1, "error": _redact(f"{type(exc).__name__}: {exc}", value)[:160]}
     # Do not read response bodies: even a GET response may contain customer data.
