@@ -544,7 +544,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 10)
         self.assertTrue(result["request_budget_exhausted"])
         self.assertFalse(result["coverage_complete"])
-    def test_http_only_in_scope_endpoint_is_not_sent_by_https_validator(self):
+    def test_domain_scope_http_discovery_is_upgraded_before_https_validation(self):
         scan = {"observations": [{
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
@@ -564,9 +564,12 @@ class LiveValidationPaginationTests(unittest.TestCase):
                            return_value=[domain_asset])
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
-        self.assertEqual(result["checks_run"], 0)
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSUPPORTED_SCHEME")
+        self.assertGreater(result["checks_run"], 0)
+        self.assertTrue(result["coverage_complete"])
+        self.assertNotIn(
+            "SKIPPED_UNSUPPORTED_SCHEME",
+            {row.get("status") for row in result["results"]},
+        )
 
     def test_options_only_endpoint_remains_available_for_safe_cors_check(self):
         scan = {"observations": [{
