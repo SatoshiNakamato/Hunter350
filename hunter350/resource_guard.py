@@ -403,12 +403,52 @@ def serialized_memory_stage(name: str):
                 before = memory_snapshot()
                 started = time.monotonic()
                 error_type = "none"
+                stop_sampling = threading.Event()
+                peak = {
+                    "current_mb": before.get("current_mb"),
+                    "file_cache_mb": before.get("file_cache_mb", 0),
+                    "anon_mb": before.get("memory_stat_mb", {}).get("anon", 0),
+                    "processes": {
+                        int(row["pid"]): dict(row)
+                        for row in process_memory_top(8)
+                    },
+                }
+
+                def sample_stage_memory() -> None:
+                    while not stop_sampling.wait(0.5):
+                        snapshot = memory_snapshot()
+                        current = snapshot.get("current_mb")
+                        if isinstance(current, int):
+                            peak["current_mb"] = max(
+                                current, peak["current_mb"] or 0
+                            )
+                        for key in ("file_cache_mb",):
+                            value = snapshot.get(key)
+                            if isinstance(value, int):
+                                peak[key] = max(value, peak.get(key, 0))
+                        anon = snapshot.get("memory_stat_mb", {}).get("anon")
+                        if isinstance(anon, int):
+                            peak["anon_mb"] = max(anon, peak.get("anon_mb", 0))
+                        for row in process_memory_top(8):
+                            pid = int(row["pid"])
+                            previous = peak["processes"].get(pid)
+                            if previous is None or int(row["rss_mb"]) > int(previous["rss_mb"]):
+                                peak["processes"][pid] = dict(row)
+
+                sampler = threading.Thread(
+                    target=sample_stage_memory,
+                    name=f"h350-memory-{stage[:24]}",
+                    daemon=True,
+                )
+                sampler.start()
                 try:
                     return function(*args, **kwargs)
                 except BaseException as exc:
                     error_type = type(exc).__name__
                     raise
                 finally:
+                    stop_sampling.set()
+                    sampler.join(timeout=1.0)
                     release_process_memory()
                     after = memory_snapshot()
                     before_mb = before.get("current_mb")
@@ -416,13 +456,21 @@ def serialized_memory_stage(name: str):
                     delta = (after_mb - before_mb
                              if isinstance(before_mb, int) and isinstance(after_mb, int)
                              else "unknown")
+                    peak_processes = sorted(
+                        peak["processes"].values(),
+                        key=lambda row: int(row["rss_mb"]),
+                        reverse=True,
+                    )[:6]
                     print(
                         f"Memory stage [{stage}]: elapsed={time.monotonic() - started:.1f}s; "
                         f"cgroup_before={before_mb}MB; cgroup_after={after_mb}MB; "
-                        f"delta={delta}MB; peak={after.get('memory_peak_mb')}MB; "
+                        f"delta={delta}MB; sampled_peak={peak.get('current_mb')}MB; "
+                        f"peak_file_cache={peak.get('file_cache_mb')}MB; "
+                        f"peak_anon={peak.get('anon_mb')}MB; "
                         f"limit={after.get('limit_mb')}MB; "
                         f"available={after.get('available_mb')}MB; "
-                        f"process_rss_top={process_memory_top(4)}; error={error_type}.",
+                        f"peak_process_rss_top={peak_processes}; "
+                        f"process_rss_after={process_memory_top(4)}; error={error_type}.",
                         flush=True,
                     )
         return measured
