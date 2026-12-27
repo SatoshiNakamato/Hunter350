@@ -45,7 +45,7 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
 
 
 class BrowserConcurrencyTests(unittest.TestCase):
-    def test_second_browser_task_is_rejected_while_first_owns_session(self):
+    def test_second_browser_task_waits_until_first_finishes(self):
         entered = threading.Event()
         release = threading.Event()
 
@@ -61,13 +61,33 @@ class BrowserConcurrencyTests(unittest.TestCase):
             )
             first.start()
             self.assertTrue(entered.wait(timeout=2))
-            second = browser.run_browser_recon({}, {})
-            self.assertEqual(second["status"], "BROWSER_TASK_ALREADY_RUNNING")
+            second_result = []
+            second = threading.Thread(
+                target=lambda: second_result.append(browser.run_browser_recon({}, {}))
+            )
+            second.start()
+            self.assertTrue(second.is_alive())
+            self.assertEqual(entered.is_set(), True)
             release.set()
             first.join(timeout=5)
+            second.join(timeout=5)
 
         self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
         self.assertEqual(first_result, [{"status": "COMPLETED"}])
+        self.assertEqual(second_result, [{"status": "COMPLETED"}])
+
+    def test_all_chromium_entrypoints_share_the_serial_queue(self):
+        for service in (
+            browser.run_browser_recon,
+            browser.browser_runtime_healthcheck,
+            browser.browser_runtime_preflight,
+            browser._browser_runtime_healthcheck_local,
+        ):
+            self.assertTrue(
+                hasattr(service, "__wrapped__"),
+                f"{service.__name__} must use the shared Chromium queue",
+            )
 
 
 @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
