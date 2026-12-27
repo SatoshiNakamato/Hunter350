@@ -32,12 +32,9 @@ class BrowserResourceLimitTests(unittest.TestCase):
 
     def test_process_snapshot_counts_live_browser_and_driver_pids(self):
         class FakeScandir:
-            def __enter__(self):
+            def __iter__(self):
                 return iter([type("Entry", (), {"name": value})()
                              for value in ("101", "102", "103", "self")])
-
-            def __exit__(self, *_args):
-                return False
 
         statuses = {
             "101": "Name:\theadless_shell\nState:\tS (sleeping)\n",
