@@ -1422,7 +1422,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             ),
                                             "impact_statement": (
                                                 "The endpoint executed attacker-controlled markup in the page's origin "
-                                                "in two independent isolated-browser runs. A user who opens a crafted "
+                                                "in two independent navigation repetitions in the same isolated browser context. A user who opens a crafted "
                                                 "URL may therefore execute attacker-supplied script in that page origin; "
                                                 "no victim data was accessed during validation."
                                             ),
@@ -1432,7 +1432,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                 f"Open the in-scope endpoint with a unique inert SVG DOM-marker canary in parameter {param}.",
                                                 "Observe the data-h350-xss DOM attribute being set to the unique token.",
                                                 "Repeat with a new token and confirm the marker again.",
-                                                "Confirm both executions occur on the exact expected origin in a fresh anonymous browser context.",
+                                                "Confirm both executions occur on the exact expected origin in the same anonymous context after cookies are cleared.",
                                             ],
                                             "request_count": len(passes), "repetition_count": len(passes),
                                             "scope_checked_at": datetime.now(UTC).isoformat(),
