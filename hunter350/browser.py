@@ -218,6 +218,27 @@ def _cleanup_browser_temp_dir() -> None:
     except Exception:  # noqa: BLE001 - reclamation is best-effort only
         pass
 
+def _browser_process_counts() -> dict[str, int]:
+    """Count browser-related processes without reading command lines or arguments."""
+    counts = {"headless_shell": 0, "chrome": 0, "node": 0}
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return counts
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry.name}/comm", encoding="utf-8") as handle:
+                    name = handle.read().strip()
+            except OSError:
+                continue
+            if name in counts:
+                counts[name] += 1
+    return counts
+
+
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
     allowed = {
@@ -360,6 +381,7 @@ def _browser_runtime_healthcheck_local() -> dict:
             "status": "READY", "version": version,
             "startup_navigation_probe": "LOCAL_DATA_URL_OK",
             "sandbox_requested": True,
+            "browser_process_counts_after": _browser_process_counts(),
         }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         try:
@@ -409,7 +431,7 @@ def browser_runtime_healthcheck() -> dict:
         for key in (
             "PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH",
             "FONTCONFIG_PATH", "PLAYWRIGHT_BROWSERS_PATH",
-            "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+            "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HUNTER350_CGROUP_ROOT",
         )
         if os.environ.get(key)
     }
