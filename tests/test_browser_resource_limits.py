@@ -2,7 +2,7 @@
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from hunter350 import browser, resource_guard
 
@@ -85,10 +85,10 @@ class BrowserResourceLimitTests(unittest.TestCase):
         self.assertGreaterEqual(kill.call_count, 1)
 
     def test_session_teardown_closes_page_context_and_browser(self):
-        page = unittest.mock.Mock()
+        page = Mock()
         page.is_closed.side_effect = [False, True]
-        context = unittest.mock.Mock()
-        browser_instance = unittest.mock.Mock()
+        context = Mock()
+        browser_instance = Mock()
         cleanup = browser._close_browser_session(page, context, browser_instance)
         page.close.assert_called_once_with()
         context.close.assert_called_once_with()
