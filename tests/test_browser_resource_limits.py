@@ -39,9 +39,9 @@ class BrowserResourceLimitTests(unittest.TestCase):
                 return False
 
         statuses = {
-            "101": "Name:\\theadless_shell\\nState:\\tS (sleeping)\\n",
-            "102": "Name:\\tnode\\nState:\\tS (sleeping)\\n",
-            "103": "Name:\\tchrome\\nState:\\tZ (zombie)\\n",
+            "101": "Name:\theadless_shell\nState:\tS (sleeping)\n",
+            "102": "Name:\tnode\nState:\tS (sleeping)\n",
+            "103": "Name:\tchrome\nState:\tZ (zombie)\n",
         }
 
         def fake_open(path, encoding=None):
@@ -145,11 +145,11 @@ class BrowserResourceLimitTests(unittest.TestCase):
         self.assertTrue(cleanup["clean"])
 
     def test_session_teardown_continues_when_page_close_raises(self):
-        page = unittest.mock.Mock()
+        page = Mock()
         page.is_closed.return_value = False
         page.close.side_effect = RuntimeError("page close failed")
-        context = unittest.mock.Mock()
-        browser_instance = unittest.mock.Mock()
+        context = Mock()
+        browser_instance = Mock()
         cleanup = browser._close_browser_session(page, context, browser_instance)
         context.close.assert_called_once_with()
         browser_instance.close.assert_called_once_with()
