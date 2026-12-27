@@ -1465,7 +1465,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                 }
                         except _BrowserMemoryPressure:
                             raise
-                        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                        except Exception as exc:  # fail-closed external boundary; caller records status
                             if memory_state.get("exceeded") is True:
                                 raise _BrowserMemoryPressure() from exc
                             xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
