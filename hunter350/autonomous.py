@@ -2573,6 +2573,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"pending_components={len(chain_execution.get('pending_components') or [])}; "
         f"validator_statuses={chain_execution.get('validator_status_counts') or 'none'}; "
         f"nested_statuses={chain_execution.get('nested_status_counts') or 'none'}; "
+        f"proof_package_candidates={chain_execution.get('evidence_package_candidates', 0)}; "
         f"live_validation={live_validation.get('status', 'none')}; "
         f"persisted_independent_proofs={len(persisted_component_proofs)}.",
         flush=True,
