@@ -161,7 +161,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             ] if isinstance(outcome.get("results"), list) else []
             non_execution_prefixes = (
                 "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
-                "NO_", "NOT_RUN", "UNTESTED", "PENDING", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
+                "NO_", "UNTESTED", "PENDING", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
             )
             # A positive aggregate checks_run counter is not enough: malformed
             # adapters and old callers can report checks without returning any
