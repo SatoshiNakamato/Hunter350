@@ -5,7 +5,10 @@ import unittest
 from pathlib import Path
 
 from hunter350 import browser
-from hunter350.autonomous import _browser_work_cycle_complete, _safe_browser_error_detail
+from hunter350.autonomous import (
+    _browser_work_cycle_complete,
+    _safe_browser_error_detail,
+)
 
 
 class BrowserWorkCycleCoverageTests(unittest.TestCase):
