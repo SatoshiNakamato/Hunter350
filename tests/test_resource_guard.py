@@ -418,6 +418,7 @@ class ResourceGuardTests(unittest.TestCase):
         dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
         dockerfile = dockerfile_path.read_text(encoding="utf-8")
         for setting in (
+            "HUNTER350_BROWSER_TEMP_MAX_MB=96",
             "HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=260",
             "HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=192",
             "HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=160",
