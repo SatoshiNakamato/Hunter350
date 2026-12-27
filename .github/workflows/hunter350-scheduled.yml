@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Discover configured public programs, run a manual hunt, or test SMTP"
+        description: "List local program folders, run a manual hunt, or test SMTP"
         required: true
         default: "discover"
         type: choice
@@ -66,7 +66,7 @@ jobs:
       - name: Test SMTP configuration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
-      - name: Discover public bounty programs
+      - name: List enabled operator-supplied local program folders
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'discover' }}
         run: python -m hunter350 --discover
       - name: Run sequential program research (manual fallback)
