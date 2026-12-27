@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
+    _browser_memory_abort_result,
     _browser_memory_abort_threshold_mb,
     _browser_memory_pressure,
-    _browser_memory_abort_result,
     _browser_runtime_healthcheck_local,
     _browser_temp_max_bytes,
     _browser_temp_over_limit,
