@@ -1530,9 +1530,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     finally:
         session_cleanup = _close_browser_session(page, context, browser)
         _cleanup_browser_temp_dir()
-        cleanup = _reap_browser_processes(browser_baseline)
-        cleanup.update(session_cleanup)
-        cleanup["clean"] = cleanup["clean"] and session_cleanup["clean"]
+        process_cleanup = _reap_browser_processes(browser_baseline)
+        cleanup = {**process_cleanup, **session_cleanup}
+        cleanup["clean"] = process_cleanup["clean"] and session_cleanup["clean"]
         if not cleanup["clean"]:
             page_results.append({
                 "status": "BROWSER_PROCESS_CLEANUP_FAILED",
