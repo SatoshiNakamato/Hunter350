@@ -14,8 +14,11 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import wraps
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .program_library import fetch_structured_scopes
@@ -28,14 +31,46 @@ from .surface import _hints
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
 
+# All Chromium operations share one process-wide FIFO queue. The worker
+# orchestrator is a single process and owns/reaps each browser subprocess.
+_BROWSER_SERVICE_CONDITION = threading.Condition()
+_BROWSER_SERVICE_NEXT_TICKET = 0
+_BROWSER_SERVICE_SERVING_TICKET = 0
+
+
+@contextmanager
+def _browser_service_slot():
+    """Acquire the single Chromium slot in FIFO order and always release it."""
+    global _BROWSER_SERVICE_NEXT_TICKET, _BROWSER_SERVICE_SERVING_TICKET
+    with _BROWSER_SERVICE_CONDITION:
+        ticket = _BROWSER_SERVICE_NEXT_TICKET
+        _BROWSER_SERVICE_NEXT_TICKET += 1
+        while ticket != _BROWSER_SERVICE_SERVING_TICKET:
+            _BROWSER_SERVICE_CONDITION.wait()
+    try:
+        yield
+    finally:
+        with _BROWSER_SERVICE_CONDITION:
+            _BROWSER_SERVICE_SERVING_TICKET += 1
+            _BROWSER_SERVICE_CONDITION.notify_all()
+
+
+def _serialized_browser_service(function):
+    """Queue a complete browser service, including subprocess cleanup."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with _browser_service_slot():
+            return function(*args, **kwargs)
+    return wrapped
+
 
 def _browser_memory_abort_threshold_mb() -> int:
     """Keep Chromium below the effective-memory ceiling on a 512-MiB worker."""
     try:
-        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "260"))
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "192"))
     except (TypeError, ValueError):
-        configured = 260
-    return max(256, min(configured, 400))
+        configured = 192
+    return max(160, min(configured, 256))
 
 
 class _BrowserMemoryPressure(RuntimeError):
@@ -54,17 +89,21 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
         memory_state["current_mb"] = snapshot.get("current_mb")
         memory_state["available_mb"] = snapshot.get("available_mb")
         memory_state["effective_current_mb"] = snapshot.get("effective_current_mb")
+        memory_state["effective_available_mb"] = snapshot.get("effective_available_mb")
     except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
         memory_state["current_mb"] = None
         memory_state["available_mb"] = None
         memory_state["effective_current_mb"] = None
+        memory_state["effective_available_mb"] = None
     current = memory_state.get("current_mb")
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
     if (
         (effective is not None and effective >= int(memory_state["threshold_mb"]))
-        or (current is not None and current >= 440)
-        or (available is not None and available <= 96)
+        or (current is not None and current >= 320)
+        or (available is not None and available <= 160)
+        or (memory_state.get("effective_available_mb") is not None
+            and memory_state["effective_available_mb"] <= 192)
     ):
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
@@ -213,6 +252,29 @@ def _cleanup_browser_temp_dir() -> None:
     except Exception:  # noqa: BLE001 - reclamation is best-effort only
         pass
 
+
+
+def _browser_process_counts() -> dict[str, int]:
+    """Count browser-related processes without reading command lines or arguments."""
+    counts = {"headless_shell": 0, "chrome": 0, "node": 0}
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return counts
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry.name}/comm", encoding="utf-8") as handle:
+                    name = handle.read().strip()
+            except OSError:
+                continue
+            if name in counts:
+                counts[name] += 1
+    return counts
+
+
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
     allowed = {
@@ -243,6 +305,7 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
         "chromium_sandbox": True,
         "env": _browser_process_env(),
         "args": [
+            "--renderer-process-limit=1",
             "--disable-dev-shm-usage", "--disable-gpu",
             "--disable-background-networking", "--disable-extensions",
             "--disable-sync", "--disable-default-apps",
@@ -307,6 +370,7 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
     }
 
 
+@_serialized_browser_service
 def _browser_runtime_healthcheck_local() -> dict:
     """Run the actual Chromium launch probe in a short-lived child process."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
@@ -318,6 +382,7 @@ def _browser_runtime_healthcheck_local() -> dict:
                 playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
             )
             version = str(browser.version)
+            page = None
             try:
                 # Exercise real Chromium navigation locally; this data URL
                 # makes no request to any program or third-party service.
@@ -349,11 +414,16 @@ def _browser_runtime_healthcheck_local() -> dict:
                     "sandbox_requested": True,
                 }
             finally:
-                browser.close()
+                try:
+                    if page is not None:
+                        page.close()
+                finally:
+                    browser.close()
         return {
             "status": "READY", "version": version,
             "startup_navigation_probe": "LOCAL_DATA_URL_OK",
             "sandbox_requested": True,
+            "browser_process_counts_after": _browser_process_counts(),
         }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         try:
@@ -394,6 +464,7 @@ def _stop_healthcheck_process_group(process) -> None:
         pass
 
 
+@_serialized_browser_service
 def browser_runtime_healthcheck() -> dict:
     """Check Chromium in an isolated process group and reap any surviving descendants."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
@@ -403,7 +474,7 @@ def browser_runtime_healthcheck() -> dict:
         for key in (
             "PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH",
             "FONTCONFIG_PATH", "PLAYWRIGHT_BROWSERS_PATH",
-            "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+            "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "HUNTER350_CGROUP_ROOT",
         )
         if os.environ.get(key)
     }
@@ -458,6 +529,7 @@ def browser_runtime_healthcheck() -> dict:
                 process.wait()
 
 
+@_serialized_browser_service
 def browser_runtime_preflight() -> dict:
     """Check Playwright and its Chromium executable without launching Chromium.
 
@@ -653,7 +725,7 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
     return pinned_hosts, sorted(set(failed_required_hosts))
 
 
-def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
+def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     # Initialize before every early/normal branch; ordinary page responses do not
@@ -700,11 +772,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    try:
-        configured_page_limit = int(os.getenv("HUNTER350_BROWSER_MAX_PAGES", "1"))
-    except (TypeError, ValueError):
-        configured_page_limit = 1
-    page_limit = max(1, min(int(max_pages), max(1, min(configured_page_limit, 3))))
+    page_limit = 1  # One page maximum per browser session on the 512-MB worker.
     if eligible_pages:
         offset %= len(eligible_pages)
     else:
@@ -748,6 +816,17 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "cycle_complete": not observations,
             "inventory_digest": inventory_digest, "next_offset": 0,
             "candidate_pages": len(observations), "processed_pages": 0,
+        }
+
+    admission = _browser_memory_admission()
+    if not admission["admitted"]:
+        return {
+            "status": "RESOURCE_GUARD_DEFERRED",
+            "reason": admission["reason"],
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "coverage_complete": False, "inventory_digest": inventory_digest,
+            "next_offset": offset, "candidate_pages": len(eligible_pages),
+            "processed_pages": 0,
         }
 
     try:
@@ -1044,15 +1123,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     ))
                                     if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
-                                    # A separate fresh context for each proof run prevents
-                                    # reuse of cookies, storage, cache, or page state from recon.
-                                    xss_context_options = {
-                                        "accept_downloads": False, "service_workers": "block",
-                                        "ignore_https_errors": False, "java_script_enabled": True,
-                                    }
-                                    if required_user_agent:
-                                        xss_context_options["user_agent"] = required_user_agent
-                                    xss_context = browser.new_context(**xss_context_options)
+                                    # Reuse the sole anonymous context and sole page. Clear
+                                    # cookies and install the stricter proof sandbox before the
+                                    # next navigation; never fan out another Chromium renderer.
+                                    context.clear_cookies()
+                                    page.unroute("**/*", route_request)
+                                    xss_context = context
                                     xss_context.add_init_script("""
                                         (() => {
                                           try { Object.defineProperty(Document.prototype, 'cookie', {
@@ -1075,7 +1151,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                           document.addEventListener('submit', event => event.preventDefault(), true);
                                         })();
                                     """)
-                                    xss_page = xss_context.new_page()
+                                    xss_page = page
                                     xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                                     xss_requests = {"document": 0, "blocked": 0}
                                     expected_origin_tuple = (
@@ -1136,8 +1212,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "blocked_subresource_requests": xss_requests["blocked"],
                                         })
                                     finally:
-                                        xss_page.close()
-                                        xss_context.close()
+                                        xss_page.unroute("**/*", xss_route)
                                 authorization_evidence = _active_validation_authorization_evidence(
                                     active_validation_guard,
                                 )
@@ -1381,3 +1456,38 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         ),
         "forms_submitted": 0, "write_requests_allowed": 0,
     }
+
+
+def _browser_memory_admission() -> dict:
+    """Require a large raw reserve before Chromium starts; unknown cgroups fail closed."""
+    try:
+        from .resource_guard import memory_snapshot
+        snapshot = memory_snapshot()
+    except Exception as exc:  # noqa: BLE001 - no unmeasured browser launch
+        return {"admitted": False, "reason": f"CGROUP_MEMORY_SAMPLE_FAILED:{type(exc).__name__}"}
+    limit = snapshot.get("limit_mb")
+    raw_available = snapshot.get("available_mb")
+    effective_available = snapshot.get("effective_available_mb")
+    if not isinstance(limit, int) or not isinstance(raw_available, int):
+        return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
+    # A 512-MB worker must have at least 384 MB raw headroom before launch.
+    # This bounds the browser's expected allocation while retaining emergency
+    # reserve for Python, the OS and cleanup. Smaller/nonstandard cgroups scale
+    # the requirement proportionally, never below 75% of the limit.
+    required = min(384, max(192, int(limit * 0.75)))
+    if raw_available < required:
+        return {"admitted": False, "reason": f"RAW_HEADROOM_{raw_available}MB_BELOW_{required}MB"}
+    if isinstance(effective_available, int) and effective_available < required:
+        return {"admitted": False, "reason": f"EFFECTIVE_HEADROOM_{effective_available}MB_BELOW_{required}MB"}
+    return {"admitted": True, "reason": "", "raw_available_mb": raw_available,
+            "effective_available_mb": effective_available, "required_headroom_mb": required}
+
+
+@_serialized_browser_service
+def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
+                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
+    """Queue browser reconnaissance behind every other Chromium service."""
+    return _run_browser_recon_locked(
+        program, scan_result, max_pages=max_pages,
+        start_offset=start_offset, cursor_digest=cursor_digest,
+    )

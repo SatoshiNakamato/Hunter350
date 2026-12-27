@@ -1,6 +1,10 @@
 """Tests for the hardened Chromium launch path and failure diagnostics."""
+import os
+import shlex
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -9,7 +13,9 @@ from unittest.mock import MagicMock, patch
 from hunter350.browser import (
     _browser_memory_abort_result,
     _browser_memory_abort_threshold_mb,
+    _browser_memory_admission,
     _browser_memory_pressure,
+    _browser_process_counts,
     _browser_runtime_healthcheck_local,
     _browser_temp_max_bytes,
     _browser_temp_over_limit,
@@ -21,16 +27,17 @@ from hunter350.browser import (
     browser_runtime_healthcheck,
     browser_runtime_preflight,
 )
+from hunter350.resource_guard import memory_snapshot
 
 
 class BrowserRuntimeTests(unittest.TestCase):
     def test_browser_memory_abort_threshold_is_bounded(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(_browser_memory_abort_threshold_mb(), 260)
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 192)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "999"}):
-            self.assertEqual(_browser_memory_abort_threshold_mb(), 400)
-        with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 160)
 
     def test_browser_error_detail_redacts_target_urls_and_query_tokens(self):
         detail = _safe_browser_error_detail(
@@ -298,6 +305,66 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertEqual(result["status"], "BROWSER_HEALTHCHECK_TIMEOUT")
         self.assertGreaterEqual(killpg.call_count, 1)
         process.wait.assert_called_once()
+
+    def test_512mb_browser_process_budget_and_process_group_cleanup(self):
+        """Count browser/driver processes under a simulated 512-MB cgroup and reap them."""
+        mib = 1024 * 1024
+        with tempfile.TemporaryDirectory() as temporary:
+            for filename, value in (
+                ("memory.current", 64 * mib),
+                ("memory.max", 512 * mib),
+                ("memory.stat", (
+                    f"anon {32 * mib}\\nfile 0\\ninactive_file 0\\n"
+                    "active_file 0\\nshmem 0\\nslab_reclaimable 0\\n"
+                )),
+                ("memory.events", "low 0\\nhigh 0\\nmax 0\\noom 0\\noom_kill 0\\n"),
+            ):
+                with open(os.path.join(temporary, filename), "w", encoding="utf-8") as handle:
+                    handle.write(str(value) if isinstance(value, int) else value)
+
+            with patch.dict("os.environ", {"HUNTER350_CGROUP_ROOT": temporary}):
+                snapshot = memory_snapshot()
+                self.assertEqual(snapshot.get("limit_mb"), 512)
+                self.assertTrue(_browser_memory_admission())
+
+                baseline = _browser_process_counts()
+                def named_process(name):
+                    return (
+                        "import ctypes,time; "
+                        f"ctypes.CDLL(None).prctl(15, b'{name}', 0, 0, 0); "
+                        "time.sleep(30)"
+                    )
+
+                command = " ".join((
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(named_process('headless_shell'))} &",
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(named_process('headless_shell'))} &",
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(named_process('node'))} &",
+                    "wait",
+                ))
+                process = subprocess.Popen(
+                    ["/bin/sh", "-c", command],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                peak = dict(baseline)
+                try:
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        current = _browser_process_counts()
+                        for name in peak:
+                            peak[name] = max(peak[name], current[name])
+                        if (peak["headless_shell"] - baseline["headless_shell"] >= 2
+                                and peak["node"] - baseline["node"] >= 1):
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(peak["headless_shell"] - baseline["headless_shell"], 2)
+                    self.assertEqual(peak["node"] - baseline["node"], 1)
+                finally:
+                    _stop_healthcheck_process_group(process)
+                    process.wait(timeout=3)
+
+                self.assertEqual(_browser_process_counts(), baseline)
 
     def test_healthcheck_process_group_cleanup_escalates_to_kill(self):
         process = SimpleNamespace(pid=4321)
