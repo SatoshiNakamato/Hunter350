@@ -107,7 +107,7 @@ def _reap_browser_processes(baseline_pids: set[int], *, timeout: float = 2.0) ->
             continue
     time.sleep(0.1)
     for pid, name in remaining.items():
-        if name.lower() not in {"headless_shell", "chromium", "chrome"}:
+        if name.lower() not in {"headless_shell", "chromium", "chrome", "node"}:
             continue
         try:
             os.kill(pid, signal.SIGKILL)
@@ -1218,7 +1218,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                    def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts, memory=memory_state):
                                         request = request or route.request
                                         if not guard() or active_guard is None or not active_guard():
                                             request_counts["blocked"] += 1
@@ -1243,6 +1243,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             and request_counts["document"] == 0
                                         )
                                         if safe_document and _pace_scoped_request(request.url, scoped_assets):
+                                            if _browser_memory_pressure(memory):
+                                                request_counts["blocked"] += 1
+                                                route.abort()
+                                                return
                                             request_counts["document"] += 1
                                             route.continue_()
                                         else:
@@ -1256,6 +1260,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             test_url, wait_until="domcontentloaded",
                                             timeout=NAVIGATION_TIMEOUT_MS,
                                         )
+                                        if _browser_memory_pressure(memory_state):
+                                            raise _BrowserMemoryPressure()
                                         observed_token = xss_page.evaluate(
                                             "() => document.documentElement.getAttribute('data-h350-xss')"
                                         )
@@ -1314,15 +1320,15 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "and set a DOM-only marker on the expected origin."
                                         ),
                                         "technical_details": (
-                                            "Two independent GET requests used unique DOM-only canaries. "
-                                            "The isolated Playwright context had no researcher session or credentials. "
-                                            "The handler only set a document attribute; it did not access cookies, "
-                                            "storage, dialogs, or external resources."
+                                            "Two GET requests used unique DOM-only canaries in the same bounded anonymous "
+                                            "context and page. Cookies were cleared before the canary runs; document cookie "
+                                            "and storage APIs, dialogs, forms, and external network APIs were disabled. "
+                                            "The handler only set a document attribute."
                                         ),
                                         "preconditions": [
                                             "The exact endpoint and parameter were present in the observed in-scope inventory.",
                                             "Current program eligibility and exact structured scope were refreshed immediately before the canary.",
-                                            "The browser used a fresh anonymous isolated context with no account session.",
+                                            "The browser used one anonymous context; cookies were cleared before canary navigation and storage APIs were disabled.",
                                         ],
                                         "impact_boundaries": [
                                             "Execution was demonstrated only in the researcher's isolated anonymous browser.",
@@ -1405,6 +1411,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         }],
                                     } if confirmed else None),
                                 }
+                        except _BrowserMemoryPressure:
+                            raise
                         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                             xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
                                           "proof_status": "NOT_PROVEN"}
