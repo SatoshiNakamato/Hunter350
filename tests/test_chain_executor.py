@@ -71,6 +71,34 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(len(set(calls)), 260)
 
 
+    def test_validator_and_nested_statuses_are_reported_separately_from_proof(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "CHECKS_COMPLETED", "checks_run": 1,
+                "coverage_complete": True,
+                "results": [{
+                    "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                    "status": "SKIPPED_NO_OWNED_FIXTURE",
+                    "proof_status": "NOT_PROVEN",
+                }],
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+        )
+        self.assertEqual(result["validator_status_counts"], {"CHECKS_COMPLETED": 1})
+        self.assertEqual(
+            result["nested_status_counts"],
+            {"OWNED_SYNTHETIC_AUTHORIZATION:SKIPPED_NO_OWNED_FIXTURE": 1},
+        )
+        self.assertEqual(result["evidence_package_candidates"], 0)
+        self.assertEqual(result["components_revalidated"], 1)
+        self.assertEqual(result["results"][0]["proof_status"], "NOT_PROVEN")
+
     def test_invalid_or_cross_program_components_are_not_dispatched(self):
         calls = []
 
