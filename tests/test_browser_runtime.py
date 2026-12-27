@@ -12,6 +12,7 @@ from hunter350.browser import (
     _browser_memory_pressure,
     _browser_runtime_healthcheck_local,
     _browser_temp_max_bytes,
+    _safe_browser_error_detail,
     _browser_temp_over_limit,
     _chromium_launch_options,
     _directory_size_at_least,
@@ -30,6 +31,14 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 400)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
+
+    def test_browser_error_detail_redacts_target_urls_and_query_tokens(self):
+        detail = _safe_browser_error_detail(
+            "Navigation failed at https://scope.invalid/private?token=secret"
+        )
+        self.assertIn("Navigation failed", detail)
+        self.assertNotIn("scope.invalid", detail)
+        self.assertNotIn("token=secret", detail)
 
     def test_browser_memory_abort_result_preserves_pressure_reason(self):
         result = _browser_memory_abort_result("https://scope.invalid/", {
