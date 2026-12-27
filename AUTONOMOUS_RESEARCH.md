@@ -122,7 +122,7 @@ Static JavaScript review may identify strings that resemble API keys, tokens, or
 
 - Record the public script URL, version/hash, minimal redacted code location, and credential fingerprint (for example, a short prefix/suffix or hash); never publish or email the full secret.
 - Determine whether the value is explicitly designed for public/browser use (such as a restricted publishable key) or is a server-side secret. Check vendor documentation and owner-provided context where available.
-- Validate only through a vendor-supported, non-invasive metadata or self-test operation, and only when the program authorizes it. Use a researcher-owned provider account/project or a vendor disclosure channel. Do not enumerate customer resources, read customer data, make billable calls, change configuration, or attempt privilege escalation.
+- Never send the exposed credential to a third-party provider API. Seek owner/vendor confirmation of its status and privileges. If a controlled test is needed, use a synthetic tenant/project and credentials explicitly issued for that test; do not use the leaked production credential.
 - If the credential is confirmed live, report its likely privilege and exposure path, request owner/vendor confirmation or rotation, and preserve only redacted evidence. Do not use a leaked credential to access customer data to make the report appear more severe.
 - Demonstrate downstream impact with an owner-controlled test project, synthetic records, a provider test mode, or a written vendor confirmation. If no safe proof path exists, report the credential exposure as an unverified lead with clear limitations rather than claiming customer-data compromise.
 
