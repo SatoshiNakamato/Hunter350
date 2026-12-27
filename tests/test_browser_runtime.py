@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from hunter350.browser import (
     _browser_memory_abort_threshold_mb,
     _browser_memory_pressure,
+    _browser_memory_abort_result,
     _browser_runtime_healthcheck_local,
     _browser_temp_max_bytes,
     _browser_temp_over_limit,
@@ -29,6 +30,15 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 400)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
+
+    def test_browser_memory_abort_result_preserves_pressure_reason(self):
+        result = _browser_memory_abort_result("https://scope.invalid/", {
+            "current_mb": 440, "threshold_mb": 260,
+            "pressure_reason": "BROWSER_TEMP_STORAGE_LIMIT",
+        })
+        self.assertEqual(result["status"], "BROWSER_MEMORY_PRESSURE_ABORTED")
+        self.assertEqual(result["abort_reason"], "BROWSER_TEMP_STORAGE_LIMIT")
+        self.assertEqual(result["cgroup_current_mb"], 440)
 
     def test_browser_memory_pressure_aborts_at_cgroup_threshold(self):
         state = {"safe_requests": 1, "threshold_mb": 400, "exceeded": False}
