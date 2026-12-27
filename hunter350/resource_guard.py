@@ -17,6 +17,7 @@ import gc
 import os
 import threading
 import time
+from contextlib import contextmanager
 from functools import wraps
 
 
@@ -385,22 +386,82 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     return True, reason
 
 
-_STAGE_LOCK = threading.RLock()
+class _StageCoordinator:
+    """Fair shared/exclusive gate for bounded-memory research stages.
+
+    Shared slots allow independent low-memory work to overlap. An exclusive
+    browser stage blocks new shared work while queued and waits for all current
+    shared work to drain. This is process-local by design: the worker runs one
+    orchestrator process; subprocesses are owned and reaped by their stage.
+    """
+
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._active_shared = 0
+        self._exclusive_active = False
+        self._exclusive_waiters = 0
+
+    @staticmethod
+    def _shared_limit() -> int:
+        return _int_setting("HUNTER350_RESOURCE_GUARD_CONCURRENT_SLOTS", 3, 1, 8)
+
+    def _shared_memory_admitted(self) -> bool:
+        """Keep a raw cgroup reserve; fail back to one slot if usage is unknown."""
+        available = memory_snapshot().get("available_mb")
+        if not isinstance(available, int):
+            return self._active_shared == 0
+        floor = _int_setting(
+            "HUNTER350_RESOURCE_GUARD_SHARED_RAW_FLOOR_MB", 96, 0, 4096
+        )
+        return not floor or available >= floor
+
+    @contextmanager
+    def slot(self, *, exclusive: bool):
+        with self._condition:
+            if exclusive:
+                self._exclusive_waiters += 1
+                try:
+                    while self._exclusive_active or self._active_shared:
+                        self._condition.wait()
+                    self._exclusive_active = True
+                finally:
+                    self._exclusive_waiters -= 1
+            else:
+                while (
+                    self._exclusive_active
+                    or self._exclusive_waiters
+                    or self._active_shared >= self._shared_limit()
+                    or not self._shared_memory_admitted()
+                ):
+                    self._condition.wait(timeout=1.0)
+                self._active_shared += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                if exclusive:
+                    self._exclusive_active = False
+                else:
+                    self._active_shared = max(0, self._active_shared - 1)
+                self._condition.notify_all()
 
 
-def serialized_memory_stage(name: str):
-    """Run one memory-heavy service at a time and attribute its RSS/cgroup delta.
+_STAGE_COORDINATOR = _StageCoordinator()
 
-    The worker is normally single-threaded, but the lock also prevents future
-    threaded callers from overlapping browser, AI, or validator stages. The
-    before/after samples identify which stage retains or allocates memory.
+
+def _memory_stage(name: str, *, exclusive: bool):
+    """Run a scheduled stage and attribute its RSS/cgroup delta.
+
+    Shared stages may overlap within the configured slot and raw-headroom limits;
+    exclusive stages (Chromium) drain and block all shared slots. The before/after
+    samples identify which stage retains or allocates memory.
     """
     stage = str(name or "unknown")[:64]
 
     def decorate(function):
         @wraps(function)
         def measured(*args, **kwargs):
-            with _STAGE_LOCK:
+            with _STAGE_COORDINATOR.slot(exclusive=exclusive):
                 before = memory_snapshot()
                 started = time.monotonic()
                 error_type = "none"
@@ -514,3 +575,13 @@ def serialized_memory_stage(name: str):
                     )
         return measured
     return decorate
+
+
+def serialized_memory_stage(name: str):
+    """Measure a low-memory stage that may share bounded execution slots."""
+    return _memory_stage(name, exclusive=False)
+
+
+def exclusive_memory_stage(name: str):
+    """Measure a memory-dominant stage that must run without other managed work."""
+    return _memory_stage(name, exclusive=True)

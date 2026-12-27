@@ -2,6 +2,8 @@
 import io
 import os
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -345,6 +347,7 @@ class ResourceGuardTests(unittest.TestCase):
 
     def test_serialized_stage_logs_memory_delta_and_returns_result(self):
         samples = [
+            {"current_mb": 90, "memory_peak_mb": 90, "limit_mb": 512, "available_mb": 422},
             {"current_mb": 120, "memory_peak_mb": 150, "limit_mb": 512, "available_mb": 392,
              "memory_events": {"oom": 1, "oom_kill": 0}},
             {"current_mb": 180, "memory_peak_mb": 190, "limit_mb": 512, "available_mb": 332,
@@ -379,6 +382,7 @@ class ResourceGuardTests(unittest.TestCase):
 
     def test_serialized_stage_propagates_errors_after_recording_memory(self):
         samples = [
+            {"current_mb": 90, "memory_peak_mb": 90, "limit_mb": 512, "available_mb": 422},
             {"current_mb": 100, "memory_peak_mb": 100, "limit_mb": 512, "available_mb": 412},
             {"current_mb": 110, "memory_peak_mb": 110, "limit_mb": 512, "available_mb": 402},
         ]
@@ -397,6 +401,96 @@ class ResourceGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expected test failure"):
                 service()
         self.assertIn("error=ValueError", output.getvalue())
+
+    def test_unknown_memory_headroom_limits_shared_work_to_one_slot(self):
+        coordinator = resource_guard._StageCoordinator()
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "available_mb": None,
+        }):
+            self.assertTrue(coordinator._shared_memory_admitted())
+            coordinator._active_shared = 1
+            self.assertFalse(coordinator._shared_memory_admitted())
+
+    def test_shared_stages_can_run_concurrently_with_a_bounded_slot_count(self):
+        active = 0
+        peak = 0
+        state_lock = threading.Lock()
+        barrier = threading.Barrier(2)
+
+        @resource_guard.serialized_memory_stage("shared_test_service")
+        def service():
+            nonlocal active, peak
+            with state_lock:
+                active += 1
+                peak = max(peak, active)
+            barrier.wait(timeout=2)
+            time.sleep(0.02)
+            with state_lock:
+                active -= 1
+
+        with (
+            patch.dict(os.environ, {"HUNTER350_RESOURCE_GUARD_CONCURRENT_SLOTS": "2"}),
+            patch("hunter350.resource_guard.memory_snapshot", return_value={
+                "current_mb": 100, "memory_peak_mb": 100, "limit_mb": 512,
+                "available_mb": 412, "memory_events": {}, "memory_stat_mb": {},
+            }),
+            patch("hunter350.resource_guard.release_process_memory"),
+            patch("hunter350.resource_guard.process_memory_top", return_value=[]),
+        ):
+            workers = [threading.Thread(target=service) for _ in range(2)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=3)
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertEqual(peak, 2)
+
+    def test_exclusive_stage_waits_for_shared_work_and_blocks_new_shared_work(self):
+        shared_started = threading.Event()
+        release_shared = threading.Event()
+        exclusive_started = threading.Event()
+        late_shared_started = threading.Event()
+
+        @resource_guard.serialized_memory_stage("shared_before_browser")
+        def shared_service():
+            shared_started.set()
+            release_shared.wait(timeout=3)
+
+        @resource_guard.exclusive_memory_stage("exclusive_browser")
+        def browser_service():
+            exclusive_started.set()
+            time.sleep(0.02)
+
+        @resource_guard.serialized_memory_stage("shared_after_browser")
+        def late_shared_service():
+            late_shared_started.set()
+
+        with (
+            patch("hunter350.resource_guard.memory_snapshot", return_value={
+                "current_mb": 100, "memory_peak_mb": 100, "limit_mb": 512,
+                "available_mb": 412, "memory_events": {}, "memory_stat_mb": {},
+            }),
+            patch("hunter350.resource_guard.release_process_memory"),
+            patch("hunter350.resource_guard.process_memory_top", return_value=[]),
+        ):
+            first = threading.Thread(target=shared_service)
+            first.start()
+            self.assertTrue(shared_started.wait(timeout=1))
+            exclusive = threading.Thread(target=browser_service)
+            exclusive.start()
+            time.sleep(0.05)
+            self.assertFalse(exclusive_started.is_set())
+            late = threading.Thread(target=late_shared_service)
+            late.start()
+            time.sleep(0.05)
+            self.assertFalse(late_shared_started.is_set())
+            release_shared.set()
+            for worker in (first, exclusive, late):
+                worker.join(timeout=3)
+
+        self.assertTrue(all(not worker.is_alive() for worker in (first, exclusive, late)))
+        self.assertTrue(exclusive_started.is_set())
+        self.assertTrue(late_shared_started.is_set())
 
     def test_surface_discovery_batches_are_small_and_hard_capped(self):
         from hunter350.engine import _surface_batch_limits

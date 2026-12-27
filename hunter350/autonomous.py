@@ -39,6 +39,7 @@ from .program_library import (
 from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
+    exclusive_memory_stage,
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
@@ -48,7 +49,7 @@ from .resource_guard import (
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
 
-# Surface discovery shares the same one-at-a-time memory budget as other services.
+# Discovery and other bounded services share slots; Chromium owns the exclusive slot.
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
 
@@ -1306,7 +1307,7 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
     return outcome
 
 
-@serialized_memory_stage("browser_recon")
+@exclusive_memory_stage("browser_recon")
 def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int,
                                    phase: str = "browser_recon") -> dict:

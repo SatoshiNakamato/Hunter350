@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ from hunter350.upstream_tools import (
     _domain_in_scope,
     _katana_scope_regex,
     _run,
+    enrich_scoped_asset,
     run_passive_amass,
     tool_status,
 )
@@ -206,6 +208,29 @@ class UpstreamToolTests(unittest.TestCase):
                 with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
                     _run("amass", ["enum"], monitored_output_path=output.name)
             killpg.assert_called_once()
+
+    def test_bounded_inventory_adapters_run_concurrently(self):
+        barrier = threading.Barrier(3)
+        def adapter_result(name, **_kwargs):
+            barrier.wait(timeout=2)
+            return {"status": "COMPLETED", "source": name}
+
+        with (
+            patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/tool"),
+            patch("hunter350.upstream_tools.run_httpx_inventory",
+                  side_effect=lambda *args, **kwargs: adapter_result("httpx", **kwargs)),
+            patch("hunter350.upstream_tools.run_tlsx_inventory",
+                  side_effect=lambda *args, **kwargs: adapter_result("tlsx", **kwargs)),
+            patch("hunter350.upstream_tools.run_katana_crawl",
+                  side_effect=lambda *args, **kwargs: adapter_result("katana", **kwargs)),
+        ):
+            result = enrich_scoped_asset(self.domain, {}, delay_seconds=0.2)
+
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(
+            {name: row["status"] for name, row in result["tools"].items()},
+            {"httpx": "COMPLETED", "tlsx": "COMPLETED", "katana": "COMPLETED"},
+        )
 
     def test_amass_output_file_is_size_checked_before_reading(self):
         def write_oversized_output(_name, args, **_kwargs):
