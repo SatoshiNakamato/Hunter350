@@ -146,6 +146,12 @@ def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
     return total > limit_bytes
 
 
+def _safe_browser_error_detail(value: object) -> str:
+    """Keep actionable browser errors without persisting target URLs or query tokens."""
+    detail = re.sub(r"https?://[^\\s\\\"'<>]+", "<url>", str(value or ""))
+    return " ".join(detail.replace("\\r", " ").replace("\\n", " ").split())[:160]
+
+
 def _browser_memory_abort_result(seed_url: str, memory_state: dict) -> dict:
     """Normalize memory-pressure aborts, including navigation errors from route.abort()."""
     return {
@@ -1308,7 +1314,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     else:
                         page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
                                              "error_type": type(exc).__name__,
-                                             "error": str(exc)[:180]})
+                                             "error": _safe_browser_error_detail(exc)})
                 finally:
                     page.close()
                 if page_results:
@@ -1324,7 +1330,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             browser.close()
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
-                "error": str(exc)[:180],
+                "error": _safe_browser_error_detail(exc),
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
                 "pages": page_results, "coverage_complete": False,
