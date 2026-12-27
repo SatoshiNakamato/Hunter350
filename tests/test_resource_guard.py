@@ -402,6 +402,15 @@ class ResourceGuardTests(unittest.TestCase):
                 service()
         self.assertIn("error=ValueError", output.getvalue())
 
+    def test_unknown_memory_headroom_limits_shared_work_to_one_slot(self):
+        coordinator = resource_guard._StageCoordinator()
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "available_mb": None,
+        }):
+            self.assertTrue(coordinator._shared_memory_admitted())
+            coordinator._active_shared = 1
+            self.assertFalse(coordinator._shared_memory_admitted())
+
     def test_shared_stages_can_run_concurrently_with_a_bounded_slot_count(self):
         active = 0
         peak = 0
