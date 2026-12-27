@@ -171,6 +171,7 @@ class BrowserResourceLimitTests(unittest.TestCase):
                 {202: "headless_shell"}, {202: "headless_shell"}, {},
             ]),
             patch("hunter350.browser.os.kill") as kill,
+            patch("time.monotonic", side_effect=[0.0, 0.01, 0.2, 0.2, 0.3, 1.3]),
         ):
             cleanup = browser._reap_browser_processes({101}, timeout=0.1)
         self.assertTrue(cleanup["clean"])
@@ -212,6 +213,7 @@ class BrowserResourceLimitTests(unittest.TestCase):
                 {999: "headless_shell"}, {999: "headless_shell"}, {},
             ]),
             patch("hunter350.browser.os.kill") as kill,
+            patch("time.monotonic", side_effect=[0.0, 0.01, 0.2, 0.2, 0.3, 1.3]),
         ):
             cleanup = browser._reap_browser_processes(set(), timeout=0.1)
         self.assertTrue(cleanup["clean"])
