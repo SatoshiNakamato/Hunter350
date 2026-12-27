@@ -366,6 +366,8 @@ class ResourceGuardTests(unittest.TestCase):
         reclaim.assert_called_once_with()
         self.assertIn("Memory stage [unit_test_service]", output.getvalue())
         self.assertIn("delta=60MB", output.getvalue())
+        self.assertIn("sampled_peak=120MB", output.getvalue())
+        self.assertIn("peak_process_rss_top", output.getvalue())
 
     def test_serialized_stage_propagates_errors_after_recording_memory(self):
         samples = [
@@ -392,33 +394,40 @@ class ResourceGuardTests(unittest.TestCase):
         dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
         dockerfile = dockerfile_path.read_text(encoding="utf-8")
         for setting in (
-            "HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0",
-            "HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96",
-            "HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=96",
+            "HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=260",
+            "HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=192",
+            "HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=160",
             "HUNTER350_RESOURCE_GUARD_CPU_CEILING=0",
         ):
             self.assertIn(setting, dockerfile)
 
-        # At the 96 MB reserve boundary a 512 MB worker may launch one
-        # serialized heavy stage; one MB below it must remain fail-closed.
+        # Cache-heavy discovery may proceed only while both the adjusted
+        # reserve and a 160 MB raw emergency reserve remain available.
         env = self._env(
-            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
-            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96,
-            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=96,
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=260,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=192,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=160,
             HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
         )
-        self.cgroup.set_memory(current_mb=416, limit_mb=512)
+        self.cgroup.set_memory(current_mb=244, limit_mb=488)
+        self.cgroup.set_reclaimable(
+            inactive_file_mb=168, active_file_mb=22, file_mb=185,
+            slab_reclaimable_mb=2,
+        )
         with patch.dict(os.environ, env):
             admitted, admitted_reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertFalse(admitted, admitted_reason)
 
         resource_guard.reset_resource_guard_state()
-        self.cgroup.set_memory(current_mb=417, limit_mb=512)
+        self.cgroup.set_memory(current_mb=329, limit_mb=488)
+        self.cgroup.set_reclaimable(
+            inactive_file_mb=200, active_file_mb=22, file_mb=222,
+            slab_reclaimable_mb=2,
+        )
         with patch.dict(os.environ, env):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("floor=96MB", reason)
-        self.assertIn("raw_floor=96MB", reason)
+        self.assertIn("raw_floor=160MB", reason)
 
 
 if __name__ == "__main__":
