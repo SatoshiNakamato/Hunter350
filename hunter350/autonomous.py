@@ -2879,11 +2879,39 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         "chain_edge_status": chain_edge_assessment.get("status"),
         "external_submissions": 0,
     })
+    # Emit actionable failure classes without logging target URLs, response bodies,
+    # query strings, cookies, or other potentially sensitive request data.
+    browser_page_failures = [
+        "{}:{}".format(str(row.get("status", "unknown")), str(row.get("error_type", "unknown")))
+        for row in (browser_result.get("pages", []) or [])[:5]
+        if isinstance(row, dict) and (
+            row.get("status") in {
+                "BROWSER_NAVIGATION_FAILED", "BROWSER_MEMORY_PRESSURE_ABORTED",
+                "BROWSER_RATE_LIMITED", "BLOCKED_AUTHORIZATION",
+            } or row.get("error_type")
+        )
+    ]
+    live_validation_status_counts = {}
+    for row in (live_validation.get("results", []) or []):
+        if isinstance(row, dict):
+            status = str(row.get("status") or row.get("check") or "UNKNOWN")[:80]
+            live_validation_status_counts[status] = live_validation_status_counts.get(status, 0) + 1
+    live_validation_deferred_reasons = ",".join(
+        key for key, enabled in (
+            ("request_budget", live_validation.get("request_budget_exhausted") is True),
+            ("inventory_truncated", live_validation.get("inventory_truncated") is True),
+            ("response_incomplete", live_validation.get("response_incomplete") is True),
+            ("rate_limited", live_validation.get("rate_limited") is True),
+            ("deferred_endpoints", int(live_validation.get("deferred_endpoints", 0) or 0) > 0),
+            ("coverage_incomplete", live_validation.get("coverage_complete") is False),
+        ) if enabled
+    ) or "none"
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
         f"scan={final_status}; browser={browser_result.get('status')} "
         f"({browser_result.get('pages_rendered', 0)} pages; candidates={browser_result.get('candidate_pages', 'unknown')}; "
         f"processed={browser_result.get('processed_pages', 'unknown')}; "
+        f"page_failures={','.join(browser_page_failures) or 'none'}; "
         f"page_statuses={','.join(str(row.get('status', 'unknown')) for row in browser_result.get('pages', [])[:5] if isinstance(row, dict)) or 'none'}; "
         f"policy_status={browser_result.get('policy_status', 'none')}; "
         f"reason={browser_result.get('reason', 'none')}; error_type={browser_result.get('error_type', 'none')}; "
@@ -2892,6 +2920,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
         f"live_validation_status={live_validation.get('status', 'UNKNOWN')}; "
         f"live_policy_status={live_validation.get('policy_status', 'none')}; "
+        f"live_deferred_reasons={live_validation_deferred_reasons}; "
+        f"live_result_statuses={live_validation_status_counts}; "
         f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
         f"coverage={coverage_status}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
         "No reportable finding means no issue was proven in the completed in-scope coverage; retained leads remain eligible for continued research. "
