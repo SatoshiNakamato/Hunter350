@@ -292,6 +292,27 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertTrue(recent_dir.exists())
             self.assertTrue(unrelated_dir.exists())
 
+    def test_browser_temp_cleanup_removes_aged_oversized_owned_profile(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from hunter350.browser import _prune_stale_browser_temp_dirs
+
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "hunter350-browser-oversized"
+            profile.mkdir()
+            (profile / "cache.bin").write_bytes(b"x" * 32)
+            aged = __import__("time").time() - 1200
+            os.utime(profile, (aged, aged))
+            with (
+                patch("tempfile.gettempdir", return_value=root),
+                patch("hunter350.browser._browser_temp_max_bytes", return_value=16),
+            ):
+                removed = _prune_stale_browser_temp_dirs(older_than_seconds=21600)
+            self.assertEqual(removed, 1)
+            self.assertFalse(profile.exists())
+
     def test_browser_temp_cleanup_releases_only_its_own_profile(self):
         import tempfile
         from pathlib import Path
