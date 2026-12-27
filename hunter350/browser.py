@@ -993,6 +993,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         "page_closed": True, "context_closed": True,
         "browser_closed": True, "clean": True,
     }
+    session_closed = False
     browser = None
     context = None
     page = None
@@ -1514,6 +1515,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                              "error": _safe_browser_error_detail(exc)})
                 finally:
                     session_cleanup = _close_browser_session(page, context, browser)
+                    session_closed = True
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
                     if page_results[-1].get("status") not in {
@@ -1523,6 +1525,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         processed_pages += 1
                     else:
                         break
+            if not session_closed:
+                session_cleanup = _close_browser_session(page, context, browser)
+                session_closed = True
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
