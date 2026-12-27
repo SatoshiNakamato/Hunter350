@@ -347,6 +347,7 @@ class ResourceGuardTests(unittest.TestCase):
 
     def test_serialized_stage_logs_memory_delta_and_returns_result(self):
         samples = [
+            {"current_mb": 90, "memory_peak_mb": 90, "limit_mb": 512, "available_mb": 422},
             {"current_mb": 120, "memory_peak_mb": 150, "limit_mb": 512, "available_mb": 392,
              "memory_events": {"oom": 1, "oom_kill": 0}},
             {"current_mb": 180, "memory_peak_mb": 190, "limit_mb": 512, "available_mb": 332,
@@ -381,6 +382,7 @@ class ResourceGuardTests(unittest.TestCase):
 
     def test_serialized_stage_propagates_errors_after_recording_memory(self):
         samples = [
+            {"current_mb": 90, "memory_peak_mb": 90, "limit_mb": 512, "available_mb": 422},
             {"current_mb": 100, "memory_peak_mb": 100, "limit_mb": 512, "available_mb": 412},
             {"current_mb": 110, "memory_peak_mb": 110, "limit_mb": 512, "available_mb": 402},
         ]
