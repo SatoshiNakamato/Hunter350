@@ -46,6 +46,7 @@ def _browser_memory_admission() -> tuple[bool, str, dict]:
     limit = snapshot.get("limit_mb")
     available = snapshot.get("available_mb")
     if not isinstance(limit, int) or not isinstance(available, int):
+        snapshot["browser_required_raw_headroom_mb"] = None
         return False, "CGROUP_MEMORY_METRICS_UNAVAILABLE", snapshot
     try:
         configured = int(os.getenv("HUNTER350_BROWSER_MIN_RAW_HEADROOM_MB", "384"))
@@ -53,6 +54,7 @@ def _browser_memory_admission() -> tuple[bool, str, dict]:
         configured = 384
     configured = max(192, min(configured, 448))
     required = min(configured, max(192, int(limit * 0.75)))
+    snapshot["browser_required_raw_headroom_mb"] = required
     if available < required:
         return False, f"RAW_HEADROOM_{available}MB_BELOW_{required}MB", snapshot
     return True, "ADMITTED", snapshot
@@ -934,14 +936,27 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "reason": admission_reason,
                 "cgroup_current_mb": admission_snapshot.get("current_mb"),
                 "cgroup_available_mb": admission_snapshot.get("available_mb"),
-                "required_raw_headroom_mb": min(384, max(192, int((admission_snapshot.get("limit_mb") or 512) * 0.75))),
+                "required_raw_headroom_mb": admission_snapshot.get("browser_required_raw_headroom_mb"),
                 "pages_rendered": 0, "endpoints_discovered": 0,
                 "coverage_complete": False, "inventory_digest": inventory_digest,
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
-    browser_baseline = set(_browser_process_snapshot().get("pids", []))
+    process_snapshot = _browser_process_snapshot()
+    if not process_snapshot.get("available"):
+        return {"status": "BROWSER_PROCESS_MONITOR_UNAVAILABLE",
+                "pages_rendered": 0, "endpoints_discovered": 0,
+                "coverage_complete": False, "inventory_digest": inventory_digest,
+                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
+    browser_baseline = set(process_snapshot.get("pids", []))
+    print(
+        "Browser session budget: sessions=1 contexts=1 pages=1 "
+        f"baseline_browser_processes={process_snapshot.get('count', 0)} "
+        "renderer_limit=1",
+        flush=True,
+    )
+    cleanup = {"clean": True, "remaining": 0, "terminated": 0}
     browser = None
     context = None
     page = None
@@ -1500,6 +1515,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             pass
         _cleanup_browser_temp_dir()
         cleanup = _reap_browser_processes(browser_baseline)
+        if not cleanup["clean"]:
+            page_results.append({
+                "status": "BROWSER_PROCESS_CLEANUP_FAILED",
+                "remaining_processes": cleanup["remaining"],
+            })
         print(
             "Browser process cleanup: "
             f"baseline={len(browser_baseline)} remaining={cleanup['remaining']} "
@@ -1512,13 +1532,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         next_offset = 0
     return {
         "status": (
-            "BROWSER_MEMORY_PRESSURE_ABORTED"
-            if any(row.get("status") == "BROWSER_MEMORY_PRESSURE_ABORTED"
-                   for row in page_results)
-            else ("COMPLETED" if rendered else "NO_PAGES_RENDERED")
+            "BROWSER_PROCESS_CLEANUP_FAILED" if not cleanup["clean"]
+            else ("BROWSER_MEMORY_PRESSURE_ABORTED"
+                  if any(row.get("status") == "BROWSER_MEMORY_PRESSURE_ABORTED"
+                         for row in page_results)
+                  else ("COMPLETED" if rendered else "NO_PAGES_RENDERED"))
         ),
         "pages_rendered": rendered, "endpoints_discovered": discovered,
-        "coverage_complete": cycle_complete and rendered == len(pages) and not rate_limited,
+        "coverage_complete": cycle_complete and rendered == len(pages) and not rate_limited and cleanup["clean"],
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
         "inventory_digest": inventory_digest,
@@ -1531,6 +1552,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             for observation in observations if isinstance(observation, dict)
         ),
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+        "browser_process_cleanup": cleanup,
+        "browser_session_limit": 1, "browser_context_limit": 1, "browser_page_limit": 1,
         "pages": page_results,
         "proof_adapters": ["isolated_browser_dom_canary"],
         "xss_proof_packages": sum(
