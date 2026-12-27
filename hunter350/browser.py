@@ -110,6 +110,8 @@ def _browser_memory_pressure(memory_state: dict):
         memory_state["available_mb"] = None
         memory_state["effective_current_mb"] = None
         memory_state["effective_available_mb"] = None
+        memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "CGROUP_MEMORY_SAMPLE_FAILED"
     current = memory_state.get("current_mb")
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
@@ -870,7 +872,8 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         "effective_current_mb": None,
         "effective_available_mb": None,
     }
-    watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
+    watchdog_stop = None
+    watchdog_thread = None
     next_request_at: dict[str, float] = {}
     try:
         configured_rate = max(1, int(os.getenv(
@@ -918,6 +921,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
+    watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
@@ -1428,6 +1432,17 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                         break
             context.close()
             browser.close()
+    except _BrowserMemoryPressure:
+        return {
+            "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
+            "abort_reason": browser_memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
+            "cgroup_current_mb": browser_memory_state.get("current_mb"),
+            "pages_rendered": rendered, "endpoints_discovered": discovered,
+            "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+            "pages": page_results, "coverage_complete": False,
+            "inventory_digest": inventory_digest, "next_offset": offset,
+            "candidate_pages": len(eligible_pages), "processed_pages": processed_pages,
+        }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
@@ -1437,8 +1452,10 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
-        watchdog_stop.set()
-        watchdog_thread.join(timeout=1.0)
+        if watchdog_stop is not None:
+            watchdog_stop.set()
+        if watchdog_thread is not None:
+            watchdog_thread.join(timeout=1.0)
         try:
             if "context" in locals():
                 context.close()
