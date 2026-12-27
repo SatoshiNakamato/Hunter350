@@ -77,7 +77,22 @@ class _BrowserMemoryPressure(RuntimeError):
     """Internal control-flow signal when the cgroup memory budget is reached."""
 
 
-def _browser_memory_pressure(memory_state: dict) -> bool:
+def _start_browser_memory_watchdog(memory_state: dict, *, interval_seconds: float = 0.05):
+    """Continuously sample cgroup pressure, including while navigation is waiting."""
+    stop = threading.Event()
+
+    def monitor() -> None:
+        while not stop.wait(max(0.02, float(interval_seconds))):
+            _browser_memory_pressure(memory_state)
+
+    thread = threading.Thread(
+        target=monitor, name="hunter350-browser-memory-watchdog", daemon=True,
+    )
+    thread.start()
+    return stop, thread
+
+
+def _browser_memory_pressure(memory_state: dict):
     """Sample cgroup usage periodically and latch the per-page abort decision."""
     if memory_state.get("exceeded") is True:
         return True
@@ -95,6 +110,8 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
         memory_state["available_mb"] = None
         memory_state["effective_current_mb"] = None
         memory_state["effective_available_mb"] = None
+        memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "CGROUP_MEMORY_SAMPLE_FAILED"
     current = memory_state.get("current_mb")
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
@@ -309,6 +326,10 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
             "--disable-dev-shm-usage", "--disable-gpu",
             "--disable-background-networking", "--disable-extensions",
             "--disable-sync", "--disable-default-apps",
+            "--disable-component-update", "--disable-breakpad",
+            "--disable-crash-reporter", "--disable-print-preview",
+            "--disable-speech-api",
+            "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
             "--no-first-run", "--no-default-browser-check",
             "--disk-cache-size=16777216", "--media-cache-size=8388608",
             f"--host-resolver-rules={resolver_rules}",
@@ -842,6 +863,17 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     allowed_requests = 0
     page_results = []
     processed_pages = 0
+    browser_memory_state = {
+        "safe_requests": 0,
+        "exceeded": False,
+        "threshold_mb": _browser_memory_abort_threshold_mb(),
+        "current_mb": None,
+        "available_mb": None,
+        "effective_current_mb": None,
+        "effective_available_mb": None,
+    }
+    watchdog_stop = None
+    watchdog_thread = None
     next_request_at: dict[str, float] = {}
     try:
         configured_rate = max(1, int(os.getenv(
@@ -889,9 +921,12 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
+    watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
+            if browser_memory_state["exceeded"]:
+                raise _BrowserMemoryPressure()
             context_options = {
                 "accept_downloads": False, "service_workers": "block",
                 "ignore_https_errors": False, "java_script_enabled": True,
@@ -916,14 +951,9 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                                          "authorization_revoked": True})
                     break
                 page_state = {"authorization_revoked": False}
-                memory_state = {
-                    "safe_requests": 0,
-                    "exceeded": False,
-                    "threshold_mb": _browser_memory_abort_threshold_mb(),
-                    "current_mb": None,
-                    "available_mb": None,
-                    "effective_current_mb": None,
-                }
+                memory_state = browser_memory_state
+                if memory_state["exceeded"]:
+                    raise _BrowserMemoryPressure()
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                 page_assets = assets
@@ -1038,6 +1068,8 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                       scripts: Array.from(document.scripts).filter(x => x.src).slice(0, 50).map(x => x.src),
                       title_length: (document.title || '').length
                     })""")
+                    if memory_state["exceeded"]:
+                        raise _BrowserMemoryPressure()
                     for link in dom.get("links", []):
                         item = _candidate(link, "browser_link", "GET", assets)
                         if item:
@@ -1402,6 +1434,17 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                         break
             context.close()
             browser.close()
+    except _BrowserMemoryPressure:
+        return {
+            "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
+            "abort_reason": browser_memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
+            "cgroup_current_mb": browser_memory_state.get("current_mb"),
+            "pages_rendered": rendered, "endpoints_discovered": discovered,
+            "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+            "pages": page_results, "coverage_complete": False,
+            "inventory_digest": inventory_digest, "next_offset": offset,
+            "candidate_pages": len(eligible_pages), "processed_pages": processed_pages,
+        }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
@@ -1411,6 +1454,10 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
+        if watchdog_stop is not None:
+            watchdog_stop.set()
+        if watchdog_thread is not None:
+            watchdog_thread.join(timeout=1.0)
         try:
             if "context" in locals():
                 context.close()

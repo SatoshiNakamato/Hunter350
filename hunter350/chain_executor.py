@@ -24,6 +24,34 @@ def _valid_component(row: dict, program_handle: str) -> bool:
     )
 
 
+def completed_cycle_summary(prior_state: dict, candidate_count: int) -> dict:
+    """Describe a persisted completed cycle without reporting historical work as current."""
+    prior_state = prior_state if isinstance(prior_state, dict) else {}
+    historical = max(0, int(
+        prior_state.get("historical_components_revalidated",
+                        prior_state.get("components_revalidated", 0)) or 0
+    ))
+    coverage = prior_state.get("coverage_complete") is True
+    return {
+        "status": "COMPONENT_REVALIDATION_CYCLE_ALREADY_COMPLETE",
+        "results": [],
+        "components_revalidated": 0,
+        "historical_components_revalidated": historical,
+        "components_processed": 0,
+        "candidate_components": max(0, int(candidate_count or 0)),
+        "pending_components": [],
+        "next_offset": 0,
+        "cycle_complete": True,
+        "coverage_complete": coverage,
+        "components_with_executed_checks": 0,
+        "components_without_executed_checks": 0,
+        "validator_status_counts": {},
+        "nested_status_counts": {},
+        "evidence_package_candidates": 0,
+        "current_cycle_executed": False,
+    }
+
+
 def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                *, delay: float = 3.0,
                                component_inventory: list[dict] | None = None,
@@ -308,6 +336,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         "evidence_package_candidates": evidence_package_candidates,
         "components_with_executed_checks": components_with_executed_checks,
         "components_without_executed_checks": components_without_executed_checks,
+        "current_cycle_executed": components_with_executed_checks > 0,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "

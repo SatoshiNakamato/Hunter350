@@ -5,6 +5,23 @@ from hunter350.chain_executor import execute_chain_revalidation
 
 
 class ChainExecutorTests(unittest.TestCase):
+    def test_completed_cycle_reports_historical_work_separately_from_current_execution(self):
+        from hunter350.chain_executor import completed_cycle_summary
+
+        summary = completed_cycle_summary({
+            "coverage_complete": True,
+            "components_revalidated": 48,
+        }, 69)
+
+        self.assertEqual(summary["components_revalidated"], 0)
+        self.assertEqual(summary["historical_components_revalidated"], 48)
+        self.assertEqual(summary["components_processed"], 0)
+        self.assertEqual(summary["candidate_components"], 69)
+        self.assertEqual(summary["results"], [])
+        self.assertEqual(summary["components_with_executed_checks"], 0)
+        self.assertFalse(summary["current_cycle_executed"])
+        self.assertTrue(summary["coverage_complete"])
+
     def test_revalidation_covers_every_valid_component_without_arbitrary_cap(self):
         components = [
             {

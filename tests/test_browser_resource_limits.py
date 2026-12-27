@@ -14,6 +14,41 @@ from hunter350.resource_guard import memory_snapshot
 
 
 class BrowserMemoryAdmissionTests(unittest.TestCase):
+    def test_background_watchdog_detects_pressure_without_waiting_for_a_request(self):
+        pressured = {
+            "current_mb": 330,
+            "available_mb": 150,
+            "effective_current_mb": 330,
+            "effective_available_mb": 150,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
+            state = {
+                "safe_requests": 0, "exceeded": False, "threshold_mb": 192,
+                "current_mb": None, "available_mb": None,
+                "effective_current_mb": None, "effective_available_mb": None,
+            }
+            stop, thread = browser._start_browser_memory_watchdog(
+                state, interval_seconds=0.02,
+            )
+            try:
+                for _ in range(30):
+                    if state["exceeded"]:
+                        break
+                    threading.Event().wait(0.01)
+            finally:
+                stop.set()
+                thread.join(timeout=1)
+        self.assertTrue(state["exceeded"])
+        self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
+
+    def test_chromium_launch_disables_nonessential_background_services(self):
+        with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/bin"}):
+            args = browser._chromium_launch_options(resolver_rules="MAP example.test 203.0.113.10")["args"]
+        self.assertIn("--disable-component-update", args)
+        self.assertIn("--disable-breakpad", args)
+        self.assertIn("--disable-crash-reporter", args)
+        self.assertTrue(any(value.startswith("--disable-features=") for value in args))
+
     def test_512mb_admission_requires_raw_safety_reserve_and_effective_working_set(self):
         healthy = {
             "limit_mb": 512,
