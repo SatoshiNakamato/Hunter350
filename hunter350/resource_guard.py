@@ -106,6 +106,7 @@ def memory_snapshot() -> dict:
     # remain fully charged in the effective estimate.
     reclaimable_credit = reclaimable_bytes * 3 // 4
     effective_current = max(0, current - reclaimable_credit) if current is not None else None
+    memory_peak = _read_int_file(f"{root}/memory.peak")
     snapshot: dict = {
         "current_mb": current // (1024 * 1024) if current is not None else None,
         "limit_mb": limit // (1024 * 1024) if limit is not None else None,
@@ -129,8 +130,7 @@ def memory_snapshot() -> dict:
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
         "memory_peak_mb": (
-            _read_int_file(f"{root}/memory.peak") // (1024 * 1024)
-            if _read_int_file(f"{root}/memory.peak") is not None else None
+            memory_peak // (1024 * 1024) if memory_peak is not None else None
         ),
         "memory_events": _memory_events(root),
     }
