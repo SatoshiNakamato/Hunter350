@@ -10,11 +10,11 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 
 DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
+RESEARCHER_REVIEW_RECIPIENT = "Ineed2pnaga@gmail.com"
 
 
-def alert_recipient() -> str:
-    """Return exactly one validated researcher email destination."""
-    recipient = os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+def _validated_recipient(recipient: str) -> str:
+    """Validate exactly one email destination before SMTP is opened."""
     _display_name, parsed = parseaddr(recipient)
     if (parsed != recipient or recipient.count("@") != 1
             or any(char.isspace() for char in recipient)
@@ -23,6 +23,12 @@ def alert_recipient() -> str:
             or "." not in recipient.rsplit("@", 1)[-1]):
         raise RuntimeError("ALERT_TO must contain exactly one valid email address.")
     return recipient
+
+
+def alert_recipient() -> str:
+    """Return the configurable destination for non-report operational alerts."""
+    recipient = os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+    return _validated_recipient(recipient)
 
 
 def _smtp_settings():
@@ -36,7 +42,7 @@ class SMTPDeliveryUncertain(RuntimeError):
     """SMTP disconnected after transmission began; automatic resend could duplicate mail."""
 
 
-def _send(msg: EmailMessage) -> None:
+def _send(msg: EmailMessage, *, recipient: str | None = None) -> None:
     """Deliver mail with bounded retries for transient connection failures only.
 
     Authentication, recipient, and message errors are permanent and are surfaced
@@ -47,7 +53,7 @@ def _send(msg: EmailMessage) -> None:
     if not 1 <= port <= 65535:
         raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
     msg["From"] = user
-    msg["To"] = alert_recipient()
+    msg["To"] = _validated_recipient(recipient) if recipient else alert_recipient()
     try:
         attempts = max(1, min(int(os.getenv("HUNTER350_SMTP_ATTEMPTS", "3")), 5))
     except (TypeError, ValueError):
@@ -118,8 +124,8 @@ def send_alert(finding: dict) -> None:
     msg = EmailMessage()
     msg["Subject"] = f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}"
     msg.set_content("HUNTER-350 POTENTIAL FINDING — MANUAL VERIFICATION REQUIRED\n\n" + f"Title: {finding.get('title')}\nTarget: {finding.get('target')}\n" + f"Observed: {finding.get('observed_at')}\nConfidence: {finding.get('confidence', 'low')}\n" + f"Status: {finding.get('status', 'UNVERIFIED')}\n\n" + f"Observation:\n{finding.get('description', '')}\n\n" + f"Evidence (sanitized):\n{finding.get('evidence', '')}\n\n" + f"PoC / reproduction notes:\n{finding.get('poc_steps', 'Not yet available')}\n\n" + "This is a potential finding, not a confirmed vulnerability. Verify only within current, explicitly authorized program scope.\n")
-    _send(msg)
-    print("Finding alert email sent.")
+    _send(msg, recipient=RESEARCHER_REVIEW_RECIPIENT)
+    print("Finding alert emailed to researcher for manual review.")
 
 def _send_detailed_report_now(
     body: str,
@@ -131,7 +137,7 @@ def _send_detailed_report_now(
     msg.set_content(
         body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n"
     )
-    _send(msg)
+    _send(msg, recipient=RESEARCHER_REVIEW_RECIPIENT)
     print("Detailed vulnerability report emailed to researcher; nothing submitted to an external platform.")
 
 
@@ -202,5 +208,5 @@ def send_account_setup_request(request: dict) -> None:
     msg = EmailMessage()
     msg["Subject"] = f"[Hunter-350] Target test-account setup required — @{program}"[:180]
     msg.set_content("\n".join(lines))
-    _send(msg)
-    print("Researcher test-account setup request emailed; no credentials included.")
+    _send(msg, recipient=RESEARCHER_REVIEW_RECIPIENT)
+    print("Researcher test-account setup request emailed to researcher; no credentials included.")
