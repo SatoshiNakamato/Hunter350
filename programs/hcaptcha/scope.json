@@ -1,1 +1,38 @@
-[]
+[
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "hcaptcha.com",
+    "reference": "hcaptcha-apex",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "The published policy includes the website and public endpoints under hcaptcha.com. This exact apex entry covers the root host only. Public endpoints only; no denial-of-service, disruption, or testing of other users. Use researcher-controlled test accounts and data.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "WILDCARD",
+    "asset_identifier": "*.hcaptcha.com",
+    "reference": "hcaptcha-subdomains",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "The published policy explicitly places the website and other public endpoints under hcaptcha.com in scope. This wildcard represents that published subdomain category; it excludes the apex, which is separately listed. Test public endpoints only, use researcher-controlled accounts/data, and stop on instability or unintended impact.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "URL",
+    "asset_identifier": "https://dashboard.hcaptcha.com/login",
+    "reference": "hcaptcha-dashboard-login",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "The dashboard is explicitly linked by the policy. This exact URL is a dashboard entry point; the wildcard separately represents the broader public hcaptcha.com endpoint scope. Use only researcher-controlled test accounts. Authenticated dashboard/accounts APIs require TLS 1.2+; do not report the intentional TLS 1.0 support on unauthenticated public endpoints.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "GITHUB_ORG_PUBLIC_CODE",
+    "asset_identifier": "hCaptcha",
+    "reference": "hcaptcha-public-source-code",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "The published policy explicitly includes any public code in the hCaptcha GitHub organization. This is source-code scope only: review public repositories owned by hCaptcha. Do not test GitHub.com itself, private repositories, third-party repositories, or unrelated GitHub services. The current Hunter350 network-recon engine records this source-code scope but does not yet clone or analyze repository contents; do not claim source-code coverage until a dedicated code-review adapter is implemented.",
+    "max_severity": "critical"
+  }
+]
