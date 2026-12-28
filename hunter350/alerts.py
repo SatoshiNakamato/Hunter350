@@ -157,54 +157,65 @@ def send_scan_digest(body: str) -> None:
     print("Low-confidence posture digest suppressed; no email sent and no external platform report created.")
 
 def send_account_setup_request(request: dict) -> None:
-    """Ask the researcher for target-app setup; never email credentials."""
+    """Ask the researcher for the specific human action needed; never email credentials."""
     program = str(request.get("program") or "unknown")
     origins = request.get("origins") or []
     classes = request.get("classes") or []
     names = request.get("secret_names") or {}
+    permission = str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+    status = str(request.get("registration_status") or "NOT_ATTEMPTED")
     lines = [
-        "Hunter-350 needs researcher-owned target-application setup for authorization research.",
+        "Hunter-350 needs your help with a program-scoped account or manual-testing task.",
         "",
-        f"manual program: {program}",
+        f"Manual program: {program}",
         f"Program page: {request.get('program_url') or ''!s}",
         "In-scope application origins observed:",
         *[f"  - {str(origin)[:180]}" for origin in origins],
         "",
-        "Relevant classes: " + (", ".join(str(x) for x in classes) or "authorization"),
-        "Signup policy assessment: " + str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR"),
+        "Relevant research classes: " + (", ".join(str(x) for x in classes) or "authorization"),
+        "Signup policy assessment: " + permission,
+        "Automatic registration status: " + status[:100],
         "",
     ]
-    if request.get("registration_status"):
-        lines.append("Automatic registration status: " + str(request.get("registration_status"))[:100])
-    if request.get("credentials_ready") is True:
-        lines.append("Program-scoped target-application account credentials are already available in the encrypted account vault.")
-    elif request.get("requires_two_accounts"):
+    if permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
         lines.extend([
-            "One-time secure import: add the two program-scoped Bearer tokens as secrets to the existing Northflank WORKER service (not GitHub variables):",
-            f"  Account A bootstrap token: {names.get('account_a', '')}",
-            f"  Account B bootstrap token: {names.get('account_b', '')}",
-            "With HUNTER350_ACCOUNT_VAULT_KEY configured, Hunter350 imports a complete distinct A/B pair into the encrypted persistent vault on its next research cycle and removes the values from its process environment.",
-            "After the email/log confirms encrypted-vault readiness, remove the two bootstrap token variables from Northflank; the persistent /data vault is then the credential source.",
-            f"  Optional owner-only token (not part of the two-account vault import): {names.get('owner', '')}",
+            "IMPORTANT: Do NOT create or register a new account yet. The current published program policy does not explicitly establish permission for researcher-created accounts.",
+            "What I need from you: review the current official program rules and provide the relevant policy wording or an updated manually supplied policy snapshot. If account creation is not explicitly permitted, no account is needed; Hotd0g will continue other authorized unauthenticated research.",
+            "Do not bypass CAPTCHA, MFA, email/phone verification, access denials, rate limits, or any program restriction.",
         ])
     else:
+        if request.get("credentials_ready") is True:
+            lines.append("Program-scoped account credentials are already available in the encrypted account vault.")
+        elif request.get("requires_two_accounts"):
+            lines.extend([
+                "The program policy permits researcher-created accounts, and this research class requires two distinct researcher-owned test accounts.",
+                "If you prefer manual setup, create the accounts through the official signup flow and import their tokens only through the configured Northflank secrets/vault process.",
+                f"  Account A bootstrap token secret name: {names.get('account_a', '')}",
+                f"  Account B bootstrap token secret name: {names.get('account_b', '')}",
+            ])
+        else:
+            lines.extend([
+                "The program policy permits researcher-created accounts, and this research class needs one researcher-owned test account.",
+                "If you prefer manual setup, create the account through the official signup flow and import its token only through the configured Northflank secret/vault process.",
+                f"  Owner bootstrap token secret name: {names.get('owner', '')}",
+            ])
         lines.extend([
-            "One-time secure import: add the program-scoped owner Bearer token as a secret to the existing Northflank WORKER service (not GitHub variables):",
-            f"  Owner bootstrap token: {names.get('owner', '')}",
-            "The observed research classes need one researcher-owned account; a distinct A/B pair is NOT required for this program right now.",
-            f"  Optional A/B pair for future two-account classes (imported into the encrypted vault only as a complete distinct pair): {names.get('account_a', '')} / {names.get('account_b', '')}",
+            "If automated registration cannot complete because the site requires human verification, finish that verification yourself in the normal browser flow; Hotd0g will not automate or bypass it.",
+        ])
+    if request.get("resource_ready") is not True:
+        lines.extend([
+            "",
+            "Manual testing setup (only after account use is permitted): create a private synthetic object in your own test account, store a unique harmless marker, and configure its resource ID and exact in-scope API path template.",
+            f"  Resource ID secret name: {names.get('resource_id', '')}",
+            f"  Marker secret name: {names.get('marker', '')}",
+            f"  Exact API path template secret name: {names.get('target_template', '')}",
+            "For two-account checks the path template must contain {{resource_id_b}}; for one-account checks it must contain {{resource_id}}.",
         ])
     lines.extend([
-        f"  Researcher-owned synthetic resource ID: {names.get('resource_id', '')}",
-        f"  Unique harmless marker stored in that resource: {names.get('marker', '')}",
-        f"  Exact in-scope API path template: {names.get('target_template', '')}",
         "",
-        "Create a private synthetic object under Account B (or the owner account), store a unique harmless marker in it, and configure its resource ID and exact API path template. For two-account checks the template must contain {{resource_id_b}}; for owner-only anonymous checks it must contain {{resource_id}}.",
-        "The registration adapter supports only explicitly configured REST JSON signup endpoints that return an access token. Browser forms, OAuth discovery, and OpenAPI discovery do not submit registrations.",
-        "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
-        "",
-        "Never email credentials or put them in GitHub source, research.json, logs or report content. Runtime token variables are bootstrap inputs only; when the vault key is configured, the worker imports the complete pair into the encrypted persistent vault. Remove bootstrap variables after confirming import.",
-        "These are accounts on the target application, NOT additional bounty-platform accounts.",
+        "Reply with the action completed or the policy clarification. Hotd0g will resume only the affected authenticated/manual-testing task; other authorized research continues.",
+        "Public references and FreePi/DeepSeek suggestions are research leads only, never proof of permission or vulnerability. Every endpoint and test remains subject to current scope and program policy.",
+        "No credentials should be emailed or placed in GitHub source, research.json, logs, or report content. No bounty-platform accounts are requested.",
     ])
 
     msg = EmailMessage()
