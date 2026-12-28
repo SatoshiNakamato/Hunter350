@@ -120,7 +120,8 @@ class SMTPDeliveryTests(unittest.TestCase):
             self.assertEqual(alert_recipient(), "Ineed2pnaga@gmail.com")
 
     def test_multiple_or_malformed_recipients_are_rejected_before_connect(self):
-        for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test"):
+        for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test",
+                        "support@hcaptcha.com", "security@hcaptcha.com"):
             with self.subTest(invalid=invalid):
                 with patch.dict("os.environ", {"ALERT_TO": invalid}):
                     with patch("hunter350.alerts.smtplib.SMTP") as connect:
