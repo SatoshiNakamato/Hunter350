@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "program_id": "hcaptcha",
+  "name": "hCaptcha Bug Bounty Program",
+  "program_url": "https://github.com/hCaptcha/bounties",
+  "enabled": false,
+  "policy_file": "policy.md",
+  "scope_file": "scope.json",
+  "policy_source_checked_at": "2026-12-28",
+  "scope_source_checked_at": "2026-12-28"
+}
