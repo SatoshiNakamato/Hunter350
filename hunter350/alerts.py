@@ -202,7 +202,8 @@ def send_account_setup_request(request: dict) -> None:
         lines.extend([
             "If automated registration cannot complete because the site requires human verification, finish that verification yourself in the normal browser flow; Hotd0g will not automate or bypass it.",
         ])
-    if request.get("resource_ready") is not True:
+    if (permission == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+            and request.get("resource_ready") is not True):
         lines.extend([
             "",
             "Manual testing setup (only after account use is permitted): create a private synthetic object in your own test account, store a unique harmless marker, and configure its resource ID and exact in-scope API path template.",
