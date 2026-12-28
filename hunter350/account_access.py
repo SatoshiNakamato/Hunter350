@@ -230,7 +230,10 @@ def signup_permission_status(
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 
 def signup_permission_resolved(
-    program_policy: str, asset_instruction: str = "", *, requires_multiple_accounts: bool = False
+    program_policy: str,
+    asset_instruction: str = "",
+    *,
+    requires_multiple_accounts: bool = False,
 ) -> str:
     """Return only permission established by the current program/asset policy.
 
@@ -239,9 +242,10 @@ def signup_permission_resolved(
     therefore remains unclear and published prohibitions always remain binding.
     """
     return signup_permission_status(
-        program_policy, asset_instruction, requires_multiple_accounts=requires_multiple_accounts
+        program_policy,
+        asset_instruction,
+        requires_multiple_accounts=requires_multiple_accounts,
     )
-
 
 def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     handle = str(program.get("handle") or "").strip()
