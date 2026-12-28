@@ -1,7 +1,5 @@
 """Policy permission qualifiers must never broaden scanner-only authorization."""
 import unittest
-from pathlib import Path
-
 from hunter350.policy import (
     activity_policy_allows,
     asset_automation_policy_status,
