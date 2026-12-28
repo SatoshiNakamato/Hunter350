@@ -454,8 +454,23 @@ def _provisioning_needed(account_request: dict) -> bool:
 
 
 def _account_setup_email_suppressed(account_request: dict) -> bool:
-    """True when the operator has opted out of repeated account-setup emails."""
-    return account_request.get("operator_authorized") is True
+    """Honor an explicit notification opt-out; operator authorization is not an opt-out.
+
+    A standing operator authorization permits autonomous work inside policy, but
+    it must not silence requests for human account setup or manual testing help.
+    The broader H350_ACCT_SETUP_SKIP switch remains the full provisioning+email
+    opt-out handled by the caller.
+    """
+    truthy = {"true", "1", "yes"}
+    if os.getenv("H350_ACCT_EMAIL_SKIP", "").strip().lower() in truthy:
+        return True
+    handle = str(account_request.get("program") or "").strip()
+    if not handle:
+        return False
+    sanitized = re.sub(r"[^A-Z0-9]+", "_", handle.upper()).strip("_")
+    return bool(sanitized and os.getenv(
+        f"H350_ACCT_EMAIL_SKIP_{sanitized}", ""
+    ).strip().lower() in truthy)
 
 
 def _discover_registration_configuration(handle: str, account_request: dict,
