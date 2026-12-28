@@ -174,7 +174,7 @@ def signup_permission_status(
 ) -> str:
     """Fail closed, distinguishing single-account signup from multi-account permission."""
     text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
-    text = re.sub(r"\\s+", " ", text)
+    text = re.sub(r"\s+", " ", text)
     prohibited = (
         r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
         r"no account (?:creation|registration|sign.?up)",
