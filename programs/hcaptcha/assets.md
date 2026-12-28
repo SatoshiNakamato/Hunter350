@@ -21,6 +21,8 @@ The policy explicitly names all three categories below. They are not guesses:
 
 The current network-recon pipeline can enforce and research the apex, wildcard, and dashboard URL. It recognizes the GitHub public-code scope as a first-class scope record, but the current scan engine does not yet clone or analyze repository contents. It must report that limitation rather than silently claim that source-code review has happened. Do not convert the organization scope into a web target against GitHub.com.
 
+The policy does not explicitly grant automated scanning or browser automation. Under Hunter350's existing policy gate, passive reconnaissance may proceed because the policy does not prohibit it; scanner runs, browser automation, and active proof validation remain blocked unless the policy expressly permits them. Do not infer permission from the existence of the bounty program or from the broad asset scope.
+
 ## Policy restrictions Hunter350 must enforce
 
 - AI agents must not email hCaptcha to ask whether the program is active or to ask clarifying questions; the policy says the page contains all available information.
