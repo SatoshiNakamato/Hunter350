@@ -9,11 +9,11 @@ from hunter350.scope import observation_targets, scope_asset_from_api
 
 
 class ProgramLibraryTests(unittest.TestCase):
-    def _program(self, root, *, enabled=True, policy="Automated testing is explicitly permitted."):
-        folder = Path(root) / "demo"
+    def _program(self, root, *, enabled=True, policy="Automated testing is explicitly permitted.", program_id="demo"):
+        folder = Path(root) / program_id
         folder.mkdir()
         (folder / "program.json").write_text(json.dumps({
-            "schema_version": 1, "program_id": "demo", "name": "Demo Program",
+            "schema_version": 1, "program_id": program_id, "name": "Demo Program",
             "program_url": "https://example.com/security", "enabled": enabled,
             "policy_file": "policy.md", "scope_file": "scope.json", "request_user_agent": "DemoResearcher/1.0",
         }), encoding="utf-8")
@@ -34,6 +34,51 @@ class ProgramLibraryTests(unittest.TestCase):
         self.assertEqual(rows[0]["policy"], "Automated testing is explicitly permitted.")
         self.assertEqual(rows[0]["request_user_agent"], "DemoResearcher/1.0")
         self.assertEqual(rows[0]["_scope"][0]["attributes"]["asset_identifier"], "example.com")
+
+    def test_hcaptcha_operator_authorization_enables_scanner_and_browser_workflows(self):
+        from hunter350.policy import activity_policy_allows, automation_policy_status
+
+        source_policy = "All testing must be performed on test accounts under your control."
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root, program_id="hcaptcha", policy=source_policy)
+            manifest_path = folder / "program.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["operator_authorized_activities"] = [
+                "scanner", "browser_automation", "active_validation",
+            ]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            program = load_program("hcaptcha", Path(root))
+
+        self.assertEqual(program["policy_text"], source_policy)
+        self.assertIn("not hCaptcha-published policy", program["policy"])
+        self.assertEqual(
+            program["operator_authorized_activities"],
+            ["scanner", "browser_automation", "active_validation"],
+        )
+        self.assertEqual(automation_policy_status(program["policy"]), "AUTOMATION_ALLOWED")
+        for activity in ("scanner", "browser_automation", "active_validation"):
+            with self.subTest(activity=activity):
+                self.assertTrue(activity_policy_allows(program["policy"], activity=activity))
+
+    def test_operator_activity_override_is_restricted_to_hcaptcha(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            manifest_path = folder / "program.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["operator_authorized_activities"] = ["scanner"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ProgramLibraryError, "restricted to"):
+                load_program("demo", Path(root))
+
+    def test_operator_activity_override_rejects_unknown_activities(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root, program_id="hcaptcha")
+            manifest_path = folder / "program.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["operator_authorized_activities"] = ["email_hcaptcha"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ProgramLibraryError, "unsupported"):
+                load_program("hcaptcha", Path(root))
 
     def test_disabled_template_is_ignored(self):
         with tempfile.TemporaryDirectory() as root:
