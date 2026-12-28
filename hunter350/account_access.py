@@ -261,7 +261,9 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     if credentials_ready and resource_ready:
         return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
                 "credentials": status, "origins": origins}
-    permission = signup_permission_status(\n        str(program.get("policy") or ""), requires_multiple_accounts=needs_two\n    )
+    permission = signup_permission_status(
+        str(program.get("policy") or ""), requires_multiple_accounts=needs_two
+    )
     from .registration import operator_authorization
     operator_authorized = operator_authorization() is not None
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
