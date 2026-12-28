@@ -136,7 +136,7 @@ class SMTPDeliveryTests(unittest.TestCase):
             captured.append(message)
             original(message)
         smtp.send_message = capture
-        with patch.dict("os.environ", {"ALERT_TO": "wrong-destination@example.test"}), \\
+        with patch.dict("os.environ", {"ALERT_TO": "wrong-destination@example.test"}), \
              patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
             _send_detailed_report_now("PoC and reproduction notes for manual review.")
         self.assertEqual(captured[0]["To"], "Ineed2pnaga@gmail.com")
@@ -160,7 +160,7 @@ class SMTPDeliveryTests(unittest.TestCase):
             "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
             "secret_names": {"owner": "HCAPTCHA_OWNER_TOKEN"},
         }
-        with patch.dict("os.environ", {"ALERT_TO": "wrong-destination@example.test"}), \\
+        with patch.dict("os.environ", {"ALERT_TO": "wrong-destination@example.test"}), \
              patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
             send_account_setup_request(request)
         self.assertEqual(captured[0]["To"], "Ineed2pnaga@gmail.com")
