@@ -58,6 +58,30 @@ class AccountAccessTests(unittest.TestCase):
             "This is not permission to create accounts."),
             "ACCOUNT_CREATION_PROHIBITED")
 
+    def test_written_authorization_required_for_more_than_one_account(self):
+        policy_text = "register for more than one account with us without written authorization"
+        self.assertEqual(
+            account_access.signup_permission_status(policy_text),
+            "ACCOUNT_CREATION_PROHIBITED",
+        )
+        # A generic one-account permission does not authorize the two-account
+        # provisioning workflow used for cross-account authorization checks.
+        self.assertEqual(
+            account_access.signup_permission_status("Account registration is allowed."),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+        )
+
+    def test_hcaptcha_policy_snapshot_blocks_two_account_provisioning(self):
+        policy_path = Path(__file__).resolve().parents[1] / "programs" / "hcaptcha" / "policy.md"
+        policy_text = policy_path.read_text(encoding="utf-8")
+        self.assertEqual(
+            account_access.signup_permission_status(policy_text),
+            "ACCOUNT_CREATION_PROHIBITED",
+        )
+        self.assertFalse(policy.activity_policy_allows(
+            policy_text, activity="account_creation",
+        ))
+
     def test_explicit_account_creation_prohibition_blocks_registration(self):
         # Keep policy-parser coverage independent of optional operator-supplied
         # program documents, which are intentionally not committed to the repo.
