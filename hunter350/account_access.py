@@ -171,6 +171,7 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
     text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
     text = re.sub(r"\s+", " ", text)
     prohibited = (
+        r"register for more than one account.{0,80}without written authorization",
         r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden)",
         r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
         r"one account per (?:person|researcher|user)",
