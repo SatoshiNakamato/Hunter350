@@ -7,5 +7,10 @@
   "policy_file": "policy.md",
   "scope_file": "scope.json",
   "policy_source_checked_at": "2026-12-28",
-  "scope_source_checked_at": "2026-12-28"
+  "scope_source_checked_at": "2026-12-28",
+  "operator_authorized_activities": [
+    "scanner",
+    "browser_automation",
+    "active_validation"
+  ]
 }
