@@ -42,12 +42,21 @@ explicitly identify an asset and its eligibility:
 ]
 ```
 
-Supported asset types are `DOMAIN`, `URL`, and `WILDCARD`. Use a wildcard
-only when the program explicitly lists that wildcard. Do not translate product
-names or mobile-app listings into guessed hostnames. Mark excluded assets with
-`eligible_for_submission: false`; do not omit exclusions from the supplied
-scope. Every asset needs a unique `reference`, and duplicate asset identifiers
-are rejected.
+Supported network asset types are `DOMAIN`, `URL`, and `WILDCARD`. Use a wildcard
+when the policy explicitly authorizes a domain category such as public endpoints
+“under example.com”; list the apex separately because `*.example.com` excludes
+it. Do not translate product names or mobile-app listings into guessed hostnames.
+
+`GITHUB_ORG_PUBLIC_CODE` is a source-code-only scope type for a policy that
+explicitly authorizes any public code in a named GitHub organization. It is a
+scope record, not a web target: the network-recon engine must not probe GitHub.com
+or treat the organization profile as an application. Until a dedicated source
+code adapter is available, the worker must report this category as recognized
+but not yet code-reviewed.
+
+Mark excluded assets with `eligible_for_submission: false`; do not omit
+exclusions from the supplied scope. Every asset needs a unique `reference`, and
+duplicate asset identifiers are rejected.
 
 The program must be disabled while files are being prepared. Enable it only
 after reviewing the complete policy and exact scope together.
