@@ -1,6 +1,5 @@
 """Policy permission qualifiers must never broaden scanner-only authorization."""
 import unittest
-from pathlib import Path
 
 from hunter350.policy import (
     activity_policy_allows,
@@ -83,14 +82,18 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
             self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
             self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
 
-    def test_supplied_wickr_policy_rate_cap_does_not_authorize_active_validation(self):
-        policy_path = Path(__file__).resolve().parents[1] / "programs" / "wickr" / "policy.md"
-        policy = policy_path.read_text(encoding="utf-8")
+    def test_published_numeric_scanner_cap_does_not_authorize_active_validation(self):
+        # A rate cap grants scanner permission only; it is not broad automation
+        # authorization and must not depend on a private policy document on disk.
+        policy_text = (
+            "Scanners must not send more than five requests per second to any "
+            "particular asset."
+        )
         from unittest.mock import patch
         with patch("hunter350.registration.operator_authorization", return_value=None):
-            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
-            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
-            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertTrue(activity_policy_allows(policy_text, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy_text, activity="active_validation"))
+            self.assertFalse(activity_policy_allows(policy_text, activity="browser_automation"))
 
     def test_operator_autonomy_grant_allows_non_destructive_scoped_automation(self):
         from unittest.mock import patch

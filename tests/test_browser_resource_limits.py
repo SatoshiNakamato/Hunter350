@@ -84,6 +84,22 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertEqual(result["required_raw_headroom_mb"], 224)
         self.assertEqual(result["required_effective_headroom_mb"], 317)
 
+    def test_watchdog_aborts_browser_before_raw_headroom_becomes_critical(self):
+        pressured = {
+            "current_mb": 290,
+            "available_mb": 198,
+            "effective_current_mb": 180,
+            "effective_available_mb": 308,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
+            state = {
+                "safe_requests": 0, "exceeded": False, "threshold_mb": 192,
+                "current_mb": None, "available_mb": None,
+                "effective_current_mb": None, "effective_available_mb": None,
+            }
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
+
     def test_unknown_cgroup_headroom_fails_closed(self):
         with patch("hunter350.resource_guard.memory_snapshot", return_value={
             "limit_mb": 512, "available_mb": None, "effective_available_mb": None,

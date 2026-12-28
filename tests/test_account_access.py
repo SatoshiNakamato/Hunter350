@@ -58,11 +58,12 @@ class AccountAccessTests(unittest.TestCase):
             "This is not permission to create accounts."),
             "ACCOUNT_CREATION_PROHIBITED")
 
-    def test_supplied_wickr_policy_explicitly_blocks_account_creation(self):
-        policy_path = Path(__file__).resolve().parents[1] / "programs" / "wickr" / "policy.md"
-        policy = policy_path.read_text(encoding="utf-8")
+    def test_explicit_account_creation_prohibition_blocks_registration(self):
+        # Keep policy-parser coverage independent of optional operator-supplied
+        # program documents, which are intentionally not committed to the repo.
+        policy_text = "Account registration is prohibited. Multiple test accounts are not permitted."
         self.assertEqual(
-            account_access.signup_permission_status(policy),
+            account_access.signup_permission_status(policy_text),
             "ACCOUNT_CREATION_PROHIBITED",
         )
 
