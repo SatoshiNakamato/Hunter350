@@ -50,4 +50,4 @@ The current network-recon pipeline can enforce and research the apex, wildcard, 
 
 ## Reporting workflow
 
-Hunter350 must never submit reports or email hCaptcha automatically. It may prepare evidence and a draft for the operator. The operator evaluates the finding, removes false positives, verifies the PoC and severity, and decides whether to submit through the policy's stated channel (support@hcaptcha.com, CC security@hcaptcha.com), with AI disclosure included.
+Hunter350 must never submit reports or email hCaptcha automatically. It may prepare evidence and a draft for the operator. The operator evaluates the finding, removes false positives, verifies the PoC and severity, and decides whether to submit manually. Hunter350 itself must never address email to hCaptcha; all Hunter350 email is for researcher review at Ineed2pnaga@gmail.com.
