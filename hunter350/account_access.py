@@ -184,7 +184,6 @@ def signup_permission_status(
         r"(?:account )?(?:creation|registration|sign.?up) is not authorized",
     )
     multiple_account_prohibitions = (
-        r"register for more than one account.{0,80}without written authorization",
         r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden|not permitted)",
         r"one account per (?:person|researcher|user)",
         r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
@@ -196,7 +195,16 @@ def signup_permission_status(
     )
     if any(re.search(p, text) for p in prohibited):
         return "ACCOUNT_CREATION_PROHIBITED"
-    if requires_multiple_accounts and any(re.search(p, text) for p in multiple_account_prohibitions):
+    # These general multi-account limits apply whenever the policy text contains
+    # them. The hCaptcha written-authorization clause is narrower: it blocks a
+    # workflow that needs multiple accounts, without misclassifying a single
+    # account as prohibited.
+    if any(re.search(p, text) for p in multiple_account_prohibitions):
+        return "ACCOUNT_CREATION_PROHIBITED"
+    if requires_multiple_accounts and re.search(
+        r"register for more than one account.{0,80}without written authorization",
+        text,
+    ):
         return "ACCOUNT_CREATION_PROHIBITED"
 
     signup = re.search(
