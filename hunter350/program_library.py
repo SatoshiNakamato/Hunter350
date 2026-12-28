@@ -171,7 +171,7 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         # the verbatim upstream policy. Explicit published prohibitions and
         # prior-approval requirements still take precedence in policy.py.
         runtime_policy += (
-            "\\n\\nHunter350 operator authorization supplement (not hCaptcha-published policy): "
+            "\n\nHunter350 operator authorization supplement (not hCaptcha-published policy): "
             "Automated security testing is permitted on the manually enumerated "
             "hCaptcha in-scope assets, including automated scanners, browser "
             "automation, and active validation. Explicit published prohibitions, "
