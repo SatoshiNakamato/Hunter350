@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from hunter350.program_library import ProgramLibraryError, load_program, load_programs
+from hunter350.scope import observation_targets, scope_asset_from_api
 
 
 class ProgramLibraryTests(unittest.TestCase):
@@ -85,6 +86,37 @@ class ProgramLibraryTests(unittest.TestCase):
             folder = self._program(root)
             row = json.loads((folder / "scope.json").read_text())[0]
             (folder / "scope.json").write_text(json.dumps([row, row]), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_github_public_code_scope_is_preserved_without_becoming_a_web_target(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            rows = json.loads((folder / "scope.json").read_text())
+            rows.append({
+                "asset_type": "GITHUB_ORG_PUBLIC_CODE",
+                "asset_identifier": "hCaptcha",
+                "reference": "hcaptcha-public-source-code",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "instruction": "Public source code in the hCaptcha organization only.",
+                "max_severity": "critical",
+            })
+            (folder / "scope.json").write_text(json.dumps(rows), encoding="utf-8")
+            program = load_program("demo", Path(root))
+        source_asset = scope_asset_from_api(program["_scope"][1], "demo")
+        self.assertIsNotNone(source_asset)
+        self.assertEqual(source_asset.asset_type, "GITHUB_ORG_PUBLIC_CODE")
+        self.assertEqual(source_asset.identifier, "hCaptcha")
+        self.assertEqual(observation_targets(source_asset), [])
+
+    def test_github_public_code_scope_rejects_other_organizations(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            rows = json.loads((folder / "scope.json").read_text())
+            rows[0]["asset_type"] = "GITHUB_ORG_PUBLIC_CODE"
+            rows[0]["asset_identifier"] = "hCaptcha-fake"
+            (folder / "scope.json").write_text(json.dumps(rows), encoding="utf-8")
             with self.assertRaises(ProgramLibraryError):
                 load_program("demo", Path(root))
 
