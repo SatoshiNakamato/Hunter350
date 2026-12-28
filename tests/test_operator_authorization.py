@@ -126,13 +126,15 @@ class SummaryPermissionTests(unittest.TestCase):
 
 
 class SetupEmailDecisionTests(unittest.TestCase):
-    def test_operator_authorized_requests_never_email(self):
+    def test_operator_authorization_does_not_suppress_human_help_email(self):
         from hunter350.autonomous import _account_setup_email_suppressed
-        self.assertTrue(_account_setup_email_suppressed(
-            {"signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+        self.assertFalse(_account_setup_email_suppressed(
+            {"program": "sample-program",
+             "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
              "operator_authorized": True}))
         self.assertFalse(_account_setup_email_suppressed(
-            {"signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+            {"program": "sample-program",
+             "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
              "operator_authorized": False}))
 
     def test_dispatch_records_before_sending(self):
