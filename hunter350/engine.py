@@ -250,6 +250,12 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)
+        if asset.asset_type == "GITHUB_ORG_PUBLIC_CODE":
+            skipped.append(
+                f"{asset.identifier}: public source-code scope recorded; "
+                "repository cloning and code analysis are not implemented in the network-recon engine"
+            )
+            continue
         if asset.asset_type == "WILDCARD":
             wildcard_scope_count += 1
         if _automation_prohibited(asset.instruction, policy):
