@@ -14,6 +14,7 @@ from cryptography.fernet import Fernet
 from hunter350 import registration
 from hunter350.account_access import signup_permission_resolved
 from hunter350.autonomous import (
+    _account_setup_email_suppressed,
     _discover_registration_configuration,
     _run_verification_enforcement_probe,
 )
@@ -331,6 +332,29 @@ class _StubMemory:
 
     def record_registration_discovery(self, handle, data):
         self._memory.record_registration_discovery(handle, data)
+
+
+
+class AccountSetupNotificationPolicyTests(unittest.TestCase):
+    def test_operator_authorization_does_not_suppress_human_help_email(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(_account_setup_email_suppressed({
+                "program": "sample-program", "operator_authorized": True,
+            }))
+
+    def test_global_explicit_email_opt_out_is_honored(self):
+        with patch.dict(os.environ, {"H350_ACCT_EMAIL_SKIP": "true"}, clear=True):
+            self.assertTrue(_account_setup_email_suppressed({"program": "sample-program"}))
+
+    def test_program_specific_email_opt_out_is_honored(self):
+        with patch.dict(os.environ, {"H350_ACCT_EMAIL_SKIP_SAMPLE_PROGRAM": "yes"}, clear=True):
+            self.assertTrue(_account_setup_email_suppressed({"program": "sample-program"}))
+
+    def test_email_opt_out_does_not_depend_on_operator_authorization(self):
+        with patch.dict(os.environ, {"H350_ACCT_EMAIL_SKIP": "false"}, clear=True):
+            self.assertFalse(_account_setup_email_suppressed({
+                "program": "sample-program", "operator_authorized": False,
+            }))
 
 
 if __name__ == "__main__":
