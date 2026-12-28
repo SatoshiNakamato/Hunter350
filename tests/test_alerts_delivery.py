@@ -204,16 +204,40 @@ class AccountSetupEmailTests(unittest.TestCase):
         with patch("hunter350.alerts._send") as send:
             send_account_setup_request(self._request(requires_two_accounts=False))
         body = send.call_args.args[0].get_content()
-        self.assertIn("Owner bootstrap token: H350_ACCT_SAMPLE_PROGRAM_OWNER_TOKEN", body)
-        self.assertIn("NOT required for this program right now", body)
-        self.assertNotIn("Account A bootstrap token:", body)
+        self.assertIn("Owner bootstrap token secret name: H350_ACCT_SAMPLE_PROGRAM_OWNER_TOKEN", body)
+        self.assertIn("program policy permits researcher-created accounts", body)
+        self.assertNotIn("Account A bootstrap token secret name:", body)
 
     def test_two_account_classes_ask_for_distinct_ab_pair(self):
         with patch("hunter350.alerts._send") as send:
-            send_account_setup_request(self._request(requires_two_accounts=True, classes=["idor"]))
+            send_account_setup_request(self._request(
+                requires_two_accounts=True, classes=["idor"],
+                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+            ))
         body = send.call_args.args[0].get_content()
-        self.assertIn("Account A bootstrap token: H350_ACCT_SAMPLE_PROGRAM_A_TOKEN", body)
-        self.assertIn("Account B bootstrap token: H350_ACCT_SAMPLE_PROGRAM_B_TOKEN", body)
+        self.assertIn("Account A bootstrap token secret name: H350_ACCT_SAMPLE_PROGRAM_A_TOKEN", body)
+        self.assertIn("Account B bootstrap token secret name: H350_ACCT_SAMPLE_PROGRAM_B_TOKEN", body)
+
+
+    def test_unclear_permission_requests_policy_review_not_account_creation(self):
+        with patch("hunter350.alerts._send") as send:
+            send_account_setup_request(self._request())
+        body = send.call_args.args[0].get_content()
+        self.assertIn("Do NOT create or register a new account yet", body)
+        self.assertIn("review the current official program rules", body)
+        self.assertNotIn("Owner bootstrap token secret name:", body)
+        self.assertNotIn("Resource ID secret name:", body)
+
+    def test_explicit_permission_allows_manual_setup_guidance(self):
+        with patch("hunter350.alerts._send") as send:
+            send_account_setup_request(self._request(
+                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                registration_status="HUMAN_VERIFICATION_REQUIRED",
+            ))
+        body = send.call_args.args[0].get_content()
+        self.assertIn("create the account through the official signup flow", body)
+        self.assertIn("finish that verification yourself", body)
+        self.assertIn("Hotd0g will resume only the affected", body)
 
     def test_request_email_never_contains_credential_values(self):
         request = self._request()
@@ -222,7 +246,7 @@ class AccountSetupEmailTests(unittest.TestCase):
             send_account_setup_request(request)
         body = send.call_args.args[0].get_content()
         self.assertNotIn("secret-value", body)
-        self.assertIn("Never email credentials", body)
+        self.assertIn("No credentials should be emailed", body)
 
 
 if __name__ == "__main__":
