@@ -238,6 +238,48 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             memory._sync_remote_snapshot()
             self.assertEqual(store.save.call_count, writes_after_startup)
 
+    def test_remote_snapshot_writes_are_rate_limited_even_when_state_changes(self):
+        store = FakeStateStore()
+        store.save = mock.Mock(wraps=store.save)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+                 "HUNTER350_STATE_SYNC_INTERVAL_SECONDS": "900",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            memory = ResearchMemory(path)
+            first_count = store.save.call_count
+            memory.state["programs"]["changed"] = {"status": "new"}
+            memory.save()
+            self.assertEqual(store.save.call_count, first_count)
+
+    def test_required_remote_failure_after_startup_does_not_interrupt_local_save(self):
+        store = FakeStateStore()
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+                 "HUNTER350_STATE_SYNC_INTERVAL_SECONDS": "60",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            memory = ResearchMemory(path)
+            memory.state["programs"]["local"] = {"status": "durable"}
+            with mock.patch.object(memory, "_sync_remote_snapshot",
+                                   side_effect=OSError("temporary GitHub outage")):
+                memory.save()
+            with open(path, "rb") as stream:
+                self.assertIn(b'"durable"', stream.read())
+
     def test_remote_write_failure_does_not_undo_local_persistence(self):
         store = FakeStateStore()
         store.save = mock.Mock(side_effect=OSError("offline"))
@@ -256,7 +298,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             memory.save()
             self.assertTrue(os.path.isfile(path))
             self.assertIn(b'"local"', open(path, "rb").read())
-            self.assertEqual(store.save.call_count, 2)
+            self.assertEqual(store.save.call_count, 1)
 
 
 if __name__ == "__main__":
