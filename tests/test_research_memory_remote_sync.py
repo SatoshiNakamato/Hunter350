@@ -198,7 +198,9 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                 ResearchMemory(path)
             self.assertFalse(os.path.exists(path))
 
-    def test_worker_save_publishes_remote_after_local_commit(self):
+    def test_worker_save_is_local_first_and_remote_snapshot_updates_at_interval(self):
+        import time
+
         store = FakeStateStore()
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {
@@ -212,9 +214,23 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
             memory = ResearchMemory(path)
+            initial_remote = research_state_sync.decode_remote_snapshot(store, store.manifest)
             memory.state["programs"]["test"] = {"progress": "persisted"}
             memory.save()
             self.assertTrue(os.path.isfile(path))
+            with open(path, "rb") as stream:
+                self.assertIn(b'"test"', stream.read())
+
+            # Replication is deliberately coalesced: the durable local write
+            # succeeds immediately, while the previous encrypted snapshot stays
+            # intact until the configured interval elapses.
+            self.assertEqual(
+                research_state_sync.decode_remote_snapshot(store, store.manifest),
+                initial_remote,
+            )
+            last_sync = __import__("hunter350.research_memory", fromlist=["_REMOTE_SYNC_LAST_MONOTONIC"])._REMOTE_SYNC_LAST_MONOTONIC
+            with mock.patch("time.monotonic", return_value=last_sync + 61):
+                memory._sync_remote_snapshot()
             restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
             self.assertIn(b'"test"', restored)
 
