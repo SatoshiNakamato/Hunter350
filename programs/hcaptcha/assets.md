@@ -1,26 +1,42 @@
-# hCaptcha asset review — pending explicit scope mapping
+# hCaptcha scope inventory and operating notes
 
-Source: https://github.com/hCaptcha/bounties
-Policy reviewed: 2026-12-28
+Policy source: https://github.com/hCaptcha/bounties (README on the repository's `master` branch).
+Known-issues source: https://github.com/hCaptcha/bounties/issues
+Reviewed: 2026-12-28
 
-The published policy describes:
-- The website and other public endpoints under `hcaptcha.com`, with
-  `https://www.hcaptcha.com` as its main-page example.
-- The dashboard at `https://dashboard.hcaptcha.com/login`.
-- Public code at the hCaptcha GitHub organization: `https://github.com/hCaptcha`.
+## Published in-scope categories
 
-This program is intentionally **disabled** and `scope.json` is empty.
-The policy describes broad asset categories but does not provide a complete
-machine-readable asset inventory or an explicit wildcard declaration. Do not
-infer additional hostnames, enumerate organization repositories as authorized
-targets, or interact with assets until each target is explicitly mapped and
-reviewed against the current policy. Add only exact authorized DOMAIN, URL, or
-WILDCARD entries to `scope.json`; use WILDCARD only if the program explicitly
-authorizes that wildcard.
+The policy explicitly names all three categories below. They are not guesses:
 
-Before enabling:
-1. Confirm exact in-scope hosts and public-code repositories.
-2. Record exclusions and known issues from the program's current source.
-3. Verify intended testing is permitted and use only researcher-controlled
-   test accounts and data.
-4. Keep this program disabled until policy and scope are complete.
+1. **Website and other public endpoints under `hcaptcha.com`**, with the main page linked as `https://www.hcaptcha.com`.
+2. **Dashboard**, linked as `https://dashboard.hcaptcha.com/login`.
+3. **Any public code** in the `hCaptcha` GitHub organization: `https://github.com/hCaptcha`.
+
+## Machine-readable mapping
+
+- `hcaptcha.com` is an exact apex-domain entry.
+- `*.hcaptcha.com` represents the policy's explicit “under hcaptcha.com” subdomain category. The wildcard excludes the apex; the apex is listed separately. It is not an invented unrelated domain.
+- `https://dashboard.hcaptcha.com/login` records the exact dashboard entry point published by the policy.
+- `GITHUB_ORG_PUBLIC_CODE:hCaptcha` records the explicit organization-wide public-code category. This means public source code in repositories owned by the hCaptcha organization, not GitHub's hosting platform, private repositories, or third-party projects.
+
+The current network-recon pipeline can enforce and research the apex, wildcard, and dashboard URL. It recognizes the GitHub public-code scope as a first-class scope record, but the current scan engine does not yet clone or analyze repository contents. It must report that limitation rather than silently claim that source-code review has happened. Do not convert the organization scope into a web target against GitHub.com.
+
+## Policy restrictions Hunter350 must enforce
+
+- AI agents must not email hCaptcha to ask whether the program is active or to ask clarifying questions; the policy says the page contains all available information.
+- AI-agent use must be disclosed at the top of any report, including model, version, thinking level, and harness. Never misrepresent a human's role.
+- Independent AI-agent reports are not bounty-eligible. Human-directed AI-assisted reports require human evaluation and removal of false positives. Two obvious false-positive reports permanently disqualify the reporter.
+- Human-driven AI-assisted reports below High or Critical are not bounty-eligible. Every AI-agent report needs at least five re-reviews and a working PoC where the agent is not under human direction and review. The PoC must prove the actual security boundary and impact; reject reward-hacked or unreachable claims.
+- The policy specifically warns that native-app SDK reports requiring control of native app code and WordPress integration reports requiring implausible server-side code can result in a permanent bounty ban.
+- Test only accounts and data controlled by the researcher. Never attack another user's account/data without provable express consent. Ask hCaptcha for help before a PoC that could expose another user's data; do not email for general clarification.
+- No premature public disclosure. Keep findings private until hCaptcha confirms the fix.
+- Do not perform social engineering. A social-engineering attack scenario may be described but must not be carried out.
+- Informational issues, best practices, intentional behavior, and non-vulnerabilities are out of scope.
+- Known issues linked from the policy are out of scope. At review time the linked GitHub issue list showed no open issues; re-check the linked list before treating any finding as novel.
+- Unauthenticated public endpoints intentionally support TLS 1.0 for legacy-browser compatibility. Do not report that as a vulnerability. Authenticated dashboard and accounts APIs require TLS 1.2+.
+- Reports need reproducible steps, an attack scenario, and a clear security-impact explanation. First valid report wins; duplicates are not bounty-eligible.
+- Rewards are USD via PayPal or an approved charity donation: Medium, Large, or Critical reports may receive $50–$1,000 depending on severity and scope. Small and best-practice reports are not bounty-eligible.
+
+## Reporting workflow
+
+Hunter350 must never submit reports or email hCaptcha automatically. It may prepare evidence and a draft for the operator. The operator evaluates the finding, removes false positives, verifies the PoC and severity, and decides whether to submit through the policy's stated channel (support@hcaptcha.com, CC security@hcaptcha.com), with AI disclosure included.
