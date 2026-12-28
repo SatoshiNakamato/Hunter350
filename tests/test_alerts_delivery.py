@@ -202,7 +202,10 @@ class AccountSetupEmailTests(unittest.TestCase):
 
     def test_single_account_classes_ask_for_owner_token_not_ab_pair(self):
         with patch("hunter350.alerts._send") as send:
-            send_account_setup_request(self._request(requires_two_accounts=False))
+            send_account_setup_request(self._request(
+                requires_two_accounts=False,
+                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+            ))
         body = send.call_args.args[0].get_content()
         self.assertIn("Owner bootstrap token secret name: H350_ACCT_SAMPLE_PROGRAM_OWNER_TOKEN", body)
         self.assertIn("program policy permits researcher-created accounts", body)
