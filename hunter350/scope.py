@@ -112,11 +112,14 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
     kind = str(attrs.get("asset_type") or "").upper()
     ident = str(attrs.get("asset_identifier") or "").strip()
-    if (not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}
+    if (not ident or kind not in {"URL", "DOMAIN", "WILDCARD", "GITHUB_ORG_PUBLIC_CODE"}
             or "\\" in ident
             or any(ord(char) <= 32 or ord(char) == 127 for char in ident)):
         return None
-    if kind == "WILDCARD":
+    if kind == "GITHUB_ORG_PUBLIC_CODE":
+        if ident != "hCaptcha":
+            return None
+    elif kind == "WILDCARD":
         if (not ident.startswith("*.")
                 or any(ch in ident for ch in ("/", "?", "#", ":", "@"))):
             return None
@@ -168,6 +171,8 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     )
 
 def target_url(asset: ScopedAsset) -> str:
+    if asset.asset_type == "GITHUB_ORG_PUBLIC_CODE":
+        raise ScopeError("GitHub public-code scope is not a web endpoint.")
     if asset.asset_type == "URL":
         raw = asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
         parsed = urlsplit(raw)
@@ -243,6 +248,8 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
 
 def observation_targets(asset: ScopedAsset) -> list[str]:
     """Return exact in-scope web origins, including both default domain ports."""
+    if asset.asset_type == "GITHUB_ORG_PUBLIC_CODE":
+        return []
     if not asset.eligible_for_submission:
         return []
     if asset.asset_type == "WILDCARD":
