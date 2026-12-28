@@ -79,3 +79,11 @@ Example:
 $ curl --tlsv1.1 --tls-max 1.1 https://dashboard.hcaptcha.com
 curl: error:SSL routines:ST_CONNECT:tlsv1 alert protocol version
 ```
+
+### Additional applicable Terms of Service (reviewed 2026-12-28)
+
+Source: https://www.hcaptcha.com/terms (Master Terms of Service, sections 2 and 7; last updated November 17, 2025).
+
+The Terms state that users must not register for more than one account without written authorization. They also prohibit using Internet bots, web robots, bots, scripts, or other artificial intelligence to perform tasks or attempt to pass challenges from IMI, a Requester, or an Integrator. Section 2 separately prohibits using AI to complete portions of IMI tasks that require human intelligence.
+
+Operational consequence for Hunter350: the published bounty policy does not explicitly grant permission to create researcher accounts, and the Terms require written authorization for more than one account. Do not automatically create or provision accounts; the two-account test workflow remains blocked unless the required written authorization is present. Never use automation to solve, pass, or bypass hCaptcha challenges or verification. The bounty policy's AI-agent reporting guidance does not itself grant account-creation permission or override these Terms.
