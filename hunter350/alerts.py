@@ -16,6 +16,8 @@ RESEARCHER_REVIEW_RECIPIENT = "Ineed2pnaga@gmail.com"
 def _validated_recipient(recipient: str) -> str:
     """Validate exactly one email destination before SMTP is opened."""
     _display_name, parsed = parseaddr(recipient)
+    if parsed.casefold() in {"support@hcaptcha.com", "security@hcaptcha.com"}:
+        raise RuntimeError("hCaptcha reporting addresses are blocked; all Hunter350 email must go to the researcher.")
     if (parsed != recipient or recipient.count("@") != 1
             or any(char.isspace() for char in recipient)
             or "," in recipient or ";" in recipient
