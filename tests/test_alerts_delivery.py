@@ -10,6 +10,7 @@ from unittest.mock import patch
 from hunter350.alerts import (
     SMTPDeliveryUncertain,
     _send,
+    _send_detailed_report_now,
     alert_recipient,
     send_account_setup_request,
 )
@@ -119,13 +120,53 @@ class SMTPDeliveryTests(unittest.TestCase):
             self.assertEqual(alert_recipient(), "Ineed2pnaga@gmail.com")
 
     def test_multiple_or_malformed_recipients_are_rejected_before_connect(self):
-        for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test"):
+        for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test",
+                        "support@hcaptcha.com", "security@hcaptcha.com"):
             with self.subTest(invalid=invalid):
                 with patch.dict("os.environ", {"ALERT_TO": invalid}):
                     with patch("hunter350.alerts.smtplib.SMTP") as connect:
-                        with self.assertRaisesRegex(RuntimeError, "exactly one valid email address"):
+                        with self.assertRaises(RuntimeError):
                             _send(self._message())
                         connect.assert_not_called()
+
+    def test_detailed_poc_report_always_routes_to_researcher_not_alert_override(self):
+        smtp = _SMTP()
+        captured = []
+        original = smtp.send_message
+        def capture(message):
+            captured.append(message)
+            original(message)
+        smtp.send_message = capture
+        with patch.dict("os.environ", {"ALERT_TO": "wrong-destination@example.test"}), \
+             patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
+            _send_detailed_report_now("PoC and reproduction notes for manual review.")
+        self.assertEqual(captured[0]["To"], "Ineed2pnaga@gmail.com")
+        self.assertEqual(smtp.sent, 1)
+
+    def test_account_setup_enquiry_always_routes_to_researcher(self):
+        smtp = _SMTP()
+        captured = []
+        original = smtp.send_message
+        def capture(message):
+            captured.append(message)
+            original(message)
+        smtp.send_message = capture
+        request = {
+            "program": "hcaptcha",
+            "program_url": "https://github.com/hCaptcha/bounties",
+            "origins": ["www.hcaptcha.com"],
+            "classes": ["account_lifecycle"],
+            "requires_two_accounts": False,
+            "credentials_ready": False,
+            "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+            "secret_names": {"owner": "HCAPTCHA_OWNER_TOKEN"},
+        }
+        with patch.dict("os.environ", {"ALERT_TO": "wrong-destination@example.test"}), \
+             patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
+            send_account_setup_request(request)
+        self.assertEqual(captured[0]["To"], "Ineed2pnaga@gmail.com")
+        self.assertNotIn("support@hcaptcha.com", captured[0].get_content())
+        self.assertNotIn("security@hcaptcha.com", captured[0].get_content())
 
     def test_send_uses_researcher_default_when_alert_to_is_blank(self):
         smtp = _SMTP()
