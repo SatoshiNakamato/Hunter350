@@ -98,7 +98,7 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         raise ProgramLibraryError("Manual policy file is missing or unreadable.") from exc
     if not policy:
         raise ProgramLibraryError("Manual policy file is empty; refusing to authorize research.")
-    if re.search(r"\\buser[- ]agent\\b", policy, re.IGNORECASE) and not request_user_agent.strip():
+    if re.search(r"\buser[- ]agent\b", policy, re.IGNORECASE) and not request_user_agent.strip():
         raise ProgramLibraryError("Program policy requires a User-Agent, but program.json does not configure one.")
     operator_activities = manifest.get("operator_authorized_activities", [])
     allowed_operator_activities = {"scanner", "browser_automation", "active_validation"}
