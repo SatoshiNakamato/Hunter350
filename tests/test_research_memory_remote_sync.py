@@ -228,8 +228,12 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                 research_state_sync.decode_remote_snapshot(store, store.manifest),
                 initial_remote,
             )
-            last_sync = __import__("hunter350.research_memory", fromlist=["_REMOTE_SYNC_LAST_MONOTONIC"])._REMOTE_SYNC_LAST_MONOTONIC
-            with mock.patch("time.monotonic", return_value=last_sync + 61):
+            # Simulate the replication interval having elapsed without
+            # replacing the process-wide monotonic clock used by other code.
+            with mock.patch(
+                "hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC",
+                time.monotonic() - 61,
+            ):
                 memory._sync_remote_snapshot()
             restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
             self.assertIn(b'"test"', restored)
