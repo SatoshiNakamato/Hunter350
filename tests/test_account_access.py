@@ -62,6 +62,10 @@ class AccountAccessTests(unittest.TestCase):
         policy_text = "register for more than one account with us without written authorization"
         self.assertEqual(
             account_access.signup_permission_status(policy_text),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+        )
+        self.assertEqual(
+            account_access.signup_permission_status(policy_text, requires_multiple_accounts=True),
             "ACCOUNT_CREATION_PROHIBITED",
         )
         # A generic one-account permission does not authorize the two-account
@@ -76,6 +80,10 @@ class AccountAccessTests(unittest.TestCase):
         policy_text = policy_path.read_text(encoding="utf-8")
         self.assertEqual(
             account_access.signup_permission_status(policy_text),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+        )
+        self.assertEqual(
+            account_access.signup_permission_status(policy_text, requires_multiple_accounts=True),
             "ACCOUNT_CREATION_PROHIBITED",
         )
         self.assertFalse(policy.activity_policy_allows(
