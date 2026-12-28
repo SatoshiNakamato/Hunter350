@@ -119,7 +119,7 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         asset_type = str(row.get("asset_type") or "").upper()
         identifier = str(row.get("asset_identifier") or "").strip()
         reference = str(row.get("reference") or f"{program_id}:{index + 1}").strip()
-        if (asset_type not in {"URL", "DOMAIN", "WILDCARD"} or not identifier
+        if (asset_type not in {"URL", "DOMAIN", "WILDCARD", "GITHUB_ORG_PUBLIC_CODE"} or not identifier
                 or not reference or reference in seen):
             raise ProgramLibraryError(f"Scope entry {index} has invalid or duplicate fields.")
         seen.add(reference)
