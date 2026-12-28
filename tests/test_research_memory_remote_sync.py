@@ -274,8 +274,8 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             path = os.path.join(directory, "research.json")
             memory = ResearchMemory(path)
             memory.state["programs"]["local"] = {"status": "durable"}
-            with mock.patch.object(memory, "_sync_remote_snapshot",
-                                   side_effect=OSError("temporary GitHub outage")):
+            store.save = mock.Mock(side_effect=OSError("temporary GitHub outage"))
+            with mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0):
                 memory.save()
             with open(path, "rb") as stream:
                 self.assertIn(b'"durable"', stream.read())
