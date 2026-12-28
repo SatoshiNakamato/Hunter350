@@ -276,13 +276,16 @@ class ResearchMemory:
             if self._recovered_from_backup:
                 # Preserve the known-good recovery source; do not rotate it over
                 # the damaged/missing primary until a later normal state save.
-                self._sync_remote_snapshot()
+                self._sync_remote_snapshot(strict=True)
             else:
-                self.save()
+                # Establish local durability first, then require the initial
+                # encrypted backup before research begins.
+                self.save(sync_remote=False)
+                self._sync_remote_snapshot(strict=True)
         else:
-            # Migrate the existing Northflank research snapshot on first startup;
-            # the local volume remains authoritative and is never deleted.
-            self._sync_remote_snapshot()
+            # Startup verifies the encrypted backup before research begins.
+            # Later transient remote failures cannot interrupt durable local work.
+            self._sync_remote_snapshot(strict=True)
         # Move legacy in-memory backlog to an independently durable, bounded-read
         # spool before any further research can append to the state snapshot.
         legacy_pending = self.state.get("knowledge_sync_pending", [])
@@ -374,8 +377,8 @@ class ResearchMemory:
                 f"worker startup stopped ({type(exc).__name__})."
             ) from None
 
-    def _sync_remote_snapshot(self) -> None:
-        """Back up durable local memory; publish changed bytes immediately."""
+    def _sync_remote_snapshot(self, *, strict: bool = False) -> None:
+        """Back up durable local memory at a bounded cadence."""
         global _REMOTE_SYNC_LAST_MONOTONIC, _REMOTE_SYNC_LAST_DIGEST
         import time
 
@@ -388,7 +391,7 @@ class ResearchMemory:
         try:
             store = self._remote_store()
         except Exception as exc:  # noqa: BLE001 - policy decides whether backup failure is fatal
-            if self._remote_sync_required():
+            if strict and self._remote_sync_required():
                 raise MemoryError(
                     "Required encrypted research-memory backup could not initialize; "
                     f"worker startup/save stopped ({type(exc).__name__})."
@@ -419,10 +422,11 @@ class ResearchMemory:
                 source_label = "primary"
             raw = source_path.read_bytes()
             digest = hashlib.sha256(raw).hexdigest()
-            # Skip only an unchanged snapshot within the interval. New local
-            # state is published immediately so the backup cannot lag behind
-            # a successful worker save merely because startup just backed up.
-            if (digest == _REMOTE_SYNC_LAST_DIGEST and _REMOTE_SYNC_LAST_MONOTONIC
+            # Coalesce rapidly changing worker snapshots. The Northflank
+            # volume is authoritative and fsynced on every save; publishing each
+            # tiny mutation to GitHub created needless commits and API pressure.
+            # The latest complete local snapshot is published at the next interval.
+            if (_REMOTE_SYNC_LAST_MONOTONIC
                     and now - _REMOTE_SYNC_LAST_MONOTONIC < interval):
                 return
             info = save_remote_snapshot(store, raw)
@@ -436,13 +440,14 @@ class ResearchMemory:
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001 - policy decides whether backup failure is fatal
-            if self._remote_sync_required():
+            if strict and self._remote_sync_required():
                 raise MemoryError(
                     "Required encrypted research-memory backup failed remote read-back; "
                     f"worker startup/save stopped ({type(exc).__name__})."
                 ) from None
+            # Back off after transient remote failure; leave the digest stale so
+            # the latest local snapshot is retried after the interval expires.
             _REMOTE_SYNC_LAST_MONOTONIC = now
-            _REMOTE_SYNC_LAST_DIGEST = digest if "digest" in locals() else ""
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
@@ -690,7 +695,7 @@ class ResearchMemory:
             "ready": ready,
         }
 
-    def save(self):
+    def save(self, *, sync_remote: bool = True):
         """Durably replace bounded state while retaining the previous valid snapshot."""
         _compact_state_collections(self.state)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -724,8 +729,11 @@ class ResearchMemory:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
-            # Northflank remains the live source of truth. Publish only after local durability.
-            self._sync_remote_snapshot()
+            # Northflank remains authoritative. Remote replication is coalesced
+            # and best-effort after startup; a transient GitHub outage cannot undo
+            # or interrupt an already durable local save.
+            if sync_remote:
+                self._sync_remote_snapshot(strict=False)
         finally:
             for temporary in (tmp, backup_tmp):
                 if temporary and os.path.exists(temporary):
