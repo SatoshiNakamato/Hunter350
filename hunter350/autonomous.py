@@ -2679,6 +2679,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         ai_result.get("coverage_complete") is True
         and feedback_ai_result.get("coverage_complete") is True
     )
+    ai_work_cycle_complete = _ai_work_cycle_complete(ai_result, feedback_ai_result)
     evidence_gate_complete = (
         not bool(evidence_report.get("error_type"))
         and not bool(chain_evidence_report.get("error_type"))
