@@ -1306,15 +1306,13 @@ def _nuclei_enabled() -> bool:
     master_value = os.getenv("HUNTER350_NUCLEI_ENABLED")
     if master_value is not None and master_value.strip().lower() not in truthy:
         return False
-    master_enabled = master_value is not None and master_value.strip().lower() in truthy
-    executor_enabled = any(
+    return any(
         os.getenv(name, "false").strip().lower() in truthy
         for name in (
             "HUNTER350_NUCLEI_LOCAL_ENABLED",
             "HUNTER350_NUCLEI_REMOTE_ENABLED",
         )
     )
-    return master_enabled or executor_enabled
 
 
 def run_nuclei_batch(
