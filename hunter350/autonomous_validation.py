@@ -898,7 +898,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             scheme = parsed.scheme.lower()
             if (scheme not in {"https", "http"} or not parsed.hostname
                     or "@" in parsed.netloc or parsed.username or parsed.password
-                    or port not in (None, 443 if scheme == "https" else 80)):
+                    or (scheme == "https" and port not in (None, 443))):
                 continue
             safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
             matches = [asset for asset in assets if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
