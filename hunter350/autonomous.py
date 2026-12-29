@@ -1847,8 +1847,10 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "coverage_complete": False,
             }
             print(
-                "Nuclei validation: DISABLED_BY_CONFIGURATION; Nuclei is intentionally "
-                "paused and no Nuclei requests were made.",
+                "Nuclei validation: DISABLED_BY_CONFIGURATION; no Nuclei requests were made. "
+                "Check HUNTER350_NUCLEI_ENABLED and executor readiness: remote execution "
+                "requires HUNTER350_GITHUB_TOKEN plus HUNTER350_HEAVY_RESULT_KEY; local "
+                "execution requires HUNTER350_NUCLEI_LOCAL_ENABLED and an installed binary.",
                 flush=True,
             )
         if memory.work_rate_limited(handle, "ssrf_chain"):
