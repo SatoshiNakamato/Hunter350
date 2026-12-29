@@ -1301,8 +1301,10 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
 
 
 def _nuclei_enabled() -> bool:
-    """Return true only when a dedicated local or remote executor is enabled."""
+    """Apply the master switch before accepting a local or remote executor."""
     truthy = {"1", "true", "yes", "on"}
+    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() not in truthy:
+        return False
     return any(
         os.getenv(name, "false").strip().lower() in truthy
         for name in (
