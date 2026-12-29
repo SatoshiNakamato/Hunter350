@@ -28,6 +28,7 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         from unittest.mock import patch
 
         base = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
             "HUNTER350_NUCLEI_REMOTE_ENABLED": "true",
             "HUNTER350_GITHUB_TOKEN": "configured",
         }
@@ -42,6 +43,7 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         from unittest.mock import patch
 
         with patch.dict("os.environ", {
+            "HUNTER350_NUCLEI_ENABLED": "true",
             "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
             "HUNTER350_GITHUB_TOKEN": "configured",
             "HUNTER350_HEAVY_RESULT_KEY": "configured",
@@ -52,6 +54,8 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         from unittest.mock import patch
 
         with patch.dict("os.environ", {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
             "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
         }, clear=True), patch("hunter350.autonomous.shutil.which", return_value="/usr/bin/nuclei"):
             self.assertTrue(autonomous._nuclei_stage_enabled())
