@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "source": "Operator-supplied command-line research tip.",
+  "usage_rules": "This tip is a local log-analysis aid only. Convert timestamps from logs or evidence already lawfully available to the researcher; do not use it to access or collect additional data.",
+  "tips": [
+    {
+      "id": "TIP-028-unix-millisecond-timestamp-to-utc",
+      "title": "Convert 13-digit Unix millisecond timestamps into readable UTC time",
+      "category": "log-analysis-timestamp-conversion",
+      "classes": [
+        "logging",
+        "forensics",
+        "observability",
+        "time-analysis"
+      ],
+      "technique": "A 13-digit Unix timestamp commonly represents milliseconds since the Unix epoch, while jq's todateiso8601 expects seconds. Divide the millisecond value by 1000 before converting it to an ISO-8601 UTC string.",
+      "how_to_test": [
+        "Take a 13-digit millisecond timestamp from an authorized application log or evidence record.",
+        "Run: jq -nr '1767225600000 / 1000 | todateiso8601' (replace the example number with the timestamp being examined).",
+        "Check that the output ends in Z, indicating UTC, and compare it with adjacent log events to confirm ordering.",
+        "If the source timestamp is already in seconds (typically 10 digits), do not divide it by 1000."
+      ],
+      "impact_signals": [
+        "A timestamp is correctly normalized to UTC, making event ordering and cross-system log correlation easier."
+      ],
+      "guardrails": "Use only logs and records you are authorized to inspect. Treat digit count as a heuristic, not proof of units; confirm the source's timestamp format and timezone before drawing a timeline conclusion."
+    }
+  ]
+}
