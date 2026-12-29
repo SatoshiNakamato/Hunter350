@@ -1303,15 +1303,18 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
 def _nuclei_enabled() -> bool:
     """Apply the master switch before accepting a local or remote executor."""
     truthy = {"1", "true", "yes", "on"}
-    if os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() not in truthy:
+    master_value = os.getenv("HUNTER350_NUCLEI_ENABLED")
+    if master_value is not None and master_value.strip().lower() not in truthy:
         return False
-    return any(
+    master_enabled = master_value is not None and master_value.strip().lower() in truthy
+    executor_enabled = any(
         os.getenv(name, "false").strip().lower() in truthy
         for name in (
             "HUNTER350_NUCLEI_LOCAL_ENABLED",
             "HUNTER350_NUCLEI_REMOTE_ENABLED",
         )
     )
+    return master_enabled or executor_enabled
 
 
 def run_nuclei_batch(
