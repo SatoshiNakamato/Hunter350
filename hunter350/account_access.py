@@ -166,77 +166,94 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
             return "", ""
     return "", ""
 
-def signup_permission_status(program_policy: str, asset_instruction: str = "") -> str:
-    """Only explicit permission for signup AND multiple accounts enables provisioning."""
+def signup_permission_status(
+    program_policy: str,
+    asset_instruction: str = "",
+    *,
+    requires_multiple_accounts: bool = False,
+) -> str:
+    """Fail closed, distinguishing single-account signup from multi-account permission."""
     text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
     text = re.sub(r"\s+", " ", text)
     prohibited = (
-        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden)",
         r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
-        r"one account per (?:person|researcher|user)",
-        r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
         r"no account (?:creation|registration|sign.?up)",
         r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
+        r"not (?:a )?permission to (?:create|register|sign.?up for) (?:an? |multiple |test |dummy )*accounts?",
+        r"does not (?:authorize|permit|allow) (?:the )?(?:creation|registration|sign.?up for) (?:multiple |test |dummy )*accounts?",
+        r"(?:account )?(?:creation|registration|sign.?up) is not authorized",
+    )
+    multiple_account_prohibitions = (
+        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden|not permitted)",
+        r"one account per (?:person|researcher|user)",
+        r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
         r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
         r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
         r"(?:maximum|max)(?:imum)?(?: of)?\s*(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
         r"(?:up to|no more than|limited to)\s+(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
-        r"not (?:a )?permission to (?:create|register|sign.?up for) (?:multiple |test |dummy )*accounts?",
-        r"does not (?:authorize|permit|allow) (?:the )?(?:creation|registration|sign.?up for) (?:multiple |test |dummy )*accounts?",
-        r"(?:account )?(?:creation|registration|sign.?up) is not authorized",
     )
     if any(re.search(p, text) for p in prohibited):
         return "ACCOUNT_CREATION_PROHIBITED"
+    # These general multi-account limits apply whenever the policy text contains
+    # them. The hCaptcha written-authorization clause is narrower: it blocks a
+    # workflow that needs multiple accounts, without misclassifying a single
+    # account as prohibited.
+    if any(re.search(p, text) for p in multiple_account_prohibitions):
+        return "ACCOUNT_CREATION_PROHIBITED"
+    if requires_multiple_accounts and re.search(
+        r"register for more than one account.{0,80}without written authorization",
+        text,
+    ):
+        return "ACCOUNT_CREATION_PROHIBITED"
+
     signup = re.search(
         r"(?:account )?(?:registration|sign.?up|creation) (?:is |are |)(?:explicitly |)(?:permitted|allowed|enabled)",
         text,
     )
     multiple = re.search(
-        r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts?"
-        r" (?:are |is |)(?:permitted|allowed|supported)",
+        r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts? (?:are |is |)(?:permitted|allowed|supported)",
         text,
     )
-    # Single explicit grants covering both signup and multiple accounts at once.
     combined = (
         re.search(
-            r"(?:may|can|are allowed to|are permitted to|feel free to)"
-            r" (?:create|register|sign.?up(?: for)?) (?:an? |the |)"
-            r"(?:test |dummy |separate |distinct |multiple |two |2 |several )+accounts?",
+            r"(?:may|can|are allowed to|are permitted to|feel free to) (?:create|register|sign.?up(?: for)?) (?:an? |the |)(?:test |dummy |separate |distinct |multiple |two |2 |several )+accounts?",
             text,
         )
         or re.search(
-            r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts?"
-            r" (?:may|can) be (?:created|registered|used)",
+            r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts? (?:may|can) be (?:created|registered|used)",
             text,
         )
         or re.search(
-            r"(?:creating|registering) (?:multiple|two|2|several|test|dummy|separate|distinct) accounts?"
-            r" (?:is |are |)(?:permitted|allowed|fine|ok|okay|supported|encouraged)",
+            r"(?:creating|registering) (?:multiple|two|2|several|test|dummy|separate|distinct) accounts? (?:is |are |)(?:permitted|allowed|fine|ok|okay|supported|encouraged)",
             text,
         )
         or re.search(
-            r"(?:you|researchers?|testers?) (?:may|can) (?:create|register|use|have)"
-            r" (?:multiple|two|2|several|separate|distinct|test|dummy) accounts?",
+            r"(?:you|researchers?|testers?) (?:may|can) (?:create|register|use|have) (?:multiple|two|2|several|separate|distinct|test|dummy) accounts?",
             text,
         )
     )
-    # Account-use rules are not account-creation permission. Provisioning
-    # requires an explicit signup + multiple-account grant or an unambiguous
-    # combined grant; explicit prohibitions above always take precedence.
     if (signup and multiple) or combined:
         return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 
-def signup_permission_resolved(program_policy: str, asset_instruction: str = "") -> str:
+def signup_permission_resolved(
+    program_policy: str,
+    asset_instruction: str = "",
+    *,
+    requires_multiple_accounts: bool = False,
+) -> str:
     """Return only permission established by the current program/asset policy.
 
     Operator authorization controls whether Hunter350 may attempt provisioning;
     it cannot grant permission on behalf of a manually supplied program. Unclear policy
     therefore remains unclear and published prohibitions always remain binding.
     """
-    return signup_permission_status(program_policy, asset_instruction)
-
+    return signup_permission_status(
+        program_policy,
+        asset_instruction,
+        requires_multiple_accounts=requires_multiple_accounts,
+    )
 
 def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     handle = str(program.get("handle") or "").strip()
@@ -260,7 +277,9 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     if credentials_ready and resource_ready:
         return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
                 "credentials": status, "origins": origins}
-    permission = signup_permission_status(str(program.get("policy") or ""))
+    permission = signup_permission_status(
+        str(program.get("policy") or ""), requires_multiple_accounts=needs_two
+    )
     from .registration import operator_authorization
     operator_authorized = operator_authorization() is not None
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],

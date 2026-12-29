@@ -513,14 +513,14 @@ def operator_authorization() -> dict | None:
     return document
 
 
-def signup_permission_with_attestation(policy_text: str, attestation: str = "") -> str:
+def signup_permission_with_attestation(policy_text: str, attestation: str = "", *, requires_multiple_accounts: bool = True) -> str:
     """Compatibility wrapper; only current published program policy grants signup.
 
     Researcher/operator attestations may document context but cannot turn an
     unclear manually supplied program policy into permission. A prohibition always wins.
     """
     from .account_access import signup_permission_status
-    return signup_permission_status(policy_text)
+    return signup_permission_status(policy_text, requires_multiple_accounts=requires_multiple_accounts)
 
 
 def _registration_opted_in(env_handle: str) -> bool:
