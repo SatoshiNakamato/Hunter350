@@ -230,22 +230,11 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             except ValueError:
                 continue
             scheme = parsed.scheme.lower()
-            if (scheme not in {"https", "http"} or not parsed.hostname
-                    or "@" in parsed.netloc or parsed.username or parsed.password):
+            if (scheme != "https" or not parsed.hostname
+                    or "@" in parsed.netloc or parsed.username or parsed.password
+                    or port not in (None, 443 if scheme == "https" else 80)):
                 continue
-            if scheme == "https":
-                if port not in (None, 443):
-                    continue
-                safe_url = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
-            else:
-                # Never send cleartext HTTP. Promote only standard-port HTTP
-                # discoveries to HTTPS, then re-check the resulting URL against
-                # current structured scope. Nonstandard ports are not assumed TLS.
-                if port not in (None, 80):
-                    continue
-                hostname = parsed.hostname
-                https_netloc = f"[{hostname}]" if ":" in hostname else hostname
-                safe_url = urlunsplit(("https", https_netloc, parsed.path or "/", "", ""))
+            safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
             methods = endpoint.get("declared_methods")
             if not isinstance(methods, list) or not methods:
                 continue
@@ -679,14 +668,9 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
     unsafe_method_skips = sum(
         1 for row in skips if row.get("status") == "SKIPPED_UNSAFE_METHODS"
     )
-    nonstandard_http_skips = sum(
-        1 for row in skips if row.get("status") == "SKIPPED_HTTP_NONSTANDARD_PORT"
-    )
     reasons = []
     if malformed:
         reasons.append("MALFORMED_OR_INCOMPLETE_ENDPOINT_INVENTORY")
-    if nonstandard_http_skips:
-        reasons.append("NONSTANDARD_HTTP_PORTS_NOT_PROMOTED_TO_HTTPS")
     if endpoint_count > 1000:
         reasons.append("ENDPOINT_INVENTORY_LIMIT_EXCEEDED")
     if any(manifest.get("inventory_truncated") is True for manifest in manifests):
@@ -701,7 +685,6 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
         "unsupported_scheme_endpoint_count": scheme_skips,
         "http_endpoints_skipped_https_required": scheme_skips,
         "unsafe_method_endpoint_count": unsafe_method_skips,
-        "nonstandard_http_port_endpoint_count": nonstandard_http_skips,
         "safe_https_endpoint_count": max(0, int(safe_https_count or 0)),
     }
 
@@ -898,7 +881,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             scheme = parsed.scheme.lower()
             if (scheme not in {"https", "http"} or not parsed.hostname
                     or "@" in parsed.netloc or parsed.username or parsed.password
-                    or (scheme == "https" and port not in (None, 443))):
+                    or port not in (None, 443 if scheme == "https" else 80)):
                 continue
             safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
             matches = [asset for asset in assets if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
@@ -915,15 +898,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 if method not in {"GET", "HEAD", "OPTIONS"}
                 and not (method == "POST" and read_only_graphql_post)
             )
-            if scheme == "http":
-                # Standard-port HTTP observations are promoted to HTTPS by
-                # _safe_endpoints; no cleartext request is sent. Nonstandard
-                # ports cannot be safely inferred to support TLS.
-                if port in (None, 80):
-                    continue
-                skip_status = "SKIPPED_HTTP_NONSTANDARD_PORT"
-                skip_reason = "HTTP on a nonstandard port was not promoted to HTTPS; no HTTP request was sent."
-            elif scheme != "https":
+            if scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
                 skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
             elif unsupported_methods:
