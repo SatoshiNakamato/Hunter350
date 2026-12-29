@@ -207,14 +207,15 @@ def _nuclei_stage_enabled() -> bool:
     token and encrypted-result key; local execution remains separately opt-in.
     """
     truthy = {"1", "true", "yes", "on"}
-    master_enabled = os.getenv(
-        "HUNTER350_NUCLEI_ENABLED", "false"
-    ).strip().lower() in truthy
-    if not master_enabled:
+    master_value = os.getenv("HUNTER350_NUCLEI_ENABLED")
+    master_enabled = master_value is not None and master_value.strip().lower() in truthy
+    if master_value is not None and not master_enabled:
         return False
-    remote_enabled = os.getenv(
-        "HUNTER350_NUCLEI_REMOTE_ENABLED", "true"
-    ).strip().lower() in truthy
+    remote_value = os.getenv("HUNTER350_NUCLEI_REMOTE_ENABLED")
+    remote_enabled = (
+        remote_value.strip().lower() in truthy
+        if remote_value is not None else master_enabled
+    )
     local_enabled = os.getenv(
         "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
     ).strip().lower() in truthy
