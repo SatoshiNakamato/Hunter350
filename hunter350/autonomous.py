@@ -417,6 +417,16 @@ def _provisioning_readiness_line(handle: str, memory) -> str:
     )
 
 
+def _scope_page_can_advance(coverage: dict) -> bool:
+    """Advance scope pagination once this asset page is scanned.
+
+    Surface wordlists, validation, AI and chain work have their own durable
+    cursors. Waiting for every sub-queue before advancing the top-level scope
+    cursor can pin the worker to one asset for hundreds of cycles.
+    """
+    return isinstance(coverage, dict) and coverage.get("page_complete") is True
+
+
 def _persist_scope_cursor(memory, handle: str, coverage: dict) -> dict | None:
     """Persist the scope-page frontier so every eligible asset is reached.
 
@@ -2744,23 +2754,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         not needs_approved_fixture
         or approved_fixture_validation.get("coverage_complete") is True
     )
-    fixture_queue_complete = (
-        approved_fixture_validation.get("cycle_complete") is True
-        or approved_fixture_validation.get("status") == "NO_APPROVED_FIXTURES_CONFIGURED"
-    )
-    scope_page_traversed = coverage.get("page_complete") is True
-    research_work_cycle_complete = all((
-        scope_page_traversed,
-        ai_work_cycle_complete,
-        evidence_gate_complete,
-        surface_work_cycle_complete,
-        browser_work_cycle_complete,
-        all_live_phase_pages_traversed,
-        chain_execution.get("cycle_complete") is True,
-        hypothesis_cycle_complete,
-        edge_queue_complete,
-        fixture_queue_complete,
-    ))
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
@@ -2775,11 +2768,12 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         else ("NO_REPORTABLE_FINDING" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
               else "RESEARCH_INCOMPLETE_NO_CONCLUSION")
     )
-    # Advance only after all resumable work queues for this scope page have
-    # traversed. Capability gaps remain an incomplete disposition, but do not
-    # permanently starve other programs; this program remains due and is revisited.
+    # The top-level asset page advances independently of its resumable sub-queues.
+    # Each surface, validation, AI and chain cursor is persisted separately, so
+    # holding the scope cursor here would starve every later in-scope asset when
+    # one asset has a long wordlist or a capability gap.
     if coverage.get("scope_digest"):
-        page_done = research_work_cycle_complete
+        page_done = _scope_page_can_advance(coverage)
         memory.set_scope_cursor(
             handle,
             str(coverage["scope_digest"]),
