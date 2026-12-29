@@ -679,9 +679,14 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
     unsafe_method_skips = sum(
         1 for row in skips if row.get("status") == "SKIPPED_UNSAFE_METHODS"
     )
+    nonstandard_http_skips = sum(
+        1 for row in skips if row.get("status") == "SKIPPED_HTTP_NONSTANDARD_PORT"
+    )
     reasons = []
     if malformed:
         reasons.append("MALFORMED_OR_INCOMPLETE_ENDPOINT_INVENTORY")
+    if nonstandard_http_skips:
+        reasons.append("NONSTANDARD_HTTP_PORTS_NOT_PROMOTED_TO_HTTPS")
     if endpoint_count > 1000:
         reasons.append("ENDPOINT_INVENTORY_LIMIT_EXCEEDED")
     if any(manifest.get("inventory_truncated") is True for manifest in manifests):
@@ -696,6 +701,7 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
         "unsupported_scheme_endpoint_count": scheme_skips,
         "http_endpoints_skipped_https_required": scheme_skips,
         "unsafe_method_endpoint_count": unsafe_method_skips,
+        "nonstandard_http_port_endpoint_count": nonstandard_http_skips,
         "safe_https_endpoint_count": max(0, int(safe_https_count or 0)),
     }
 
