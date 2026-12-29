@@ -208,7 +208,7 @@ def _nuclei_stage_enabled() -> bool:
     """
     truthy = {"1", "true", "yes", "on"}
     master_enabled = os.getenv(
-        "HUNTER350_NUCLEI_ENABLED", "true"
+        "HUNTER350_NUCLEI_ENABLED", "false"
     ).strip().lower() in truthy
     if not master_enabled:
         return False
