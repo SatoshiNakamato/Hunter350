@@ -230,11 +230,22 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             except ValueError:
                 continue
             scheme = parsed.scheme.lower()
-            if (scheme != "https" or not parsed.hostname
-                    or "@" in parsed.netloc or parsed.username or parsed.password
-                    or port not in (None, 443 if scheme == "https" else 80)):
+            if (scheme not in {"https", "http"} or not parsed.hostname
+                    or "@" in parsed.netloc or parsed.username or parsed.password):
                 continue
-            safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
+            if scheme == "https":
+                if port not in (None, 443):
+                    continue
+                safe_url = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+            else:
+                # Never send cleartext HTTP. Promote only standard-port HTTP
+                # discoveries to HTTPS, then re-check the resulting URL against
+                # current structured scope. Nonstandard ports are not assumed TLS.
+                if port not in (None, 80):
+                    continue
+                hostname = parsed.hostname
+                https_netloc = f"[{hostname}]" if ":" in hostname else hostname
+                safe_url = urlunsplit(("https", https_netloc, parsed.path or "/", "", ""))
             methods = endpoint.get("declared_methods")
             if not isinstance(methods, list) or not methods:
                 continue
@@ -898,7 +909,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 if method not in {"GET", "HEAD", "OPTIONS"}
                 and not (method == "POST" and read_only_graphql_post)
             )
-            if scheme != "https":
+            if scheme == "http":
+                # Standard-port HTTP observations are promoted to HTTPS by
+                # _safe_endpoints; no cleartext request is sent. Nonstandard
+                # ports cannot be safely inferred to support TLS.
+                if port in (None, 80):
+                    continue
+                skip_status = "SKIPPED_HTTP_NONSTANDARD_PORT"
+                skip_reason = "HTTP on a nonstandard port was not promoted to HTTPS; no HTTP request was sent."
+            elif scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
                 skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
             elif unsupported_methods:
