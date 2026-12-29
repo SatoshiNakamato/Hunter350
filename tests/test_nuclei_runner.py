@@ -89,10 +89,17 @@ class NucleiRunnerTests(unittest.TestCase):
                 ):
                     self.assertTrue(runner._nuclei_enabled())
 
-    def test_legacy_nuclei_flag_is_ignored(self):
+    def test_master_nuclei_flag_does_not_override_missing_executor(self):
         with patch.dict(
             os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True
         ):
+            self.assertFalse(runner._nuclei_enabled())
+
+    def test_master_nuclei_flag_can_disable_configured_executor(self):
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_ENABLED": "false",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "true",
+        }, clear=True):
             self.assertFalse(runner._nuclei_enabled())
 
     def test_global_approval_env_does_not_block_policy_eligible_nuclei(self):
