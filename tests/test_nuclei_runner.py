@@ -90,11 +90,11 @@ class NucleiRunnerTests(unittest.TestCase):
                 ):
                     self.assertTrue(runner._nuclei_enabled())
 
-    def test_master_nuclei_flag_does_not_override_missing_executor(self):
+    def test_master_nuclei_flag_enables_runner_entrypoint(self):
         with patch.dict(
             os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True
         ):
-            self.assertFalse(runner._nuclei_enabled())
+            self.assertTrue(runner._nuclei_enabled())
 
     def test_master_nuclei_flag_can_disable_configured_executor(self):
         with patch.dict(os.environ, {
