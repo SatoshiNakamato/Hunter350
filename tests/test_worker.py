@@ -423,17 +423,18 @@ class WorkerLifecycleTests(unittest.TestCase):
             ):
                 self.assertFalse(_nuclei_stage_enabled())
         with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_ENABLED": "true",
             "HUNTER350_NUCLEI_REMOTE_ENABLED": "true",
             "HUNTER350_GITHUB_TOKEN": "test-token",
             "HUNTER350_HEAVY_RESULT_KEY": "test-result-key",
         }, clear=True):
             self.assertTrue(_nuclei_stage_enabled())
 
-    def test_docker_image_defaults_nuclei_off_without_bundling_local_binary(self):
+    def test_docker_image_enables_remote_nuclei_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         source = dockerfile.read_text(encoding="utf-8")
 
-        self.assertIn("HUNTER350_NUCLEI_ENABLED=false", source)
+        self.assertIn("HUNTER350_NUCLEI_ENABLED=true", source)
         self.assertNotIn("projectdiscovery/nuclei/releases", source)
         self.assertNotIn("NUCLEI_TEMPLATES_DIR", source)
         self.assertNotIn("NUCLEI_VERSION", source)
@@ -458,7 +459,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('if [ -L \"$runtime_dir\" ]', source)
         self.assertIn('\"${VAULT_PATH}.recovery.lock\" \"${VAULT_PATH}.lock\"', source)
         self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
-        self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-false}"', source)
+        self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-true}"', source)
         self.assertIn("nuclei_configured=$NUCLEI_CONFIGURED", source)
         self.assertIn("1|true|yes|on)", source)
         self.assertIn("0|false|no|off)", source)

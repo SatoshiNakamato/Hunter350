@@ -199,17 +199,23 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Keep Nuclei disabled unless a dedicated executor opt-in is explicit.
+    """Honor the operator's master switch and select an available safe executor.
 
-    The legacy HUNTER350_NUCLEI_ENABLED switch is intentionally insufficient:
-    it may remain set in older Northflank deployments. Remote execution needs
-    the separate HUNTER350_NUCLEI_REMOTE_ENABLED opt-in plus both credentials;
-    local execution needs HUNTER350_NUCLEI_LOCAL_ENABLED plus the binary.
+    The legacy HUNTER350_NUCLEI_ENABLED variable is the master opt-in. Northflank
+    defaults to the GitHub Actions executor because the 512-MiB worker must not
+    host the heavy scanner. Remote dispatch still requires its dedicated GitHub
+    token and encrypted-result key; local execution remains separately opt-in.
     """
     truthy = {"1", "true", "yes", "on"}
-    remote_enabled = os.getenv(
-        "HUNTER350_NUCLEI_REMOTE_ENABLED", "false"
-    ).strip().lower() in truthy
+    master_value = os.getenv("HUNTER350_NUCLEI_ENABLED")
+    master_enabled = master_value is not None and master_value.strip().lower() in truthy
+    if master_value is not None and not master_enabled:
+        return False
+    remote_value = os.getenv("HUNTER350_NUCLEI_REMOTE_ENABLED")
+    remote_enabled = (
+        remote_value.strip().lower() in truthy
+        if remote_value is not None else master_enabled
+    )
     local_enabled = os.getenv(
         "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
     ).strip().lower() in truthy
@@ -1852,8 +1858,10 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "coverage_complete": False,
             }
             print(
-                "Nuclei validation: DISABLED_BY_CONFIGURATION; Nuclei is intentionally "
-                "paused and no Nuclei requests were made.",
+                "Nuclei validation: DISABLED_BY_CONFIGURATION; no Nuclei requests were made. "
+                "Check HUNTER350_NUCLEI_ENABLED and executor readiness: remote execution "
+                "requires HUNTER350_GITHUB_TOKEN plus HUNTER350_HEAVY_RESULT_KEY; local "
+                "execution requires HUNTER350_NUCLEI_LOCAL_ENABLED and an installed binary.",
                 flush=True,
             )
         if memory.work_rate_limited(handle, "ssrf_chain"):
