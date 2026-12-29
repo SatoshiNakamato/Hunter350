@@ -1,0 +1,28 @@
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Editor
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Secrets & local state — never commit
+.env
+.env.*
+*.pem
+*.key
+secrets/
+.private/
+*.token
+*_token.env
+credentials*.json
+*.session
+cookies.txt
+findings/
+recon/
+jsmax_downloads/
+strix_runs/
+*.log
