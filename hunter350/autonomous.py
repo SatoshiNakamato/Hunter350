@@ -199,16 +199,21 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Keep Nuclei disabled unless a dedicated executor opt-in is explicit.
+    """Honor the operator's master switch and select an available safe executor.
 
-    The legacy HUNTER350_NUCLEI_ENABLED switch is intentionally insufficient:
-    it may remain set in older Northflank deployments. Remote execution needs
-    the separate HUNTER350_NUCLEI_REMOTE_ENABLED opt-in plus both credentials;
-    local execution needs HUNTER350_NUCLEI_LOCAL_ENABLED plus the binary.
+    The legacy HUNTER350_NUCLEI_ENABLED variable is the master opt-in. Northflank
+    defaults to the GitHub Actions executor because the 512-MiB worker must not
+    host the heavy scanner. Remote dispatch still requires its dedicated GitHub
+    token and encrypted-result key; local execution remains separately opt-in.
     """
     truthy = {"1", "true", "yes", "on"}
+    master_enabled = os.getenv(
+        "HUNTER350_NUCLEI_ENABLED", "true"
+    ).strip().lower() in truthy
+    if not master_enabled:
+        return False
     remote_enabled = os.getenv(
-        "HUNTER350_NUCLEI_REMOTE_ENABLED", "false"
+        "HUNTER350_NUCLEI_REMOTE_ENABLED", "true"
     ).strip().lower() in truthy
     local_enabled = os.getenv(
         "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
