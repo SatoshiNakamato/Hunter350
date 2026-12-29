@@ -14,7 +14,7 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         }, clear=True):
             self.assertFalse(autonomous._nuclei_stage_enabled())
 
-    def test_legacy_flag_and_remote_credentials_do_not_enable_nuclei(self):
+    def test_master_flag_and_remote_credentials_enable_nuclei(self):
         from unittest.mock import patch
 
         with patch.dict("os.environ", {
@@ -22,7 +22,7 @@ class NucleiTargetInventoryTests(unittest.TestCase):
             "HUNTER350_GITHUB_TOKEN": "configured",
             "HUNTER350_HEAVY_RESULT_KEY": "configured",
         }, clear=True):
-            self.assertFalse(autonomous._nuclei_stage_enabled())
+            self.assertTrue(autonomous._nuclei_stage_enabled())
 
     def test_remote_nuclei_requires_dedicated_opt_in_and_both_credentials(self):
         from unittest.mock import patch
