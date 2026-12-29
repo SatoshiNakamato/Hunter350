@@ -2679,7 +2679,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         ai_result.get("coverage_complete") is True
         and feedback_ai_result.get("coverage_complete") is True
     )
-    ai_work_cycle_complete = _ai_work_cycle_complete(ai_result, feedback_ai_result)
     evidence_gate_complete = (
         not bool(evidence_report.get("error_type"))
         and not bool(chain_evidence_report.get("error_type"))
@@ -2754,23 +2753,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         not needs_approved_fixture
         or approved_fixture_validation.get("coverage_complete") is True
     )
-    fixture_queue_complete = (
-        approved_fixture_validation.get("cycle_complete") is True
-        or approved_fixture_validation.get("status") == "NO_APPROVED_FIXTURES_CONFIGURED"
-    )
-    scope_page_traversed = coverage.get("page_complete") is True
-    research_work_cycle_complete = all((
-        scope_page_traversed,
-        ai_work_cycle_complete,
-        evidence_gate_complete,
-        surface_work_cycle_complete,
-        browser_work_cycle_complete,
-        all_live_phase_pages_traversed,
-        chain_execution.get("cycle_complete") is True,
-        hypothesis_cycle_complete,
-        edge_queue_complete,
-        fixture_queue_complete,
-    ))
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
