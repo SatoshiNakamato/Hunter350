@@ -45,6 +45,7 @@ class NucleiRunnerTests(unittest.TestCase):
         }]
         self._approval_patcher = patch.dict(os.environ, {
             "HUNTER350_AUTOMATION_APPROVED": "true",
+            "HUNTER350_NUCLEI_ENABLED": "true",
             "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
         })
         self._approval_patcher.start()
@@ -85,7 +86,7 @@ class NucleiRunnerTests(unittest.TestCase):
         for variable in ("HUNTER350_NUCLEI_LOCAL_ENABLED", "HUNTER350_NUCLEI_REMOTE_ENABLED"):
             for value in ("1", "true", "yes", "on"):
                 with self.subTest(variable=variable, value=value), patch.dict(
-                    os.environ, {variable: value}, clear=True
+                    os.environ, {"HUNTER350_NUCLEI_ENABLED": "true", variable: value}, clear=True
                 ):
                     self.assertTrue(runner._nuclei_enabled())
 
