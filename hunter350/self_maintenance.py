@@ -386,61 +386,11 @@ def validate() -> int:
 
 
 def publish() -> int:
-    try:
-        metadata = json.loads(_metadata_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        raise MaintenanceError("No validated proposal metadata found.") from None
-    changed = metadata.get("changes")
-    if not metadata.get("validated") or not isinstance(changed, list):
-        raise MaintenanceError("Proposal has not passed the separate validation step.")
-    if not changed:
-        print("No proposal to publish.")
-        return 0
-    token = os.getenv("GH_TOKEN", "").strip()
-    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
-    run_id = os.getenv("GITHUB_RUN_ID", "").strip()
-    if not token or not repository or not run_id:
-        raise MaintenanceError("Missing GitHub publication credentials/context.")
-
-    expected_remote = "https://github.com/" + repository + ".git"
-    _run(["git", "remote", "set-url", "origin", expected_remote])
-    _run(["git", "remote", "set-url", "--push", "origin", expected_remote])
-    branch = f"bot/self-maintenance-{run_id}"
-    _run(["git", "config", "user.name", "Hunter350 Maintenance Bot"])
-    _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
-    # Never execute repository hooks during publication; a test proposal may
-    # have attempted to plant hooks inside .git during its untrusted test run.
-    _run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "-b", branch])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "add", "--", *changed])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Hunter350: automated maintenance proposal"])
-
-    import base64
-    auth = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
-    push_env = {
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-        "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
-    }
-    _run([
-        "git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
-        "push", "--set-upstream", "origin", branch,
-    ], extra_env=push_env)
-
-    body = (
-        "## Automated maintenance proposal\n\n"
-        + str(metadata.get("summary") or "Automated maintenance proposal") + "\n\n"
-        + "Changed files:\n" + "\n".join(f"- `{p}`" for p in changed)
-        + "\n\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
-        "The agent cannot delete or rename files, modify workflows, permissions, secrets, protected security modules, or existing tests. "
-        "No automatic merge or external platform submission is performed. Review the diff before merging."
+    """Explicitly disabled: AI maintenance cannot push branches or open pull requests."""
+    raise MaintenanceError(
+        "Automated GitHub publication is disabled. Export and integrate proposals "
+        "through a maintainer-controlled workflow."
     )
-    output = _run([
-        "gh", "pr", "create", "--repo", repository, "--base", "main",
-        "--head", branch, "--title", "Hunter350 automated maintenance proposal",
-        "--body", body,
-    ], use_github_token=True)
-    print(output)
-    return 0
 
 
 def main() -> int:
@@ -449,9 +399,7 @@ def main() -> int:
         return propose()
     if mode == "validate":
         return validate()
-    if mode == "publish":
-        return publish()
-    raise MaintenanceError("Usage: self_maintenance.py [propose|validate|publish]")
+    raise MaintenanceError("Usage: self_maintenance.py [propose|validate]")
 
 
 if __name__ == "__main__":
