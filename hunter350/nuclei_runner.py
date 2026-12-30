@@ -114,12 +114,23 @@ def _nuclei_process_env(home: str | Path) -> dict[str, str]:
     cache_home = Path(
         os.getenv("XDG_CACHE_HOME", str(home_path / ".cache"))
     ).expanduser()
-    return {
-        **os.environ,
+    # Scanner/template-updater subprocesses are third-party binaries. Never
+    # inherit worker API keys, account tokens, SMTP credentials, vault keys,
+    # GitHub credentials, or proxy settings from the parent process.
+    allowed = (
+        "PATH", "TMPDIR", "LANG", "LC_ALL", "TZ",
+        "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "GOMEMLIMIT", "GOGC", "GOMAXPROCS", "MALLOC_ARENA_MAX",
+    )
+    env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    env.update({
         "HOME": str(home_path),
         "XDG_CONFIG_HOME": str(config_home),
         "XDG_CACHE_HOME": str(cache_home),
-    }
+        "NO_COLOR": "1",
+        "TERM": "dumb",
+    })
+    return env
 
 
 def _sanitize_template_update_diagnostic(*parts: object) -> str:
