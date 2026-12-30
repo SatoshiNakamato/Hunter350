@@ -180,13 +180,42 @@ def execute_nuclei_request(request_path):
         "1", "true", "yes", "on",
     }:
         raise HeavyExecutorError("Nuclei is disabled by configuration.")
-    request=json.loads(Path(request_path).read_text(encoding="utf-8"))
-    if not isinstance(request,dict) or request.get("schema")!=1 or not re.fullmatch(r"[0-9a-f]{32}",str(request.get("request_id") or "")):
+    request_file = Path(request_path)
+    try:
+        if request_file.stat().st_size > MAX_REQUEST_FILE_BYTES:
+            raise HeavyExecutorError("Heavy-job request exceeds the safe size limit.")
+        request=json.loads(request_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise HeavyExecutorError("Heavy-job request is unreadable or malformed.") from None
+    required = {
+        "schema", "request_id", "handle", "targets", "start_offset",
+        "target_digest", "scan_digest", "max_targets", "attempt", "created_at",
+    }
+    if not isinstance(request,dict) or set(request) != required or request.get("schema") != 1:
         raise HeavyExecutorError("Heavy-job request is invalid.")
-    handle=str(request.get("handle") or "")
+    handle=request.get("handle")
+    if not isinstance(handle, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle):
+        raise HeavyExecutorError("Program handle is invalid.")
+    start_offset = _bounded_integer(request.get("start_offset"), "start offset", 0, 10_000_000)
+    attempt = _bounded_integer(request.get("attempt"), "attempt", 0, 1_000_000)
+    max_targets = _bounded_integer(request.get("max_targets"), "maximum target count", 1, MAX_TARGETS)
+    _bounded_integer(request.get("created_at"), "creation timestamp", 1, 4_102_444_800)
+    target_digest = request.get("target_digest")
+    scan_digest = request.get("scan_digest")
+    if not isinstance(target_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", target_digest):
+        raise HeavyExecutorError("Target inventory digest is invalid.")
+    if not isinstance(scan_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", scan_digest):
+        raise HeavyExecutorError("Scan digest is invalid.")
+    request_id = request.get("request_id")
+    expected_id = hashlib.sha256(
+        f"{handle}|{scan_digest}|{start_offset}|{attempt}".encode()
+    ).hexdigest()[:32]
+    if not isinstance(request_id, str) or request_id != expected_id:
+        raise HeavyExecutorError("Heavy-job request identity does not match its contents.")
     targets=request.get("targets")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle) or not isinstance(targets,list) or len(targets)>200:
-        raise HeavyExecutorError("Program or target inventory is invalid.")
+    if not isinstance(targets,list) or len(targets)>200:
+        raise HeavyExecutorError("Target inventory is invalid.")
+    targets = [_validated_target(row) for row in targets]
     from .nuclei_runner import (
         nuclei_template_fingerprint,
         run_nuclei_batch,
@@ -194,22 +223,24 @@ def execute_nuclei_request(request_path):
     from .policy import activity_policy_allows
     from .program_library import fetch_program_details
     program=fetch_program_details(handle)
+    if not isinstance(program, dict):
+        raise HeavyExecutorError("Current program policy and scope could not be loaded.")
     template_digest=""
     if program.get("handle")!=handle or program.get("research_eligible") is not True or not activity_policy_allows(str(program.get("policy") or ""),activity="active_validation"):
-        outcome={"status":"BLOCKED_POLICY","results":[],"checks_run":0,"candidate_endpoints":len(targets),"processed_endpoints":0,"next_offset":int(request.get("start_offset") or 0),"coverage_complete":False}
+        outcome={"status":"BLOCKED_POLICY","results":[],"checks_run":0,"candidate_endpoints":len(targets),"processed_endpoints":0,"next_offset":start_offset,"coverage_complete":False}
     else:
         template_state=nuclei_template_fingerprint()
         template_digest=str(template_state.get("digest") or "")
-        outcome=run_nuclei_batch(program,targets,start_offset=int(request.get("start_offset") or 0),
+        outcome=run_nuclei_batch(program,targets,start_offset=start_offset,
             # run_nuclei_batch re-filters the current scope inventory. Its own safe-target
             # count is authoritative for pagination, so do not compare it with the
             # pre-filter candidate digest supplied by Northflank.
             cursor_digest="",
-            max_targets=max(1,min(int(request.get("max_targets") or MAX_TARGETS),MAX_TARGETS)),
+            max_targets=max_targets,
             template_fingerprint=template_state)
     key=_result_key()
     result={"schema":1,"request_id":request["request_id"],"handle":handle,
-            "scan_digest":str(request.get("scan_digest") or ""),"template_digest":template_digest,"outcome":outcome}
+            "scan_digest":scan_digest,"template_digest":template_digest,"outcome":outcome}
     Path("result.enc").write_bytes(Fernet(key).encrypt(json.dumps(result,separators=(",",":"),sort_keys=True).encode()))
     print("Heavy Nuclei job finished; encrypted result package created.",flush=True)
     return 0
