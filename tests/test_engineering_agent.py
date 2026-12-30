@@ -52,6 +52,10 @@ class EngineeringAgentTests(unittest.TestCase):
             "heavy_executor.py", "upstream_tools.py", "registration_discovery.py",
             "hackerone.py", "research_tips.py", "external_skills.py",
             "poc_intelligence.py", "payload_catalog.py",
+            "__init__.py", "__main__.py", "surface.py", "validation.py",
+            "validation_engine.py", "validators.py", "vulnerability_chaining.py",
+            "poc_report.py", "secret_impact.py", "operations.py",
+            "adaptive_research.py", "research_intelligence.py", "correlation.py",
         )
         for name in protected:
             with self.subTest(name=name):
