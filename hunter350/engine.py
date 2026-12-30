@@ -669,6 +669,12 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     resource_guard_deferred = any(
         item.get("resource_guard_deferred") is True for item in results
     )
+    deferred_rate_limited = any(
+        item.get("deferred_rate_limited") is True for item in results
+    )
+    authorization_revoked = any(
+        item.get("authorization_revoked") is True for item in results
+    )
     # A deferred asset remains at the front of the next page. Never advance its
     # durable cursor past work that was skipped because of memory pressure.
     last_result = results[-1] if results else {}
@@ -689,14 +695,22 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
     ), default=0)
     return {"program": program, "status": (
+                "BLOCKED_AUTHORIZATION" if authorization_revoked else
                 "RATE_LIMITED" if rate_limited else
+                "DEFERRED_ASSET_RATE_LIMIT" if deferred_rate_limited else
                 "RESOURCE_GUARD_DEFERRED" if resource_guard_deferred else "COMPLETED"
             ),
-            "rate_limited": rate_limited, "resource_guard_deferred": resource_guard_deferred,
+            "rate_limited": rate_limited,
+            "deferred_rate_limited": deferred_rate_limited,
+            "authorization_revoked": authorization_revoked,
+            "resource_guard_deferred": resource_guard_deferred,
             "retry_after_seconds": retry_after_seconds,
             "scanned": [
                 item.get("url") for item in results
                 if item.get("resource_guard_deferred") is not True
+                and item.get("deferred_rate_limited") is not True
+                and item.get("authorization_revoked") is not True
+                and (item.get("surface_manifest") or {}).get("rate_limited") is not True
             ],
             "skipped": skipped,
             "observations": results,
@@ -707,9 +721,16 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "page_start": requested_offset,
                 "page_end_exclusive": requested_offset + processed_assets,
                 "page_complete": processed_assets == len(page),
+                "deferred_rate_limited": deferred_rate_limited,
+                "authorization_revoked": authorization_revoked,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_complete": cycle_complete and not rate_limited and not any(row.get("status") == "DEFERRED_ASSET_RATE_LIMIT" for row in results) and not unresolved_wildcards and wildcard_scope_count == 0 and not scope_inventory_gaps,
+                "coverage_complete": (
+                    cycle_complete and not rate_limited and not deferred_rate_limited
+                    and not authorization_revoked and not resource_guard_deferred
+                    and not unresolved_wildcards and wildcard_scope_count == 0
+                    and not scope_inventory_gaps
+                ),
                 "unresolved_wildcard_assets": unresolved_wildcards,
                 "scope_inventory_gaps": scope_inventory_gaps,
                 "wildcard_scope_count": wildcard_scope_count,
