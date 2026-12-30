@@ -150,7 +150,9 @@ class PromptWiringTests(unittest.TestCase):
     def test_tips_section_is_empty_when_directory_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch("hunter350.research_tips.TIPS_DIR", Path(directory)):
-                self.assertEqual(_operator_tips_section([{"class_hints": ["graphql"]}]).strip(), "")
+                section = _operator_tips_section([{"class_hints": ["graphql"]}]).strip()
+                self.assertNotIn("Operator-supplied technique tips", section)
+                self.assertIn("VERBATIM VENDORED SKILLS", section)
 
 
 class SelfMaintenanceTipFilesTests(unittest.TestCase):
