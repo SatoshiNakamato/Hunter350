@@ -30,7 +30,7 @@ class UpstreamToolTests(unittest.TestCase):
     def test_external_scanner_child_environment_is_minimal(self):
         from hunter350.upstream_tools import _minimal_child_env
         with patch.dict(os.environ, {
-            "PATH": "/usr/bin", "LANG": "C",
+            "PATH": "/usr/bin", "LANG": "C", "GOMEMLIMIT": "128MiB",
             "FREEPI_API_KEY": "provider-secret",
             "GH_TOKEN": "github-secret",
             "SMTP_APP_PASSWORD": "mail-secret",
@@ -42,6 +42,7 @@ class UpstreamToolTests(unittest.TestCase):
             env = _minimal_child_env()
         self.assertEqual(env["PATH"], "/usr/bin")
         self.assertEqual(env["LANG"], "C")
+        self.assertEqual(env["GOMEMLIMIT"], "128MiB")
         self.assertNotIn("FREEPI_API_KEY", env)
         self.assertNotIn("GH_TOKEN", env)
         self.assertNotIn("SMTP_APP_PASSWORD", env)
