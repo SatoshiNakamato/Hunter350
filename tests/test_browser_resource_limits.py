@@ -58,13 +58,13 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=healthy):
             self.assertTrue(browser._browser_memory_admission()["admitted"])
 
-        raw_low = {**healthy, "available_mb": 223}
+        raw_low = {**healthy, "available_mb": 191}
         with patch("hunter350.resource_guard.memory_snapshot", return_value=raw_low):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
         self.assertIn("RAW_HEADROOM", result["reason"])
 
-        effective_low = {**healthy, "effective_available_mb": 319}
+        effective_low = {**healthy, "effective_available_mb": 316}
         with patch("hunter350.resource_guard.memory_snapshot", return_value=effective_low):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
@@ -75,13 +75,13 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         # cache, while conservative effective headroom remains sufficient.
         cached = {
             "limit_mb": 488,
-            "available_mb": 227,
-            "effective_available_mb": 364,
+            "available_mb": 207,
+            "effective_available_mb": 355,
         }
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
         self.assertTrue(result["admitted"], result)
-        self.assertEqual(result["required_raw_headroom_mb"], 224)
+        self.assertEqual(result["required_raw_headroom_mb"], 190)
         self.assertEqual(result["required_effective_headroom_mb"], 317)
 
     def test_watchdog_aborts_browser_before_raw_headroom_becomes_critical(self):
