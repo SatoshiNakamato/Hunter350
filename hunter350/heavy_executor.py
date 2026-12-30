@@ -151,9 +151,23 @@ def poll_nuclei_job(request_id):
         return {"status":"EXPIRED" if expired else "RESULT_NOT_READY","request_id":request_id,"run_id":int(run["id"])}
     archive=_api("GET",f"/repos/{REPO}/actions/artifacts/{int(art['id'])}/zip",token,binary=True)
     try:
+        if not isinstance(archive, bytes) or len(archive) > MAX_ARTIFACT_BYTES:
+            raise HeavyExecutorError("Encrypted result artifact exceeds the safe size limit.")
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            if z.namelist().count("result.enc")!=1: raise HeavyExecutorError("Encrypted result artifact is malformed.")
-            clear=Fernet(key).decrypt(z.read("result.enc"))
+            entries = z.infolist()
+            if len(entries) != 1 or entries[0].filename != "result.enc":
+                raise HeavyExecutorError("Encrypted result artifact is malformed.")
+            info = entries[0]
+            if (
+                info.file_size <= 0 or info.file_size > MAX_RESULT_BYTES
+                or info.compress_size <= 0
+                or info.file_size > info.compress_size * 100
+            ):
+                raise HeavyExecutorError("Encrypted result artifact exceeds safe expansion limits.")
+            encrypted = z.read(info)
+            clear=Fernet(key).decrypt(encrypted)
+        if len(clear) > MAX_RESULT_BYTES:
+            raise HeavyExecutorError("Decrypted result exceeds the safe size limit.")
         result=json.loads(clear)
     except (InvalidToken,ValueError,KeyError,zipfile.BadZipFile):
         raise HeavyExecutorError("Encrypted result verification failed.") from None
