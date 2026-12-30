@@ -907,10 +907,25 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     )
     dns_failed = bool(failed_required_hosts)
     if dns_failed:
-        return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
-                "pages_rendered": 0, "endpoints_discovered": 0,
-                "coverage_complete": False, "inventory_digest": inventory_digest,
-                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
+        # A single unresolved seed must not pin the resumable browser queue at
+        # the same page forever. Record the exact blocked page, advance past it
+        # for this inventory pass, and keep overall coverage explicitly partial.
+        failed_seed = pages[0][1]
+        failed_host = (urlsplit(failed_seed).hostname or "").lower().rstrip(".")
+        return {
+            "status": "BROWSER_DNS_DEFERRED",
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "coverage_complete": False, "inventory_digest": inventory_digest,
+            "next_offset": min(offset + 1, len(eligible_pages)),
+            "candidate_pages": len(eligible_pages), "processed_pages": 1,
+            "pages": [{
+                "url": failed_seed,
+                "status": "BROWSER_DNS_UNRESOLVED_RETRY_NEXT_PASS",
+                "host": failed_host,
+                "dns_failure_count": len(failed_required_hosts),
+            }],
+            "dns_unresolved_hosts": failed_required_hosts,
+        }
     pages = [(obs, seed, asset) for obs, seed, asset in pages
              if (urlsplit(seed).hostname or "") in pinned_hosts]
     if not pages:
