@@ -183,7 +183,7 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["candidate_components"], 0)
         self.assertEqual(calls, [])
 
-    def test_transient_validator_failure_keeps_the_component_cursor(self):
+    def test_transient_validator_failure_keeps_the_cycle_retryable(self):
         def validator(program, inventory, *, max_checks, delay):
             return {
                 "status": "SCOPE_REFRESH_FAILED", "checks_run": 0,
@@ -197,7 +197,7 @@ class ChainExecutorTests(unittest.TestCase):
                 "scope_reference": "scope-a", "class": "authorization",
             }],
         )
-        self.assertEqual(result["components_processed"], 0)
+        self.assertEqual(result["components_processed"], 1)
         self.assertEqual(result["components_revalidated"], 0)
         self.assertEqual(result["next_offset"], 0)
         self.assertFalse(result["cycle_complete"])
@@ -216,7 +216,7 @@ class ChainExecutorTests(unittest.TestCase):
             }],
             rate_limit_checker=lambda endpoint, scope_ref: True,
         )
-        self.assertEqual(result["components_processed"], 0)
+        self.assertEqual(result["components_processed"], 1)
         self.assertEqual(result["next_offset"], 0)
         self.assertFalse(result["cycle_complete"])
         self.assertEqual(result["pending_components"][0]["status"], "DEFERRED_ASSET_RATE_LIMIT")
