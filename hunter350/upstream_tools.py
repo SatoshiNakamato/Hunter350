@@ -14,7 +14,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -300,6 +300,8 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                        authorization_check=None) -> dict:
     """Collect TLS metadata against DNS-pinned IPs while preserving hostname SNI."""
 
+    if callable(authorization_check) and not authorization_check():
+        raise AuthorizationRevokedError("authorization is no longer current")
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
     hosts = set()
@@ -382,6 +384,8 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
 
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
+    if callable(authorization_check) and not authorization_check():
+        raise AuthorizationRevokedError("authorization is no longer current")
     if asset.asset_type == "URL":
         parsed_scope = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
         if parsed_scope.path not in {"", "/"}:
@@ -409,6 +413,14 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
+    if callable(authorization_check) and not authorization_check():
+        return {
+            "status": "BLOCKED_AUTHORIZATION",
+            "authorization_revoked": True,
+            "tools": {},
+            "signal_only": True,
+            "scope_reference": asset.scope_reference,
+        }
     rate = max(1, min(int(1 / max(float(delay_seconds), 0.1)), 10))
     manifest = surface_manifest if isinstance(surface_manifest, dict) else {}
     urls = sorted({
@@ -462,6 +474,13 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
                 for pending in jobs:
                     if pending is not future:
                         pending.cancel()
+            except CancelledError:
+                revoked = True
+                results[name] = {
+                    "status": "BLOCKED_AUTHORIZATION",
+                    "authorization_revoked": True,
+                    empty_key: [],
+                }
             except UpstreamToolError as exc:
                 results[name] = {
                     "status": "ERROR", "error": str(exc)[:160],
