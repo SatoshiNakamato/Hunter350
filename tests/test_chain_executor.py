@@ -183,6 +183,44 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["candidate_components"], 0)
         self.assertEqual(calls, [])
 
+    def test_transient_validator_failure_keeps_the_component_cursor(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "SCOPE_REFRESH_FAILED", "checks_run": 0,
+                "results": [], "coverage_complete": False,
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+        )
+        self.assertEqual(result["components_processed"], 0)
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["next_offset"], 0)
+        self.assertFalse(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["pending_components"][0]["status"], "SCOPE_REFRESH_FAILED")
+
+    def test_rate_limited_component_keeps_the_component_cursor(self):
+        def validator(program, inventory, *, max_checks, delay):
+            raise AssertionError("rate-limited component must not be dispatched")
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+            rate_limit_checker=lambda endpoint, scope_ref: True,
+        )
+        self.assertEqual(result["components_processed"], 0)
+        self.assertEqual(result["next_offset"], 0)
+        self.assertFalse(result["cycle_complete"])
+        self.assertEqual(result["pending_components"][0]["status"], "DEFERRED_ASSET_RATE_LIMIT")
+
     def test_incomplete_validator_result_is_not_counted_as_revalidated(self):
         def validator(program, inventory, *, max_checks, delay):
             return {
