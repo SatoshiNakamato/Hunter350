@@ -105,29 +105,68 @@ def _browser_memory_pressure(memory_state: dict):
         memory_state["available_mb"] = snapshot.get("available_mb")
         memory_state["effective_current_mb"] = snapshot.get("effective_current_mb")
         memory_state["effective_available_mb"] = snapshot.get("effective_available_mb")
-    except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
+        memory_state["memory_stat_mb"] = snapshot.get("memory_stat_mb")
+        memory_state["limit_mb"] = snapshot.get("limit_mb")
+        memory_state["memory_pressure"] = snapshot.get("memory_pressure")
+    except Exception:  # noqa: BLE001 - missing cgroup metrics must abort browser work
         memory_state["current_mb"] = None
         memory_state["available_mb"] = None
         memory_state["effective_current_mb"] = None
         memory_state["effective_available_mb"] = None
+        memory_state["memory_stat_mb"] = None
+        memory_state["limit_mb"] = None
+        memory_state["memory_pressure"] = None
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_SAMPLE_FAILED"
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
     effective_available = memory_state.get("effective_available_mb")
+    stats = memory_state.get("memory_stat_mb")
     if effective is None or available is None or effective_available is None:
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_METRICS_UNAVAILABLE"
     elif (
-        effective >= int(memory_state["threshold_mb"])
-        # Raw cgroup usage includes inactive page cache. Keep a real emergency
-        # reserve, but do not abort merely because reclaimable cache pushes the
-        # raw counter above an arbitrary fixed ceiling.
-        or available <= 96
-        or effective_available <= 224
+        isinstance(stats, dict)
+        and all(isinstance(stats.get(key), int)
+                for key in ("anon", "active_file", "shmem", "kernel"))
     ):
-        memory_state["exceeded"] = True
-        memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
+        # memory.current includes inactive page cache, which can be reclaimed.
+        # Use resident working-set categories and PSI to distinguish real
+        # pressure from a cache-heavy but healthy cgroup. Kernel includes slab,
+        # page tables and socket memory; do not double-count those subcategories.
+        working_set = sum(max(0, int(stats[key])) for key in (
+            "anon", "active_file", "shmem", "kernel",
+        ))
+        memory_state["working_set_mb"] = working_set
+        limit = memory_state.get("limit_mb")
+        working_set_limit = (
+            max(192, min(352, int(limit) - 160))
+            if isinstance(limit, int) and limit > 0 else 320
+        )
+        psi = memory_state.get("memory_pressure")
+        psi = psi if isinstance(psi, dict) else {}
+        full_avg10 = psi.get("full_avg10")
+        some_avg10 = psi.get("some_avg10")
+        pressured = (
+            working_set >= working_set_limit
+            or effective_available <= 128
+            or (isinstance(full_avg10, (int, float)) and full_avg10 >= 5.0)
+            or (isinstance(some_avg10, (int, float)) and some_avg10 >= 20.0)
+        )
+        if pressured:
+            memory_state["exceeded"] = True
+            memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
+    else:
+        # Older kernels may omit working-set fields. Retain conservative
+        # legacy thresholds; missing metrics never become zero.
+        memory_state["working_set_mb"] = None
+        if (
+            effective >= int(memory_state["threshold_mb"])
+            or available <= 96
+            or effective_available <= 224
+        ):
+            memory_state["exceeded"] = True
+            memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
     # Check the active profile periodically rather than walking its files on
     # every request. This is a real per-task storage guard, not only stale-file
     # cleanup; persistent research state is outside this disposable directory.
@@ -217,6 +256,8 @@ def _browser_memory_abort_result(seed_url: str, memory_state: dict) -> dict:
         "url": seed_url,
         "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
         "cgroup_current_mb": memory_state.get("current_mb"),
+        "effective_available_mb": memory_state.get("effective_available_mb"),
+        "working_set_mb": memory_state.get("working_set_mb"),
         "abort_threshold_mb": memory_state.get("threshold_mb"),
         "abort_reason": memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
         "browser_temp_limit_mb": _browser_temp_max_bytes() // (1024 * 1024),
@@ -908,6 +949,10 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         "available_mb": None,
         "effective_current_mb": None,
         "effective_available_mb": None,
+        "memory_stat_mb": None,
+        "limit_mb": None,
+        "memory_pressure": None,
+        "working_set_mb": None,
     }
     watchdog_stop = None
     watchdog_thread = None
