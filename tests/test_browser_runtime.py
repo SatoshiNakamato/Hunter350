@@ -138,7 +138,6 @@ class BrowserRuntimeTests(unittest.TestCase):
         )
 
 
-
     def test_shared_launch_options_keep_sandbox_and_isolated_network_resolver(self):
         with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}):
             options = _chromium_launch_options(
