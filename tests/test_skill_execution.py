@@ -49,6 +49,24 @@ class SkillExecutionTests(unittest.TestCase):
         self.assertTrue(plan["recon_or_analysis_only"])
         self.assertEqual(plan["steps"], [])
 
+    def test_live_signal_is_not_mislabeled_as_a_proof_adapter(self):
+        from unittest.mock import patch
+
+        signal_catalog = {
+            "cors": {
+                "runtime_ready": True,
+                "mode": "bounded_live_signal",
+                "report_proof_capable": False,
+                "runtime_status": "BOUNDED_SIGNAL_READY",
+            }
+        }
+        with patch("hunter350.skill_execution.coverage_catalog", return_value=signal_catalog):
+            catalog = build_skill_capability_catalog()
+        cors = catalog["skills"]["cors-misconfiguration"]
+        self.assertEqual(cors["execution_mode"], "BOUNDED_LIVE_SIGNAL")
+        self.assertIn("cors", cors["runtime_ready_classes"])
+        self.assertFalse(cors["class_readiness"]["cors"]["report_proof_capable"])
+
     def test_unknown_skill_is_rejected(self):
         self.assertEqual(
             build_skill_execution_plan("not-a-real-skill")["status"],
