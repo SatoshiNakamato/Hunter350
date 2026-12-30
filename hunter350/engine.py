@@ -726,7 +726,6 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     last_surface = last_result.get("surface_manifest") or {}
     deferred_at_page_end = bool(results and (
         last_result.get("resource_guard_deferred") is True
-        or last_result.get("deferred_rate_limited") is True
         or last_result.get("authorization_revoked") is True
         or last_surface.get("rate_limited") is True
     ))
