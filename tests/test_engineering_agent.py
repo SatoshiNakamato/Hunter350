@@ -114,6 +114,21 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("FREEAI", workflow)
         self.assertIn('python-version: "3.12"', workflow)
 
+    def test_self_maintenance_command_environment_never_receives_github_tokens(self):
+        with patch.dict(os.environ, {
+            "GH_TOKEN": "github-secret",
+            "GITHUB_TOKEN": "github-secret-2",
+            "FREEPI_API_KEY": "provider-secret",
+        }, clear=False), patch("hunter350.self_maintenance.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            run.return_value.stderr = ""
+            self_maintenance._run(["python", "--version"])
+        child_env = run.call_args.kwargs["env"]
+        self.assertNotIn("GH_TOKEN", child_env)
+        self.assertNotIn("GITHUB_TOKEN", child_env)
+        self.assertNotIn("FREEPI_API_KEY", child_env)
+
     def test_command_environment_strips_provider_and_github_secrets(self):
         with patch.dict(os.environ, {
             "GROQ_API_KEY": "do-not-leak",
