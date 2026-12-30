@@ -136,7 +136,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
             # Package presence alone is insufficient: the production image may
             # lack its revision-matched headless shell, or current cgroup
             # headroom may not admit a safe Chromium session.
-            from .browser import browser_runtime_preflight, _browser_memory_admission
+            from .browser import _browser_memory_admission, browser_runtime_preflight
             preflight = browser_runtime_preflight()
             if str(preflight.get("status") or "").upper() != "READY":
                 return False, str(preflight.get("status") or "BROWSER_PREFLIGHT_FAILED")
