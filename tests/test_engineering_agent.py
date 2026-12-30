@@ -136,6 +136,9 @@ class EngineeringAgentTests(unittest.TestCase):
             "GH_TOKEN": "github-secret",
             "GITHUB_TOKEN": "github-secret-2",
             "FREEPI_API_KEY": "provider-secret",
+            "SMTP_USER": "smtp-user",
+            "SMTP_HOST": "smtp.example.invalid",
+            "HTTP_PROXY": "http://proxy.example.invalid",
         }, clear=False), patch("hunter350.self_maintenance.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = ""
@@ -145,12 +148,18 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", child_env)
         self.assertNotIn("GITHUB_TOKEN", child_env)
         self.assertNotIn("FREEPI_API_KEY", child_env)
+        self.assertNotIn("SMTP_USER", child_env)
+        self.assertNotIn("SMTP_HOST", child_env)
+        self.assertNotIn("HTTP_PROXY", child_env)
 
     def test_command_environment_strips_provider_and_github_secrets(self):
         with patch.dict(os.environ, {
             "GROQ_API_KEY": "do-not-leak",
             "GH_TOKEN": "github-secret",
             "GITHUB_TOKEN": "github-secret-2",
+            "SMTP_USER": "smtp-user",
+            "SMTP_HOST": "smtp.example.invalid",
+            "HTTP_PROXY": "http://proxy.example.invalid",
         }, clear=False), patch("hunter350.engineering_agent.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = ""
