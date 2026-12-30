@@ -172,3 +172,40 @@ class SelfMaintenanceTipFilesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VendoredSkillRuntimeTests(unittest.TestCase):
+    def test_base_and_relevant_specialist_skills_are_loaded_verbatim(self):
+        from hunter350.external_skills import external_skills_prompt_block
+        block = external_skills_prompt_block(["graphql"])
+        self.assertIn("BEGIN VENDORED SKILL: bb-methodology", block)
+        self.assertIn("BEGIN VENDORED SKILL: triage-validation", block)
+        self.assertIn("BEGIN VENDORED SKILL: graphql-audit", block)
+        self.assertIn("Do not execute commands", block)
+        source = (Path(__file__).resolve().parents[1] /
+                  "resources/external_skills/bugbounty-skillpack/skills/graphql-audit/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(source, block)
+
+    def test_specialist_routing_covers_other_skill_families(self):
+        from hunter350.external_skills import _selected_skill_names
+        self.assertIn("llm-redteam", _selected_skill_names(["llm_prompt_injection"]))
+        self.assertIn("mcp-server-audit", _selected_skill_names(["mcp_tool_security"]))
+        self.assertIn("cicd-security", _selected_skill_names(["cicd_pipeline"]))
+        self.assertIn("jsmax", _selected_skill_names(["javascript_source_map"]))
+
+    def test_complete_files_only_and_character_budget_is_enforced(self):
+        from hunter350.external_skills import external_skills_prompt_block
+        block = external_skills_prompt_block(["graphql"], max_chars=100)
+        self.assertEqual(block, "")
+
+    def test_ai_prompt_wires_vendored_skills_into_live_analysis(self):
+        from hunter350.ai_analysis import _prompt
+        prompt = _prompt([{
+            "url": "https://app.example/graphql",
+            "scope_reference": "s1",
+            "class_hints": ["graphql"],
+        }])
+        self.assertIn("VERBATIM VENDORED SKILLS", prompt)
+        self.assertIn("BEGIN VENDORED SKILL: graphql-audit", prompt)
+
+
