@@ -96,11 +96,14 @@ jobs:
       - name: Export the reviewed proposal as a patch artifact
         id: export
         run: |
-          if git diff --quiet HEAD; then
+          if [ -z "$(git status --porcelain --untracked-files=all)" ]; then
             echo "has_proposal=false" >> "$GITHUB_OUTPUT"
             echo "No proposal changes were produced; nothing to export." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # Intent-to-add makes new, untracked proposal files visible to git diff.
+          # Ignored runtime/cache files remain excluded by Git's ignore rules.
+          git add -N -- .
           git diff --binary HEAD > "$RUNNER_TEMP/hunter350-proposal.patch"
           test -s "$RUNNER_TEMP/hunter350-proposal.patch"
           echo "has_proposal=true" >> "$GITHUB_OUTPUT"
