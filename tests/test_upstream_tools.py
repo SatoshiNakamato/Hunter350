@@ -27,6 +27,64 @@ class UpstreamToolTests(unittest.TestCase):
         self.wild = ScopedAsset("*.example.com", "WILDCARD", True, True, "", "high", "scope-3", "demo")
 
 
+    def test_external_scanner_child_environment_is_minimal(self):
+        from hunter350.upstream_tools import _minimal_child_env
+        with patch.dict(os.environ, {
+            "PATH": "/usr/bin", "LANG": "C",
+            "FREEPI_API_KEY": "provider-secret",
+            "GH_TOKEN": "github-secret",
+            "SMTP_APP_PASSWORD": "mail-secret",
+            "HUNTER350_ACCOUNT_VAULT_KEY": "vault-secret",
+            "H350_OWNER_TOKEN": "account-secret",
+            "HTTP_PROXY": "http://proxy.invalid",
+            "HTTPS_PROXY": "https://proxy.invalid",
+        }, clear=True):
+            env = _minimal_child_env()
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["LANG"], "C")
+        self.assertNotIn("FREEPI_API_KEY", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("SMTP_APP_PASSWORD", env)
+        self.assertNotIn("HUNTER350_ACCOUNT_VAULT_KEY", env)
+        self.assertNotIn("H350_OWNER_TOKEN", env)
+        self.assertNotIn("HTTP_PROXY", env)
+        self.assertNotIn("HTTPS_PROXY", env)
+
+    def test_authorization_revocation_is_not_downgraded_to_tool_error(self):
+        from hunter350.upstream_tools import AuthorizationRevokedError
+        checks = {"count": 0}
+        def revoked():
+            checks["count"] += 1
+            return checks["count"] == 1
+        class Process:
+            pid = 999
+            returncode = None
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = -15
+                return self.returncode
+        with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"), \\
+             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \\
+             patch("hunter350.upstream_tools.os.killpg"), \\
+             patch("hunter350.upstream_tools.time.monotonic", side_effect=[0.0, 2.0]), \\
+             patch("hunter350.upstream_tools.time.sleep"):
+            with self.assertRaises(AuthorizationRevokedError):
+                _run("httpx", ["-version"], authorization_check=revoked)
+
+    def test_enrichment_stops_and_reports_authorization_revocation(self):
+        from hunter350.upstream_tools import AuthorizationRevokedError
+        with (
+            patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/tool"),
+            patch("hunter350.upstream_tools.run_httpx_inventory",
+                  side_effect=AuthorizationRevokedError("policy changed")),
+            patch("hunter350.upstream_tools.run_tlsx_inventory", return_value={"status": "COMPLETED", "results": []}),
+            patch("hunter350.upstream_tools.run_katana_crawl", return_value={"status": "COMPLETED", "endpoints": []}),
+        ):
+            result = enrich_scoped_asset(self.domain, {}, delay_seconds=0.2)
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION")
+        self.assertTrue(result["authorization_revoked"])
+
     def test_katana_scope_regex_preserves_exact_url_path(self):
         pattern = _katana_scope_regex(self.path)
         self.assertRegex("https://example.com/api/v1", pattern)
