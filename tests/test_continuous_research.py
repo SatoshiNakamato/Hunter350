@@ -307,7 +307,7 @@ class ContinuousResearchTests(unittest.TestCase):
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "observation_targets", side_effect=targets), \
              patch.object(engine, "ScopeAuthorizationGuard", side_effect=lambda *_args, **_kwargs: lambda: True), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {"url": url, "status": 200}), \
+             patch.object(engine, "observe_url", side_effect=lambda url, **_kwargs: {"url": url, "status": 200}), \
              patch.object(engine, "discover_surface", return_value={"requests": 0, "endpoints": []}), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"commands": []}), \
              patch.object(engine.time, "sleep"):
