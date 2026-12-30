@@ -88,6 +88,15 @@ def build_skill_capability_catalog(program_handle: str = "") -> dict[str, Any]:
             if row.get("runtime_ready") is True
             and row.get("mode") == "approved_fixture"
         ]
+        signal_runnable = [
+            kind for kind, row in class_rows.items()
+            if row.get("runtime_ready") is True
+            and row.get("mode") in {"bounded_live_signal", "signal_only"}
+        ]
+        runtime_ready_classes = [
+            kind for kind, row in class_rows.items()
+            if row.get("runtime_ready") is True
+        ]
         if name in RECON_SKILLS:
             mode = "BOUNDED_RECON_OR_ANALYSIS"
             status = "EXECUTABLE_PLAN"
@@ -97,6 +106,9 @@ def build_skill_capability_catalog(program_handle: str = "") -> dict[str, Any]:
         elif fixture_runnable:
             mode = "APPROVED_FIXTURE_VALIDATION"
             status = "EXECUTABLE_PLAN"
+        elif signal_runnable:
+            mode = "BOUNDED_LIVE_SIGNAL"
+            status = "EXECUTABLE_PLAN_WITHOUT_REPORT_PROOF"
         elif classes:
             mode = "FIXTURE_OR_ADAPTER_GATED"
             status = "EXECUTABLE_PLAN_WITH_RUNTIME_GATE"
@@ -110,7 +122,7 @@ def build_skill_capability_catalog(program_handle: str = "") -> dict[str, Any]:
             "execution_mode": mode,
             "execution_status": status,
             "canonical_classes": list(classes),
-            "runtime_ready_classes": ready_live + fixture_runnable,
+            "runtime_ready_classes": runtime_ready_classes,
             "class_readiness": {
                 kind: {
                     "runtime_ready": row.get("runtime_ready") is True,
