@@ -37,7 +37,7 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 31)
+        self.assertEqual(len(tips), 34)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
         self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
@@ -52,6 +52,11 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("TIP-027-live-credential-triage-in-public-javascript", identifiers)
         self.assertIn("TIP-028-ssrf-url-fetch-redirect-and-resolution-boundaries", identifiers)
         self.assertIn("TIP-029-unix-millisecond-timestamp-to-utc", identifiers)
+        self.assertIn("TIP-028-trusted-domain-email-html-injection", identifiers)
+        self.assertIn("TIP-028-login-sqli-encoded-input-normalization", identifiers)
+        self.assertIn("TIP-029-zero-click-impact-and-interaction-analysis", identifiers)
+        sqli_tip = next(t for t in tips if t["id"] == "TIP-028-login-sqli-encoded-input-normalization")
+        self.assertIn("Never test this auth-bypass marker against hCaptcha", sqli_tip["guardrails"])
 
     def test_dedupes_by_id_across_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -102,6 +107,9 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("TIP-027-live-credential-triage-in-public-javascript", {row["id"] for row in rows})
         self.assertIn("TIP-028-ssrf-url-fetch-redirect-and-resolution-boundaries", {row["id"] for row in rows})
         self.assertIn("TIP-029-unix-millisecond-timestamp-to-utc", {row["id"] for row in rows})
+        self.assertIn("TIP-028-trusted-domain-email-html-injection", {row["id"] for row in rows})
+        self.assertIn("TIP-028-login-sqli-encoded-input-normalization", {row["id"] for row in rows})
+        self.assertIn("TIP-029-zero-click-impact-and-interaction-analysis", {row["id"] for row in rows})
 
     def test_explicit_limit_is_opt_in_for_callers_that_need_a_subset(self):
         block = tips_prompt_block(limit=12)

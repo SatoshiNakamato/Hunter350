@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "source": "Operator-supplied research tip (2026-12-27). The two supplied passages were identical and are recorded once.",
+  "usage_rules": "Hypothesis generation only. Apply only to an explicitly in-scope application and only with researcher-owned accounts and recipients. Never impersonate a real person, target third parties, collect credentials, or send deceptive messages.",
+  "tips": [
+    {
+      "id": "TIP-028-trusted-domain-email-html-injection",
+      "title": "User-controlled fields rendered as HTML in application-generated email",
+      "category": "email-html-injection-trusted-sender",
+      "classes": [
+        "html_injection",
+        "email_security",
+        "stored_xss",
+        "input_validation",
+        "content_injection"
+      ],
+      "technique": "Applications may place user-controlled profile or collaboration fields into transactional emails. Review display names, team or workspace names, invitation messages, comments, attachment or file names, and other values that flow into email subject lines, HTML bodies, or preview text. If markup is interpreted rather than safely escaped in an email sent by the application's legitimate domain, it may enable trusted-sender phishing or misleading interface content. SPF/DKIM authentication can establish that the message was sent through an authorized domain, but does not guarantee inbox delivery or prove exploitability; describe the concrete recipient-visible impact rather than claiming authentication bypass.",
+      "how_to_test": [
+        "First confirm that the exact application and email workflow are in scope and that testing email generation is permitted.",
+        "Use only a researcher-owned account and a second mailbox/account also controlled by the researcher.",
+        "Place harmless, non-deceptive markup in one controlled field at a time, such as bold text or a simple benign link. Do not use credential-harvesting URLs, impersonation, scripts, event handlers, tracking pixels, or external callback services.",
+        "Trigger one ordinary invitation or share action to the researcher-controlled second account; do not send to other users.",
+        "Inspect the received email's subject, HTML body, plain-text alternative, and preview/snippet text. Record whether the harmless markup is escaped, stripped, or rendered.",
+        "If rendering occurs, capture a minimal screenshot or sanitized source excerpt. A static, clearly labelled mock button may be used only to illustrate appearance; do not make it functional, link it to a login page, or ask anyone to click it.",
+        "Stop after confirming rendering. Do not attempt credential capture, account access, message forwarding, bulk sending, or further social-engineering steps."
+      ],
+      "impact_signals": [
+        "A controlled recipient sees attacker-controlled markup rendered in a legitimate application-generated email.",
+        "The rendered content can materially mislead recipients or imitate application interface elements within the trusted sender context.",
+        "The affected field and exact email context are reproducible using only researcher-owned accounts."
+      ],
+      "guardrails": "Exact in-scope asset and program rules must permit this workflow. Use only researcher-owned sender and recipient accounts, one or a few messages, and harmless markup. Never target real users, impersonate staff or another person, create a working fake sign-in or payment button, collect credentials, track recipients, use third-party callbacks, or send bulk email. Stop after visual confirmation. Do not claim SPF/DKIM bypass: sender authentication is separate from safe HTML rendering. Report as potential trusted-domain phishing only when recipient-visible impact is demonstrated and the program accepts the issue class; otherwise retain as an unverified lead."
+    }
+  ]
+}
