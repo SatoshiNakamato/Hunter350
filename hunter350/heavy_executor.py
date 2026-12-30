@@ -118,7 +118,7 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
     if not isinstance(targets,list) or len(targets)>200: raise HeavyExecutorError("Target inventory exceeds dispatch bound.")
     clean = [_validated_target(row) for row in targets]
     request_id=hashlib.sha256(f"{handle}|{scan_digest}|{start_offset}|{attempt}".encode()).hexdigest()[:32]
-    existing=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30",token).get("workflow_runs",[])
+    existing=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=100",token).get("workflow_runs",[])
     if any(row.get("display_title")==f"Heavy Nuclei {request_id}" for row in existing):
         return request_id
     # GitHub concurrency groups keep one running and one pending run. Avoid
@@ -209,7 +209,10 @@ def execute_nuclei_request(request_path):
     start_offset = _bounded_integer(request.get("start_offset"), "start offset", 0, 10_000_000)
     attempt = _bounded_integer(request.get("attempt"), "attempt", 0, 1_000_000)
     max_targets = _bounded_integer(request.get("max_targets"), "maximum target count", 1, MAX_TARGETS)
-    _bounded_integer(request.get("created_at"), "creation timestamp", 1, 4_102_444_800)
+    created_at = _bounded_integer(
+        request.get("created_at"), "creation timestamp",
+        max(1, int(time.time()) - 86_400), int(time.time()) + 300,
+    )
     target_digest = request.get("target_digest")
     scan_digest = request.get("scan_digest")
     if not isinstance(target_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", target_digest):
