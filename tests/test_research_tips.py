@@ -170,9 +170,6 @@ class SelfMaintenanceTipFilesTests(unittest.TestCase):
             allowed_change("resources/wordlists/new.txt", "create")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class VendoredSkillRuntimeTests(unittest.TestCase):
     def test_base_and_relevant_specialist_skills_are_loaded_verbatim(self):
@@ -209,3 +206,6 @@ class VendoredSkillRuntimeTests(unittest.TestCase):
         self.assertIn("BEGIN VENDORED SKILL: graphql-audit", prompt)
 
 
+
+if __name__ == "__main__":
+    unittest.main()
