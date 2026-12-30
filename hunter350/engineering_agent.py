@@ -13,7 +13,6 @@ import re
 import subprocess
 import sys
 import time
-from http.client import HTTPSConnection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -559,91 +558,23 @@ def review() -> int:
     metadata["review_summary"] = str(result.get("summary") or "")[:1500]
     metadata["review_findings"] = result.get("findings", [])[:20] if isinstance(result.get("findings"), list) else []
     METADATA.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    print(f"Independent review approved by {provider} for draft-PR publication.")
+    print(f"Independent review approved by {provider} for maintainer review/export.")
     return 0
 
 
 def publish() -> int:
-    metadata = _metadata()
-    if not metadata.get("reviewed"):
-        # The review step rejected the proposal and skipped cleanly (exit 0),
-        # so the workflow still runs this publish step. That outcome is a
-        # deliberate no-op, not a failure: nothing is published.
-        _emit_annotation("notice", "publish skipped: proposal was not approved by review; nothing published.")
-        print("Proposal was not approved by independent review; no PR created.")
-        return 0
-    if not metadata.get("validated"):
-        raise EngineeringError("Both validation and independent diff review are required.")
-    changed = metadata["changes"]
-    if not changed:
-        print("No changes; no PR created.")
-        return 0
-    token = os.getenv("GH_TOKEN", "").strip()
-    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
-    run_id = os.getenv("GITHUB_RUN_ID", "").strip()
-    if not token or not repository or not run_id:
-        raise EngineeringError("Missing GitHub publication context.")
-    branch = f"bot/engineering-{run_id}"
-    _run(["git", "config", "user.name", "Hunter350 Engineering Bot"])
-    _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "-b", branch])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "add", "--", *changed])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Hunter350: LLM engineering proposal"])
-    import base64
-    auth = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
-    push_env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-                "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth}
-    _run(["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
-          "push", "--set-upstream", "origin", branch], token=token, extra_env=push_env)
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        raise EngineeringError("Invalid GitHub repository identifier.")
-    body = {
-        "title": "[Hunter350] " + metadata["summary"][:180],
-        "head": branch, "base": "main", "draft": True,
-        "body": (
-            "## LLM-assisted engineering proposal\n\n" + metadata["summary"]
-            + "\n\n### Changed files\n" + "\n".join(f"- `{p}`" for p in changed)
-            + "\n\n### Validation\n- Python compilation passed\n- Complete existing unittest suite passed\n"
-            + "- Diff and changed-path checks passed\n- Independent LLM diff review approved\n"
-            + "\n### Independent review\n" + str(metadata.get("review_summary") or "")
-            + "\n\n### Risks identified\n" + json.dumps(metadata.get("risks", []))
-            + "\n\n**Draft only. Human review and normal required CI checks are mandatory. This workflow never merges.**"
-        ),
-    }
-    # http.client.HTTPSConnection does not support the context-manager
-    # protocol; close it explicitly on every path.
-    connection = HTTPSConnection("api.github.com", timeout=30)
-    try:
-        connection.request(
-            "POST",
-            f"/repos/{repository}/pulls",
-            body=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "Hunter350-Engineering-Bot",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "Content-Type": "application/json",
-            },
-        )
-        response = connection.getresponse()
-        response_body = response.read().decode("utf-8")
-        if response.status < 200 or response.status >= 300:
-            raise EngineeringError(
-                f"GitHub draft PR creation failed with HTTP {response.status}: {response_body[:1000]}"
-            )
-        created = json.loads(response_body)
-    finally:
-        connection.close()
-    print(f"Draft pull request created: {created.get('html_url')}")
-    return 0
+    """Explicitly disabled: engineering proposals are exported for maintainer review."""
+    raise EngineeringError(
+        "Automated GitHub publication is disabled. Use the reviewed patch artifact "
+        "and maintainer-controlled integration."
+    )
 
 
 def main() -> int:
     command = sys.argv[1] if len(sys.argv) > 1 else "propose"
-    actions = {"propose": propose, "validate": validate, "review": review, "publish": publish}
+    actions = {"propose": propose, "validate": validate, "review": review}
     if command not in actions:
-        raise EngineeringError("Unknown command. Use propose, validate, review, or publish.")
+        raise EngineeringError("Unknown command. Use propose, validate, or review.")
     return actions[command]()
 
 
