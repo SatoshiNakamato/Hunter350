@@ -478,16 +478,20 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "terminal_recon": {"status": "DEFERRED_SERVER_RATE_LIMIT", "commands": []},
                 "active_requests_made": 0,
             })
-            # Do not process later assets or advance the durable cursor past
-            # this target. It remains the first item on the next scheduler pass.
-            break
+            # Skip only this cooling-down asset; later independent scope assets
+            # remain eligible and the next full inventory cycle revisits it.
+            continue
         authorization_guard = ScopeAuthorizationGuard(
             program, asset, url, required_permission="BROWSER_AUTOMATION_ALLOWED"
         )
         if not authorization_guard():
+            asset_blocked = authorization_guard.reason == "CURRENT_SCOPE_ASSET_BLOCKED"
             result = {
-                "url": url, "status": "BLOCKED_AUTHORIZATION",
-                "authorization_revoked": True, "authorization_reason": authorization_guard.reason,
+                "url": url,
+                "status": "BLOCKED_ASSET_POLICY" if asset_blocked else "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": not asset_blocked,
+                "asset_authorization_blocked": asset_blocked,
+                "authorization_reason": authorization_guard.reason,
                 "observations": [], "response_body_collected": False, "redirects_followed": False,
             }
             result.update({"program": handle, "program_url": program.get("url"),
@@ -495,16 +499,36 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
                 "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
             results.append(result)
-            # A revoked program/asset permission is a stop signal for the whole
-            # page, not an ordinary per-target skip.
+            if asset_blocked:
+                scope_inventory_gaps.append({
+                    "scope_reference": asset.scope_reference,
+                    "asset_type": asset.asset_type,
+                    "asset_identifier": asset.identifier,
+                    "reason": "CURRENT_SCOPE_ASSET_BLOCKED",
+                    "active_requests_made": 0,
+                })
+                continue
             break
         result = observe_url(url, authorization_check=authorization_guard)
         if result.get("authorization_revoked"):
+            asset_blocked = authorization_guard.reason == "CURRENT_SCOPE_ASSET_BLOCKED"
+            result["asset_authorization_blocked"] = asset_blocked
+            result["authorization_revoked"] = not asset_blocked
+            result["status"] = "BLOCKED_ASSET_POLICY" if asset_blocked else "BLOCKED_AUTHORIZATION"
             result.update({"program": handle, "program_url": program.get("url"),
                 "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
                 "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
                 "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
             results.append(result)
+            if asset_blocked:
+                scope_inventory_gaps.append({
+                    "scope_reference": asset.scope_reference,
+                    "asset_type": asset.asset_type,
+                    "asset_identifier": asset.identifier,
+                    "reason": "CURRENT_SCOPE_ASSET_BLOCKED",
+                    "active_requests_made": 0,
+                })
+                continue
             break
         if result.get("rate_limited") is True:
             result["surface_manifest"] = {
@@ -591,8 +615,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         )
         if (result["surface_manifest"].get("authorization_revoked") is True
                 or not authorization_guard()):
-            result["authorization_revoked"] = True
-            result["upstream_inventory"] = {"status": "BLOCKED_AUTHORIZATION", "signal_only": True}
+            asset_blocked = authorization_guard.reason == "CURRENT_SCOPE_ASSET_BLOCKED"
+            result["asset_authorization_blocked"] = asset_blocked
+            result["authorization_revoked"] = not asset_blocked
+            result["upstream_inventory"] = {
+                "status": "BLOCKED_ASSET_POLICY" if asset_blocked else "BLOCKED_AUTHORIZATION",
+                "signal_only": True,
+            }
         elif (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
                 and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
             deferred, defer_reason = heavy_stage_deferred("upstream_enrichment")
@@ -630,8 +659,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
             }
         elif not authorization_guard():
-            result["authorization_revoked"] = True
-            result["terminal_recon"] = {"status": "BLOCKED_AUTHORIZATION", "commands": []}
+            asset_blocked = authorization_guard.reason == "CURRENT_SCOPE_ASSET_BLOCKED"
+            result["asset_authorization_blocked"] = asset_blocked
+            result["authorization_revoked"] = not asset_blocked
+            result["terminal_recon"] = {
+                "status": "BLOCKED_ASSET_POLICY" if asset_blocked else "BLOCKED_AUTHORIZATION",
+                "commands": [],
+            }
         else:
             deferred, defer_reason = heavy_stage_deferred("terminal_recon")
             if deferred:
@@ -654,9 +688,17 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             "max_severity": asset.max_severity,
             "scope_instruction": asset.instruction[:1000]})
         results.append(result)
+        if result.get("asset_authorization_blocked") is True:
+            scope_inventory_gaps.append({
+                "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "CURRENT_SCOPE_ASSET_BLOCKED",
+                "active_requests_made": 0,
+            })
+            continue
         if (
             result.get("authorization_revoked") is True
-            or result.get("deferred_rate_limited") is True
             or result["surface_manifest"].get("rate_limited") is True
         ):
             break
@@ -674,6 +716,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     )
     authorization_revoked = any(
         item.get("authorization_revoked") is True for item in results
+    )
+    asset_authorization_blocked = any(
+        item.get("asset_authorization_blocked") is True for item in results
     )
     # A deferred asset remains at the front of the next page. Never advance its
     # durable cursor past work that was skipped because of memory pressure.
@@ -698,11 +743,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "BLOCKED_AUTHORIZATION" if authorization_revoked else
                 "RATE_LIMITED" if rate_limited else
                 "DEFERRED_ASSET_RATE_LIMIT" if deferred_rate_limited else
+                "BLOCKED_ASSET_POLICY" if asset_authorization_blocked else
                 "RESOURCE_GUARD_DEFERRED" if resource_guard_deferred else "COMPLETED"
             ),
             "rate_limited": rate_limited,
             "deferred_rate_limited": deferred_rate_limited,
             "authorization_revoked": authorization_revoked,
+            "asset_authorization_blocked": asset_authorization_blocked,
             "resource_guard_deferred": resource_guard_deferred,
             "retry_after_seconds": retry_after_seconds,
             "scanned": [
@@ -710,6 +757,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 if item.get("resource_guard_deferred") is not True
                 and item.get("deferred_rate_limited") is not True
                 and item.get("authorization_revoked") is not True
+                and item.get("asset_authorization_blocked") is not True
                 and (item.get("surface_manifest") or {}).get("rate_limited") is not True
             ],
             "skipped": skipped,
@@ -723,12 +771,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "page_complete": processed_assets == len(page),
                 "deferred_rate_limited": deferred_rate_limited,
                 "authorization_revoked": authorization_revoked,
+                "asset_authorization_blocked": asset_authorization_blocked,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
                 "coverage_complete": (
                     cycle_complete and not rate_limited and not deferred_rate_limited
-                    and not authorization_revoked and not resource_guard_deferred
-                    and not unresolved_wildcards and wildcard_scope_count == 0
+                    and not authorization_revoked and not asset_authorization_blocked
+                    and not resource_guard_deferred and not unresolved_wildcards and wildcard_scope_count == 0
                     and not scope_inventory_gaps
                 ),
                 "unresolved_wildcard_assets": unresolved_wildcards,
