@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350 import engineering_agent as agent
+from hunter350 import self_maintenance
 
 
 class EngineeringAgentTests(unittest.TestCase):
@@ -30,6 +31,8 @@ class EngineeringAgentTests(unittest.TestCase):
             "hunter350/public_research.py",
             "hunter350/engineering_agent.py",
             "hunter350/worker.py",
+            "hunter350/resource_guard.py",
+            "hunter350/rate_policy.py",
             "../outside.py",
             ".github/workflows/unsafe.yml",
             "requirements.txt",
@@ -37,6 +40,18 @@ class EngineeringAgentTests(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(agent.EngineeringError):
                 agent._allowed_path(path)
+
+    def test_ai_agents_cannot_create_or_modify_tests(self):
+        with self.assertRaises(agent.EngineeringError):
+            agent._allowed_path("tests/test_generated.py")
+        with self.assertRaises(self_maintenance.MaintenanceError):
+            self_maintenance.allowed_change("tests/test_generated.py", "create")
+
+    def test_self_maintenance_cannot_modify_engineering_or_resource_controls(self):
+        for name in ("engineering_agent.py", "resource_guard.py", "rate_policy.py",
+                     "github_state_store.py", "remote_job_coordinator.py"):
+            with self.subTest(name=name), self.assertRaises(self_maintenance.MaintenanceError):
+                self_maintenance.allowed_change("hunter350/" + name, "update")
 
     def test_generated_tests_reject_network_and_process_execution(self):
         agent._validate_generated_test("import unittest\nclass T(unittest.TestCase):\n    pass\n")
