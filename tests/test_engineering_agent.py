@@ -89,6 +89,29 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz123456", redacted)
         self.assertIn("[REDACTED]", redacted)
 
+    def test_engineering_workflow_has_read_only_token_and_no_automatic_publication(self):
+        from pathlib import Path
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github" / "workflows" / "autonomous-engineering.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("permissions:\\n  contents: read", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("pull-requests: write", workflow)
+        self.assertNotIn("GH_TOKEN:", workflow)
+        self.assertNotIn("engineering_agent publish", workflow)
+        self.assertIn("actions/upload-artifact@", workflow)
+
+    def test_provider_smoke_workflow_uses_only_freepi_and_python_312(self):
+        from pathlib import Path
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github" / "workflows" / "ai-provider-smoke-test.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("FREEPI_API_KEY", workflow)
+        self.assertNotIn("FREEAI", workflow)
+        self.assertIn('python-version: "3.12"', workflow)
+
     def test_command_environment_strips_provider_and_github_secrets(self):
         with patch.dict(os.environ, {
             "GROQ_API_KEY": "do-not-leak",
