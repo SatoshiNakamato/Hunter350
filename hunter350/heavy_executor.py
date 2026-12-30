@@ -209,7 +209,7 @@ def execute_nuclei_request(request_path):
     start_offset = _bounded_integer(request.get("start_offset"), "start offset", 0, 10_000_000)
     attempt = _bounded_integer(request.get("attempt"), "attempt", 0, 1_000_000)
     max_targets = _bounded_integer(request.get("max_targets"), "maximum target count", 1, MAX_TARGETS)
-    created_at = _bounded_integer(
+    _bounded_integer(
         request.get("created_at"), "creation timestamp",
         max(1, int(time.time()) - 86_400), int(time.time()) + 300,
     )
