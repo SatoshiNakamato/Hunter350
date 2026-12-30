@@ -21,9 +21,9 @@ REPO = "SatoshiNakamato/Hunter350"
 WORKFLOW = "heavy-nuclei.yml"
 PREFIX = "hunter350-heavy-"
 MAX_TARGETS = 5
-MAX_REQUEST_BYTES = 64000
+MAX_REQUEST_BYTES = 65000
 MAX_REQUEST_FILE_BYTES = 48000
-MAX_REQUEST_JSON_BYTES = 36000
+MAX_REQUEST_JSON_BYTES = 35500
 MAX_API_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 MAX_RESULT_BYTES = 8 * 1024 * 1024
@@ -106,7 +106,7 @@ def _bounded_integer(value, name, minimum, maximum):
 
 
 def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,max_targets=MAX_TARGETS,attempt=0):
-    token,_=_credentials()
+    token,key=_credentials()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",str(handle or "")): raise HeavyExecutorError("Invalid program handle.")
     start_offset = _bounded_integer(start_offset, "start offset", 0, 10_000_000)
     attempt = _bounded_integer(attempt, "attempt", 0, 1_000_000)
@@ -133,7 +133,7 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
     clear_request = json.dumps(request, separators=(",", ":"), sort_keys=True).encode()
     if len(clear_request) > MAX_REQUEST_JSON_BYTES:
         raise HeavyExecutorError("Dispatch request exceeds the safe size limit.")
-    encrypted_request = Fernet(_result_key()).encrypt(clear_request)
+    encrypted_request = Fernet(key).encrypt(clear_request)
     encoded = base64.urlsafe_b64encode(encrypted_request).decode()
     if len(encoded) > MAX_REQUEST_BYTES:
         raise HeavyExecutorError("Encrypted dispatch payload exceeds the safe size limit.")
