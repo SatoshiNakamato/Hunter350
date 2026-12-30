@@ -38,7 +38,7 @@ PROTECTED_NAMES = {
     "chain_fixture_adapter.py", "nuclei_runner.py", "terminal.py", "worker.py",
     "resource_guard.py", "rate_policy.py", "state_store.py", "github_state_store.py",
     "remote_job_coordinator.py", "job_protocol.py", "research_state_migration.py",
-    "research_memory.py", "research_knowledge.py", "email_outbox.py", "alerts.py",
+    "research_memory.py", "email_outbox.py", "alerts.py",
     "browser.py", "registration.py", "ssrf_validation.py", "chain_planner.py",
     "runtime_health.py", "status_dashboard.py",
 }
