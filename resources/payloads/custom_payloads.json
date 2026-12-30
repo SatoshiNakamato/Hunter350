@@ -18,6 +18,24 @@
       ],
       "status": "manual_review_only",
       "safety": "Obfuscated JavaScript may invoke dynamic code construction. Never auto-execute, auto-inject, or use against production targets."
+    },
+    {
+      "id": "sqli-login-boolean-encoded-manual-review",
+      "class": "sql_injection",
+      "type": "url_encoded_boolean_probe",
+      "source": "operator-supplied",
+      "marker": "1%27%20OR%20%271%27%3D%271",
+      "expected_observation": "On an explicitly approved isolated fixture or researcher-owned test application, compare the encoded value with its decoded equivalent and determine whether server-side query behavior changes. A response difference alone is not proof of SQL injection or authentication bypass.",
+      "procedure": "Store and transport as inert test data. Manual review only. Use only an isolated fixture or a researcher-owned application where the operator has explicit permission. Never submit this marker to hCaptcha or another live third-party login page, never attempt to enter another account, and do not automate authentication bypass attempts.",
+      "evidence_required": [
+        "authorization_or_fixture_reference",
+        "parameter_name",
+        "raw_and_encoded_request_pair",
+        "response_comparison",
+        "independent_safe_confirmation"
+      ],
+      "status": "manual_review_only",
+      "safety": "No credential guessing, account takeover, data extraction, stacked queries, time-delay probes, writes, or production login testing. URL encoding is a transport representation, not a security bypass by itself."
     }
   ]
 }
