@@ -97,11 +97,12 @@ class HeavyExecutorTests(TestCase):
             self.assertFalse(cursor["cycle_complete"])
 
     def test_duplicate_dispatch_reuses_existing_run(self):
-        rid=__import__("hashlib").sha256(b"wickr|digest|0|0").hexdigest()[:32]
+        digest = "b" * 64
+        rid=__import__("hashlib").sha256(f"wickr|{digest}|0|0".encode()).hexdigest()[:32]
         existing={"display_title":f"Heavy Nuclei {rid}","status":"in_progress"}
         with mock.patch.object(heavy,"_api",return_value={"workflow_runs":[existing]}) as api:
             result=heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],
-                start_offset=0,target_digest="a"*64,scan_digest="digest".ljust(64,"0"))
+                start_offset=0,target_digest="a"*64,scan_digest=digest)
         self.assertEqual(result,rid)
         self.assertEqual(api.call_count,1)
 
@@ -171,7 +172,7 @@ class HeavyExecutorTests(TestCase):
     def test_oversized_inventory_rejected(self):
         rows=[{"url":"https://example.com","scope_reference":"x"}]*201
         with self.assertRaises(heavy.HeavyExecutorError):
-            heavy.dispatch_nuclei_job("wickr",rows,start_offset=0,target_digest="a",scan_digest="b")
+            heavy.dispatch_nuclei_job("wickr",rows,start_offset=0,target_digest="a"*64,scan_digest="b"*64)
 
 if __name__ == "__main__":
     main()
