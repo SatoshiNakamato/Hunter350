@@ -60,6 +60,8 @@ class UpstreamToolTests(unittest.TestCase):
         class Process:
             pid = 999
             returncode = None
+            def __init__(self, *args, **kwargs):
+                pass
             def poll(self):
                 return self.returncode
             def wait(self, timeout=None):
