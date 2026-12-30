@@ -9,9 +9,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: read
+  contents: read
 
 concurrency:
   group: hunter350-autonomous-maintenance
@@ -19,10 +17,6 @@ concurrency:
 
 jobs:
   engineer:
-    if: >-
-      github.event_name != 'issues' ||
-      (github.event.label.name == 'engineering-task' &&
-       github.event.issue.user.login == github.repository_owner)
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -63,9 +57,7 @@ jobs:
 
       - name: Inspect repository and propose a code change
         env:
-          HUNTER350_ENGINEERING_TASK: ${{ inputs.task || github.event.issue.title || '' }}
-          HUNTER350_ENGINEERING_ISSUE_BODY: ${{ github.event.issue.body || '' }}
-          GH_TOKEN: ${{ github.token }}
+          HUNTER350_ENGINEERING_TASK: ${{ inputs.task || '' }}
           HUNTER350_AI_STATE_PATH: ${{ runner.temp }}/hunter350-ai-provider-state.json
           HUNTER350_AI_STATE_PERSISTENT: "true"
           FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
@@ -101,7 +93,14 @@ jobs:
           path: ${{ runner.temp }}/hunter350-ai-provider-state.json
           key: hunter350-ai-provider-state-${{ github.run_id }}
 
-      - name: Publish only as a draft pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python -m hunter350.engineering_agent publish
+      - name: Export the reviewed proposal as a patch artifact
+        run: |
+          git diff --binary HEAD > "$RUNNER_TEMP/hunter350-proposal.patch"
+          test -s "$RUNNER_TEMP/hunter350-proposal.patch"
+      - name: Upload reviewed proposal for maintainer-controlled integration
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hunter350-reviewed-proposal-${{ github.run_id }}
+          path: ${{ runner.temp }}/hunter350-proposal.patch
+          if-no-files-found: error
+          retention-days: 7
