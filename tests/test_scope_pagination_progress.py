@@ -11,8 +11,8 @@ class ScopePaginationProgressTests(unittest.TestCase):
         saved = _ordered_unique_hosts([
             "api.example.com", "www.example.com", "files.example.com",
         ])
-        next_page = _ordered_unique_hosts(saved + [
-            "0-admin.example.com", "cdn.example.com", "www.example.com",
+        next_page = _ordered_unique_hosts([
+            *saved, "0-admin.example.com", "cdn.example.com", "www.example.com",
         ])
         self.assertEqual(next_page[:len(saved)], saved)
         self.assertEqual(next_page[len(saved):], [
