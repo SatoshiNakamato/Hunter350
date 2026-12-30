@@ -62,6 +62,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.program_library.fetch_program_details", return_value=unclear),
             patch("hunter350.program_library.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.registration.operator_authorization", return_value=None),
         ):
             self.assertTrue(passive_guard(force=True))
             self.assertEqual(passive_guard.reason, "AUTHORIZED")
