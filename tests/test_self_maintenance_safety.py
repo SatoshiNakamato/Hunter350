@@ -40,12 +40,12 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
             else:
                 self.assertNotIn(name, child_env)
 
-    def test_github_token_is_added_only_for_explicit_publish_command(self):
+    def test_github_token_is_never_added_to_maintenance_subprocesses(self):
         with patch.dict(os.environ, {"GH_TOKEN": "publish-token"}, clear=False), \
              patch("hunter350.self_maintenance.subprocess.run",
                    return_value=SimpleNamespace(returncode=0, stdout="ok", stderr="")) as run:
-            self_maintenance._run(["gh", "pr", "create"], use_github_token=True)
-        self.assertEqual(run.call_args.kwargs["env"].get("GH_TOKEN"), "publish-token")
+            self_maintenance._run(["git", "status"])
+        self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
 
     def test_validation_snapshot_rejects_post_test_source_mutation(self):
         import tempfile
