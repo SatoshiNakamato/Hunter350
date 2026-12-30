@@ -108,6 +108,23 @@ class EnginePaginationTests(unittest.TestCase):
         self.assertTrue(coverage["cycle_complete"])
         self.assertFalse(coverage["coverage_complete"])
 
+    def test_http_rate_limit_keeps_current_target_at_cursor(self):
+        result, _guards, observe = self._scan(observe_result={
+            "url": self.urls[0], "status": 429, "rate_limited": True,
+            "retry_after_seconds": 120, "observations": [],
+        })
+        coverage = result["scope_coverage"]
+        observe.assert_called_once()
+        self.assertEqual(result["status"], "RATE_LIMITED")
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual(result["retry_after_seconds"], 120)
+        self.assertEqual(result["scanned"], [])
+        self.assertEqual(coverage["page_end_exclusive"], 0)
+        self.assertEqual(coverage["next_offset"], 0)
+        self.assertFalse(coverage["page_complete"])
+        self.assertFalse(coverage["cycle_complete"])
+        self.assertFalse(coverage["coverage_complete"])
+
     def test_authorization_revocation_stops_page_without_advancing_cursor(self):
         result, guards, observe = self._scan(guards=[_Guard(False)])
         coverage = result["scope_coverage"]
