@@ -708,9 +708,9 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
     """Resolve only exact, currently browser-authorized URL/DOMAIN assets.
 
     A page may redirect between separately listed in-scope hosts. Pinning only
-    the seed host makes Chromium abort such an authorized redirect. Wildcards
-    are deliberately not expanded; every host must be an explicit URL/DOMAIN
-    entry and independently pass the current browser authorization guard.
+    the seed host makes Chromium abort such an authorized redirect. For wildcard
+    scope, pin only the exact already-observed seed host (never enumerate names),
+    after the wildcard asset and current browser permission both match it.
     """
     pinned_hosts = {}
     failed_required_hosts = []
@@ -743,6 +743,39 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
         except (OSError, ValueError):
             if host in required_hosts:
                 failed_required_hosts.append(host)
+    # A wildcard is not a hostname inventory. However, when passive
+    # reconnaissance has already supplied an exact seed host, the wildcard
+    # asset explicitly covers that hostname. Pin only that observed host after
+    # exact scope and policy checks; never expand or enumerate the wildcard.
+    for host in sorted(required_hosts):
+        if host in pinned_hosts or host in resolved_hosts:
+            continue
+        candidate_url = "https://" + host + "/"
+        wildcard_matches = [
+            asset for asset in assets
+            if asset.asset_type == "WILDCARD"
+            and asset.eligible_for_submission
+            and url_is_in_scope(candidate_url, asset)
+        ]
+        if not wildcard_matches:
+            continue
+        asset = max(wildcard_matches, key=lambda item: len(item.identifier))
+        resolved_hosts.add(host)
+        guard = ScopeAuthorizationGuard(
+            program, asset, candidate_url,
+            required_permission="BROWSER_AUTOMATION_ALLOWED",
+        )
+        if not guard():
+            continue
+        try:
+            rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
+            if not ips or not all(ipaddress.ip_address(value).is_global for value in ips):
+                failed_required_hosts.append(host)
+                continue
+            pinned_hosts[host] = ips[0]
+        except (OSError, ValueError):
+            failed_required_hosts.append(host)
     return pinned_hosts, sorted(set(failed_required_hosts))
 
 
