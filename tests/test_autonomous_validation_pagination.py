@@ -564,9 +564,12 @@ class LiveValidationPaginationTests(unittest.TestCase):
                            return_value=[domain_asset])
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
-        self.assertEqual(result["checks_run"], 0)
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSUPPORTED_SCHEME")
+        self.assertGreater(result["checks_run"], 0)
+        self.assertEqual(result["safe_candidate_endpoints"], 1)
+        self.assertFalse(any(
+            row.get("status") == "SKIPPED_UNSUPPORTED_SCHEME"
+            for row in result["results"] if isinstance(row, dict)
+        ))
 
     def test_options_only_endpoint_remains_available_for_safe_cors_check(self):
         scan = {"observations": [{
