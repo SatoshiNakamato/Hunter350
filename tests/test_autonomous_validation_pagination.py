@@ -83,6 +83,38 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
 
+    def test_http_domain_observation_is_upgraded_only_with_domain_scope(self):
+        domain_asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{
+                "url": "http://example.com/read?id=1&name=sample", "declared_methods": ["GET"],
+            }]},
+        }]}
+        rows = _safe_endpoints(scan, [domain_asset], 10)
+        self.assertEqual([row["url"] for row in rows], ["https://example.com/read"])
+        self.assertEqual(rows[0]["query_parameter_names"], ["id", "name"])
+
+    def test_http_only_url_scope_is_not_upgraded(self):
+        http_asset = ScopedAsset(
+            identifier="http://example.com/", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{
+                "url": "http://example.com/read", "declared_methods": ["GET"],
+            }]},
+        }]}
+        self.assertEqual(_safe_endpoints(scan, [http_asset], 10), [])
+
     def test_safe_endpoint_inventory_is_deterministically_sorted(self):
         scan = {"observations": [{
             "scope_reference": "scope-a",
@@ -544,7 +576,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 10)
         self.assertTrue(result["request_budget_exhausted"])
         self.assertFalse(result["coverage_complete"])
-    def test_http_only_in_scope_endpoint_is_not_sent_by_https_validator(self):
+    def test_http_domain_endpoint_is_upgraded_for_https_only_validation(self):
         scan = {"observations": [{
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
@@ -564,9 +596,12 @@ class LiveValidationPaginationTests(unittest.TestCase):
                            return_value=[domain_asset])
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
-        self.assertEqual(result["checks_run"], 0)
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSUPPORTED_SCHEME")
+        self.assertGreater(result["checks_run"], 0)
+        self.assertEqual(result["safe_candidate_endpoints"], 1)
+        self.assertFalse(any(
+            row.get("status") == "SKIPPED_UNSUPPORTED_SCHEME"
+            for row in result["results"] if isinstance(row, dict)
+        ))
 
     def test_options_only_endpoint_remains_available_for_safe_cors_check(self):
         scan = {"observations": [{

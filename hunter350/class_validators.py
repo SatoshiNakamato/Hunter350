@@ -130,13 +130,24 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
         return True, "SIGNAL_ONLY_NOT_REPORT_PROOF"
     if mode == "bounded_live_proof":
         enabled = os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"
+        if not enabled:
+            return False, "BROWSER_DISABLED"
         try:
-            from importlib.util import find_spec
-            available = find_spec("playwright") is not None
-        except (ImportError, ValueError):
-            available = False
-        ready = enabled and available
-        return ready, "LIVE_PROOF_ADAPTER_READY" if ready else "BROWSER_DISABLED_OR_PLAYWRIGHT_MISSING"
+            # Package presence alone is insufficient: the production image may
+            # lack its revision-matched headless shell, or current cgroup
+            # headroom may not admit a safe Chromium session.
+            from .browser import _browser_memory_admission, browser_runtime_preflight
+            preflight = browser_runtime_preflight()
+            if str(preflight.get("status") or "").upper() != "READY":
+                return False, str(preflight.get("status") or "BROWSER_PREFLIGHT_FAILED")
+            admission = _browser_memory_admission()
+            if admission.get("admitted") is not True:
+                return False, "BROWSER_" + str(
+                    admission.get("reason") or "RESOURCE_GUARD_DEFERRED"
+                )[:120]
+        except Exception:  # noqa: BLE001 - fail closed when runtime readiness cannot be verified
+            return False, "BROWSER_RUNTIME_PREFLIGHT_ERROR"
+        return True, "LIVE_PROOF_ADAPTER_READY"
     if mode in {"owned_fixture", "owned_live_proof"}:
         if not program_handle:
             return False, "PROGRAM_HANDLE_REQUIRED_FOR_CREDENTIAL_READINESS"

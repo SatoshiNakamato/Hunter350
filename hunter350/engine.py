@@ -211,6 +211,20 @@ def _surface_batch_limits() -> tuple[int, int]:
     return scripts, endpoints
 
 
+def _ordered_unique_hosts(values) -> list[str]:
+    """Normalize and deduplicate passive hosts without moving saved queue slots."""
+    ordered = []
+    seen = set()
+    for raw_host in values or []:
+        if not isinstance(raw_host, str):
+            continue
+        host = raw_host.strip().lower().rstrip(".")
+        if host and host not in seen:
+            seen.add(host)
+            ordered.append(host)
+    return ordered
+
+
 def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
@@ -329,7 +343,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     else:
                         try:
                             passive = run_passive_subfinder(asset)
-                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                            known_hosts = _ordered_unique_hosts(
+                                list(known_hosts) + list(passive.get("hosts", []))
+                            )
                         except UpstreamToolError as exc:
                             unresolved_wildcards.append({
                                 "scope_reference": asset.scope_reference,
@@ -350,7 +366,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     else:
                         try:
                             passive = run_passive_amass(asset)
-                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                            known_hosts = _ordered_unique_hosts(
+                                list(known_hosts) + list(passive.get("hosts", []))
+                            )
                         except UpstreamToolError as exc:
                             unresolved_wildcards.append({
                                 "scope_reference": asset.scope_reference,
@@ -358,10 +376,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                                 "reason": "AMASS_" + str(exc)[:120],
                                 "source": "AMASS", "active_requests_made": 0,
                             })
-            known_hosts = sorted({
-                host for host in known_hosts
+            # Keep existing wildcard hosts at their saved positions. Sorting
+            # this growing set changes the meaning of asset_offset whenever a
+            # new CT/subfinder name sorts before an existing host, causing the
+            # persistent pagination cursor to skip or revisit targets.
+            known_hosts = [
+                host for host in _ordered_unique_hosts(known_hosts)
                 if url_is_in_scope("https://" + host + "/", asset)
-            })
+            ]
             wildcard_hosts_added[wildcard_key] = list(known_hosts)
             if discovery.get("page_complete") is not True:
                 unresolved_wildcards.append({

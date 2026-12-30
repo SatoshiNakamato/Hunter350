@@ -1,7 +1,55 @@
 """Production proof readiness must never be inferred from fixture readiness."""
 from unittest.mock import patch
 
-from hunter350.class_validators import coverage_catalog
+from hunter350.class_validators import _adapter_runtime_status, coverage_catalog
+
+
+def test_browser_proof_readiness_requires_a_usable_executable():
+    with (
+        patch.dict("os.environ", {"HUNTER350_BROWSER_ENABLED": "true"}),
+        patch("hunter350.browser.browser_runtime_preflight",
+              return_value={"status": "BROWSER_EXECUTABLE_UNAVAILABLE"}),
+        patch("hunter350.browser._browser_memory_admission") as admission,
+    ):
+        ready, status = _adapter_runtime_status(
+            "isolated_browser_dom_canary", "bounded_live_proof",
+            "sample-program", "xss",
+        )
+    assert ready is False
+    assert status == "BROWSER_EXECUTABLE_UNAVAILABLE"
+    admission.assert_not_called()
+
+
+def test_browser_proof_readiness_requires_current_memory_admission():
+    with (
+        patch.dict("os.environ", {"HUNTER350_BROWSER_ENABLED": "true"}),
+        patch("hunter350.browser.browser_runtime_preflight",
+              return_value={"status": "READY"}),
+        patch("hunter350.browser._browser_memory_admission",
+              return_value={"admitted": False, "reason": "RAW_HEADROOM_LOW"}),
+    ):
+        ready, status = _adapter_runtime_status(
+            "isolated_browser_dom_canary", "bounded_live_proof",
+            "sample-program", "xss",
+        )
+    assert ready is False
+    assert status == "BROWSER_RAW_HEADROOM_LOW"
+
+
+def test_browser_proof_readiness_passes_only_after_preflight_and_admission():
+    with (
+        patch.dict("os.environ", {"HUNTER350_BROWSER_ENABLED": "true"}),
+        patch("hunter350.browser.browser_runtime_preflight",
+              return_value={"status": "READY"}),
+        patch("hunter350.browser._browser_memory_admission",
+              return_value={"admitted": True}),
+    ):
+        ready, status = _adapter_runtime_status(
+            "isolated_browser_dom_canary", "bounded_live_proof",
+            "sample-program", "xss",
+        )
+    assert ready is True
+    assert status == "LIVE_PROOF_ADAPTER_READY"
 
 
 def test_fixture_ready_classes_are_not_reportable_live_proof_capabilities():

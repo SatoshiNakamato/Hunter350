@@ -708,9 +708,9 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
     """Resolve only exact, currently browser-authorized URL/DOMAIN assets.
 
     A page may redirect between separately listed in-scope hosts. Pinning only
-    the seed host makes Chromium abort such an authorized redirect. Wildcards
-    are deliberately not expanded; every host must be an explicit URL/DOMAIN
-    entry and independently pass the current browser authorization guard.
+    the seed host makes Chromium abort such an authorized redirect. For wildcard
+    scope, pin only the exact already-observed seed host (never enumerate names),
+    after the wildcard asset and current browser permission both match it.
     """
     pinned_hosts = {}
     failed_required_hosts = []
@@ -743,6 +743,39 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
         except (OSError, ValueError):
             if host in required_hosts:
                 failed_required_hosts.append(host)
+    # A wildcard is not a hostname inventory. However, when passive
+    # reconnaissance has already supplied an exact seed host, the wildcard
+    # asset explicitly covers that hostname. Pin only that observed host after
+    # exact scope and policy checks; never expand or enumerate the wildcard.
+    for host in sorted(required_hosts):
+        if host in pinned_hosts or host in resolved_hosts:
+            continue
+        candidate_url = "https://" + host + "/"
+        wildcard_matches = [
+            asset for asset in assets
+            if asset.asset_type == "WILDCARD"
+            and asset.eligible_for_submission
+            and url_is_in_scope(candidate_url, asset)
+        ]
+        if not wildcard_matches:
+            continue
+        asset = max(wildcard_matches, key=lambda item: len(item.identifier))
+        resolved_hosts.add(host)
+        guard = ScopeAuthorizationGuard(
+            program, asset, candidate_url,
+            required_permission="BROWSER_AUTOMATION_ALLOWED",
+        )
+        if not guard():
+            continue
+        try:
+            rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
+            if not ips or not all(ipaddress.ip_address(value).is_global for value in ips):
+                failed_required_hosts.append(host)
+                continue
+            pinned_hosts[host] = ips[0]
+        except (OSError, ValueError):
+            failed_required_hosts.append(host)
     return pinned_hosts, sorted(set(failed_required_hosts))
 
 
@@ -907,10 +940,25 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     )
     dns_failed = bool(failed_required_hosts)
     if dns_failed:
-        return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
-                "pages_rendered": 0, "endpoints_discovered": 0,
-                "coverage_complete": False, "inventory_digest": inventory_digest,
-                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
+        # A single unresolved seed must not pin the resumable browser queue at
+        # the same page forever. Record the exact blocked page, advance past it
+        # for this inventory pass, and keep overall coverage explicitly partial.
+        failed_seed = pages[0][1]
+        failed_host = (urlsplit(failed_seed).hostname or "").lower().rstrip(".")
+        return {
+            "status": "BROWSER_DNS_DEFERRED",
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "coverage_complete": False, "inventory_digest": inventory_digest,
+            "next_offset": min(offset + 1, len(eligible_pages)),
+            "candidate_pages": len(eligible_pages), "processed_pages": 1,
+            "pages": [{
+                "url": failed_seed,
+                "status": "BROWSER_DNS_UNRESOLVED_RETRY_NEXT_PASS",
+                "host": failed_host,
+                "dns_failure_count": len(failed_required_hosts),
+            }],
+            "dns_unresolved_hosts": failed_required_hosts,
+        }
     pages = [(obs, seed, asset) for obs, seed, asset in pages
              if (urlsplit(seed).hostname or "") in pinned_hosts]
     if not pages:

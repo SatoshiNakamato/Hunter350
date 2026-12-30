@@ -230,7 +230,7 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             except ValueError:
                 continue
             scheme = parsed.scheme.lower()
-            if (scheme != "https" or not parsed.hostname
+            if (scheme not in {"https", "http"} or not parsed.hostname
                     or "@" in parsed.netloc or parsed.username or parsed.password
                     or port not in (None, 443 if scheme == "https" else 80)):
                 continue
@@ -243,6 +243,22 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 continue
             matches = [asset for asset in (assets or [])
                        if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
+            # Domain scope includes both default web ports, but the generic
+            # validator intentionally sends HTTPS only. Upgrade an observed
+            # HTTP route only when its exact host/path is covered by a DOMAIN
+            # asset; never upgrade an HTTP-only URL asset or a non-default port.
+            if scheme == "http":
+                domain_matches = [asset for asset in matches if asset.asset_type == "DOMAIN"]
+                if not domain_matches:
+                    continue
+                host = parsed.hostname.lower().rstrip(".")
+                https_netloc = f"[{host}]" if ":" in host else host
+                https_url = urlunsplit(("https", https_netloc, parsed.path or "/", "", ""))
+                matches = [asset for asset in domain_matches
+                           if url_is_in_scope(https_url, asset)]
+                if not matches:
+                    continue
+                safe_url = https_url
             observed_scope_ref = str(observation.get("scope_reference") or "").strip()
             exact = (
                 [asset for asset in matches if str(asset.scope_reference) == observed_scope_ref]
@@ -898,6 +914,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 if method not in {"GET", "HEAD", "OPTIONS"}
                 and not (method == "POST" and read_only_graphql_post)
             )
+            if scheme == "http" and any(
+                asset.asset_type == "DOMAIN" and asset.eligible_for_submission
+                and url_is_in_scope(safe_url, asset)
+                for asset in assets
+            ):
+                # _safe_endpoints maps this domain-scoped route to the HTTPS
+                # origin above; do not report the HTTP observation as a dead end.
+                continue
             if scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
                 skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
