@@ -94,10 +94,18 @@ jobs:
           key: hunter350-ai-provider-state-${{ github.run_id }}
 
       - name: Export the reviewed proposal as a patch artifact
+        id: export
         run: |
+          if git diff --quiet HEAD; then
+            echo "has_proposal=false" >> "$GITHUB_OUTPUT"
+            echo "No proposal changes were produced; nothing to export." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git diff --binary HEAD > "$RUNNER_TEMP/hunter350-proposal.patch"
           test -s "$RUNNER_TEMP/hunter350-proposal.patch"
+          echo "has_proposal=true" >> "$GITHUB_OUTPUT"
       - name: Upload reviewed proposal for maintainer-controlled integration
+        if: ${{ steps.export.outputs.has_proposal == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hunter350-reviewed-proposal-${{ github.run_id }}
