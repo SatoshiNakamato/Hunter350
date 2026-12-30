@@ -5,14 +5,17 @@ from hunter350 import autonomous
 
 
 class NucleiTargetInventoryTests(unittest.TestCase):
-    def test_remote_credentials_do_not_enable_nuclei_by_default(self):
+    def test_remote_credentials_enable_nuclei_by_default(self):
         from unittest.mock import patch
 
+        # The remote executor defaults on; the local scanner remains opt-in.
+        # A legacy master=false must not suppress configured remote credentials.
         with patch.dict("os.environ", {
+            "HUNTER350_NUCLEI_ENABLED": "false",
             "HUNTER350_GITHUB_TOKEN": "configured",
             "HUNTER350_HEAVY_RESULT_KEY": "configured",
         }, clear=True):
-            self.assertFalse(autonomous._nuclei_stage_enabled())
+            self.assertTrue(autonomous._nuclei_stage_enabled())
 
     def test_master_flag_and_remote_credentials_enable_nuclei(self):
         from unittest.mock import patch
