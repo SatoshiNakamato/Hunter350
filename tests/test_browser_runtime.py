@@ -33,7 +33,7 @@ from hunter350.resource_guard import memory_snapshot
 class BrowserRuntimeTests(unittest.TestCase):
     def test_browser_memory_abort_threshold_is_bounded(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(_browser_memory_abort_threshold_mb(), 192)
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "999"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
@@ -113,6 +113,19 @@ class BrowserRuntimeTests(unittest.TestCase):
         }):
             self.assertTrue(_browser_memory_pressure(state))
         self.assertTrue(state["exceeded"])
+
+    def test_reclaimable_cache_does_not_abort_a_healthy_browser_working_set(self):
+        # This matches the measured post-startup shape: raw cgroup usage is
+        # high because of reclaimable cache, while effective usage and the
+        # remaining raw reserve are still within the guarded budget.
+        state = {"safe_requests": 1, "threshold_mb": 256, "exceeded": False}
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "current_mb": 387, "effective_current_mb": 239,
+            "available_mb": 101, "effective_available_mb": 249,
+        }):
+            self.assertFalse(_browser_memory_pressure(state))
+        self.assertFalse(state["exceeded"])
+
 
     def test_shared_launch_options_keep_sandbox_and_isolated_network_resolver(self):
         with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}):
