@@ -93,11 +93,12 @@ class LiveValidationPaginationTests(unittest.TestCase):
         scan = {"observations": [{
             "scope_reference": "scope-a",
             "surface_manifest": {"endpoints": [{
-                "url": "http://example.com/read", "declared_methods": ["GET"],
+                "url": "http://example.com/read?id=1&name=sample", "declared_methods": ["GET"],
             }]},
         }]}
         rows = _safe_endpoints(scan, [domain_asset], 10)
         self.assertEqual([row["url"] for row in rows], ["https://example.com/read"])
+        self.assertEqual(rows[0]["query_parameter_names"], ["id", "name"])
 
     def test_http_only_url_scope_is_not_upgraded(self):
         http_asset = ScopedAsset(
