@@ -1,4 +1,5 @@
 """Regression tests for exact-scope browser redirect routing."""
+import socket
 import unittest
 from unittest.mock import patch
 
@@ -74,7 +75,7 @@ class BrowserScopedRedirectTests(unittest.TestCase):
             )
         self.assertEqual(pinned, {"api.wickr.com": "8.8.4.4"})
         self.assertEqual(failed, [])
-        resolve.assert_called_once_with("api.wickr.com", 443, type=6)
+        resolve.assert_called_once_with("api.wickr.com", 443, type=socket.SOCK_STREAM)
 
     def test_wildcard_does_not_pin_its_apex_or_enumerate_unobserved_hosts(self):
         with (
