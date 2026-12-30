@@ -1,6 +1,6 @@
 """LLM-assisted repository engineering with isolated validation and maintainer-controlled patch export.
 
-The model may propose source/test/documentation edits only. It cannot execute commands,
+The model may propose bounded source, documentation and learning-data edits only. It cannot execute commands,
 authorize target traffic, modify CI/security policy, access secrets, or merge changes.
 """
 from __future__ import annotations
