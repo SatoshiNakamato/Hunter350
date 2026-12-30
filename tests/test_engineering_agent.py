@@ -47,6 +47,23 @@ class EngineeringAgentTests(unittest.TestCase):
         with self.assertRaises(self_maintenance.MaintenanceError):
             self_maintenance.allowed_change("tests/test_generated.py", "create")
 
+    def test_ai_agents_cannot_modify_live_execution_or_authorization_adapters(self):
+        protected = (
+            "heavy_executor.py", "upstream_tools.py", "registration_discovery.py",
+            "hackerone.py", "research_tips.py", "external_skills.py",
+            "poc_intelligence.py", "payload_catalog.py",
+            "__init__.py", "__main__.py", "surface.py", "validation.py",
+            "validation_engine.py", "validators.py", "vulnerability_chaining.py",
+            "poc_report.py", "secret_impact.py", "operations.py",
+            "adaptive_research.py", "research_intelligence.py", "correlation.py",
+        )
+        for name in protected:
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+
     def test_self_maintenance_cannot_modify_engineering_or_resource_controls(self):
         for name in ("engineering_agent.py", "resource_guard.py", "rate_policy.py",
                      "github_state_store.py", "remote_job_coordinator.py"):
@@ -101,6 +118,8 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN:", workflow)
         self.assertNotIn("engineering_agent publish", workflow)
         self.assertIn("actions/upload-artifact@", workflow)
+        self.assertIn("steps.export.outputs.has_proposal == 'true'", workflow)
+        self.assertIn("No proposal changes were produced", workflow)
 
     def test_provider_smoke_workflow_uses_only_freepi_and_python_312(self):
         from pathlib import Path
@@ -112,11 +131,35 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("FREEAI", workflow)
         self.assertIn('python-version: "3.12"', workflow)
 
+    def test_self_maintenance_command_environment_never_receives_github_tokens(self):
+        with patch.dict(os.environ, {
+            "GH_TOKEN": "github-secret",
+            "GITHUB_TOKEN": "github-secret-2",
+            "FREEPI_API_KEY": "provider-secret",
+            "SMTP_USER": "smtp-user",
+            "SMTP_HOST": "smtp.example.invalid",
+            "HTTP_PROXY": "http://proxy.example.invalid",
+        }, clear=False), patch("hunter350.self_maintenance.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            run.return_value.stderr = ""
+            self_maintenance._run(["python", "--version"])
+        child_env = run.call_args.kwargs["env"]
+        self.assertNotIn("GH_TOKEN", child_env)
+        self.assertNotIn("GITHUB_TOKEN", child_env)
+        self.assertNotIn("FREEPI_API_KEY", child_env)
+        self.assertNotIn("SMTP_USER", child_env)
+        self.assertNotIn("SMTP_HOST", child_env)
+        self.assertNotIn("HTTP_PROXY", child_env)
+
     def test_command_environment_strips_provider_and_github_secrets(self):
         with patch.dict(os.environ, {
             "GROQ_API_KEY": "do-not-leak",
             "GH_TOKEN": "github-secret",
             "GITHUB_TOKEN": "github-secret-2",
+            "SMTP_USER": "smtp-user",
+            "SMTP_HOST": "smtp.example.invalid",
+            "HTTP_PROXY": "http://proxy.example.invalid",
         }, clear=False), patch("hunter350.engineering_agent.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = ""
