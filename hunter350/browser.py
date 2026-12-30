@@ -1396,10 +1396,19 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                             endpoints.append(item)
                     endpoints.extend(requests)
                     count = _merge_endpoints(observation, endpoints)
+                    recon_map_recorded = 0
+                    try:
+                        from .recon_map import record_browser_observations
+                        recon_map_recorded = record_browser_observations(
+                            str(program.get("handle") or ""), seed, endpoints,
+                        )
+                    except Exception:  # noqa: BLE001 - advisory persistence cannot block recon
+                        recon_map_recorded = 0
                     discovered += count
                     rendered += 1
                     page_results.append({
                         "url": seed, "status": status_code, "endpoints_added": count,
+                        "recon_map_relationships_recorded": recon_map_recorded,
                         "xss_canary": page_xss_result,
                         "registration_candidates": registration_candidates,
                         "network_requests_allowed": allowed_requests,
