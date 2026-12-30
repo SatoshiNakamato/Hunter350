@@ -149,8 +149,10 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "coverage_complete": False, "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
-            processed += 1
-            continue
+            # A rate-limited component is still pending work. Keep the cursor
+            # on this exact component and stop the page so the next cycle retries
+            # it after its asset-specific cooldown instead of silently skipping it.
+            break
         parameter_names = [
             str(value).strip()[:80]
             for value in component.get("parameter_names", [])
