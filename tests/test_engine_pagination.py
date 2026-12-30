@@ -80,6 +80,15 @@ class EnginePaginationTests(unittest.TestCase):
             )
         return result, guard_factory, observe
 
+    def test_http_recon_requires_scanner_permission_at_each_asset(self):
+        _result, guards, _observe = self._scan()
+        self.assertEqual(guards.call_count, 2)
+        for call in guards.call_args_list:
+            self.assertEqual(
+                call.kwargs.get("required_permission"),
+                "AUTOMATED_SCANNING_ALLOWED",
+            )
+
     def test_rate_limited_asset_does_not_block_other_page_assets(self):
         calls = []
 
