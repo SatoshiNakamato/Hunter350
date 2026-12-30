@@ -309,17 +309,35 @@ def _environment_rows(scan_result: dict) -> list[dict]:
 
 
 def _operator_tips_section(endpoints: list[dict]) -> str:
-    """Operator research tips filtered by this page's candidate classes."""
+    """Combine structured operator tips with relevant verbatim vendored skills."""
+    classes: list[str] = []
+    context: list[str] = []
+    for row in (endpoints or [])[:40]:
+        if not isinstance(row, dict):
+            continue
+        hints = row.get("class_hints")
+        if isinstance(hints, list):
+            classes.extend(str(h).lower() for h in hints[:8] if str(h).strip())
+        for field in ("url", "path", "title", "technology", "source_type"):
+            value = row.get(field)
+            if isinstance(value, str):
+                context.append(value[:240])
+    sections = []
     try:
         from .research_tips import tips_prompt_block
-        classes: list[str] = []
-        for row in (endpoints or [])[:40]:
-            hints = row.get("class_hints") if isinstance(row, dict) else None
-            if isinstance(hints, list):
-                classes.extend(str(h).lower() for h in hints[:8] if str(h).strip())
-        return tips_prompt_block(classes) + "\n"
+        block = tips_prompt_block(classes)
+        if block:
+            sections.append(block)
     except Exception:  # noqa: BLE001 - tips are enhancement material, never a triage blocker
-        return ""
+        pass
+    try:
+        from .external_skills import external_skills_prompt_block
+        block = external_skills_prompt_block(classes, " ".join(context))
+        if block:
+            sections.append(block)
+    except Exception:  # noqa: BLE001 - vendored skills never block a research cycle
+        pass
+    return "\n".join(sections) + ("\n" if sections else "")
 
 
 def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
