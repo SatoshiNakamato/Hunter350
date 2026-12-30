@@ -13,7 +13,7 @@ from hunter350.research_tips import (
     tips_prompt_block,
 )
 
-COMMITTED_COUNT = 31
+COMMITTED_COUNT = 34
 
 GOOD_TIP = {
     "id": "EXT-001-sample-technique",
@@ -146,7 +146,10 @@ class PromptWiringTests(unittest.TestCase):
                            "TIP-015-otp-response-manipulation",
                            "TIP-016-csp-bypass-trusted-cdn-jsonp",
                            "TIP-017-sqli-json-xml-function-injection",
-                           "TIP-020-progressive-vulnerability-chaining"):
+                           "TIP-020-progressive-vulnerability-chaining",
+                           "TIP-028-trusted-domain-email-html-injection",
+                           "TIP-028-login-sqli-encoded-input-normalization",
+                           "TIP-029-zero-click-impact-and-interaction-analysis"):
             self.assertTrue(any(t["id"] == identifier for t in tips), identifier)
 
     def test_class_filtered_prompt_block_carries_new_tips(self):
