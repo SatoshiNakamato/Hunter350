@@ -1453,7 +1453,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             browser_deferred, browser_guard_reason = heavy_stage_deferred(
-                "browser_recon", raw_floor_mb=224,
+                "browser_recon", raw_floor_mb=192,
             )
             pressure = memory_snapshot()
             print(
