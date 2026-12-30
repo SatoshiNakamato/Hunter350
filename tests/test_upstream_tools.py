@@ -64,11 +64,13 @@ class UpstreamToolTests(unittest.TestCase):
             def wait(self, timeout=None):
                 self.returncode = -15
                 return self.returncode
-        with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"), \\
-             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \\
-             patch("hunter350.upstream_tools.os.killpg"), \\
-             patch("hunter350.upstream_tools.time.monotonic", side_effect=[0.0, 2.0]), \\
-             patch("hunter350.upstream_tools.time.sleep"):
+        with (
+            patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"),
+            patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process),
+            patch("hunter350.upstream_tools.os.killpg"),
+            patch("hunter350.upstream_tools.time.monotonic", side_effect=[0.0, 2.0]),
+            patch("hunter350.upstream_tools.time.sleep"),
+        ):
             with self.assertRaises(AuthorizationRevokedError):
                 _run("httpx", ["-version"], authorization_check=revoked)
 
