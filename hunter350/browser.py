@@ -114,7 +114,8 @@ def _browser_memory_pressure(memory_state: dict):
         memory_state["pressure_reason"] = "CGROUP_MEMORY_SAMPLE_FAILED"
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
-    if effective is None or available is None:
+    effective_available = memory_state.get("effective_available_mb")
+    if effective is None or available is None or effective_available is None:
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_METRICS_UNAVAILABLE"
     elif (
@@ -123,8 +124,7 @@ def _browser_memory_pressure(memory_state: dict):
         # reserve, but do not abort merely because reclaimable cache pushes the
         # raw counter above an arbitrary fixed ceiling.
         or available <= 96
-        or (memory_state.get("effective_available_mb") is not None
-            and memory_state["effective_available_mb"] <= 224)
+        or effective_available <= 224
     ):
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
@@ -1587,7 +1587,7 @@ def _browser_memory_admission() -> dict:
     # A larger raw threshold permanently starves the browser when passive
     # discovery has populated reclaimable page cache (observed raw headroom:
     # 207 MB; effective headroom: 355 MB on the 488-MB worker).
-    raw_required = min(192, max(96, int(limit * 0.39)))
+    raw_required = min(192, max(96, int(limit * 0.40)))
     effective_required = min(320, max(192, int(limit * 0.65)))
     if raw_available < raw_required:
         return {"admitted": False,
