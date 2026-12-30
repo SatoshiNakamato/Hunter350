@@ -68,18 +68,55 @@ def _api(method,path,token,payload=None,binary=False):
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
         raise HeavyExecutorError(f"GitHub API connection failed ({type(exc).__name__}).") from None
 
+def _validated_target(row):
+    if not isinstance(row, dict) or set(row) != {"url", "scope_reference"}:
+        raise HeavyExecutorError("Malformed scoped target record.")
+    url, scope = row.get("url"), row.get("scope_reference")
+    if not isinstance(url, str) or not isinstance(scope, str) or not scope.strip():
+        raise HeavyExecutorError("Invalid scoped target record.")
+    if len(url) > 2048 or len(scope) > 256:
+        raise HeavyExecutorError("Scoped target record exceeds the safe size limit.")
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise HeavyExecutorError("Invalid scoped target URL.") from None
+    sensitive_query = any(
+        SENSITIVE_QUERY_NAME.search(name)
+        for name, _value in parse_qsl(parsed.query, keep_blank_values=True)
+    )
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port == 0
+        or parsed.fragment
+        or sensitive_query
+    ):
+        raise HeavyExecutorError("Scoped target URL contains unsafe or sensitive URL data.")
+    return {"url": url, "scope_reference": scope.strip()}
+
+
+def _bounded_integer(value, name, minimum, maximum):
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise HeavyExecutorError(f"Invalid {name}.")
+    return value
+
+
 def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,max_targets=MAX_TARGETS,attempt=0):
     token,_=_credentials()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",str(handle or "")): raise HeavyExecutorError("Invalid program handle.")
+    start_offset = _bounded_integer(start_offset, "start offset", 0, 10_000_000)
+    attempt = _bounded_integer(attempt, "attempt", 0, 1_000_000)
+    max_targets = _bounded_integer(max_targets, "maximum target count", 1, MAX_TARGETS)
+    if not isinstance(target_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", target_digest):
+        raise HeavyExecutorError("Invalid target inventory digest.")
+    if not isinstance(scan_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", scan_digest):
+        raise HeavyExecutorError("Invalid scan digest.")
     if not isinstance(targets,list) or len(targets)>200: raise HeavyExecutorError("Target inventory exceeds dispatch bound.")
-    clean=[]
-    for row in targets:
-        if not isinstance(row,dict): raise HeavyExecutorError("Malformed target inventory.")
-        url,scope=str(row.get("url") or ""),str(row.get("scope_reference") or "")
-        if not url.startswith(("https://","http://")) or not scope or len(url)>2048 or len(scope)>256:
-            raise HeavyExecutorError("Invalid scoped target record.")
-        clean.append({"url":url,"scope_reference":scope})
-    request_id=hashlib.sha256(f"{handle}|{scan_digest}|{int(start_offset)}|{max(0,int(attempt))}".encode()).hexdigest()[:32]
+    clean = [_validated_target(row) for row in targets]
+    request_id=hashlib.sha256(f"{handle}|{scan_digest}|{start_offset}|{attempt}".encode()).hexdigest()[:32]
     existing=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30",token).get("workflow_runs",[])
     if any(row.get("display_title")==f"Heavy Nuclei {request_id}" for row in existing):
         return request_id
@@ -89,8 +126,8 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
     if any(row.get("status") in {"queued", "in_progress"} for row in existing):
         return ""
     request={"schema":1,"request_id":request_id,"handle":handle,"targets":clean,
-        "start_offset":max(0,int(start_offset)),"target_digest":str(target_digest)[:64],
-        "scan_digest":str(scan_digest)[:64],"max_targets":max(1,min(int(max_targets),MAX_TARGETS)), "attempt":max(0,int(attempt)),
+        "start_offset":start_offset,"target_digest":target_digest,
+        "scan_digest":scan_digest,"max_targets":max_targets,"attempt":attempt,
         "created_at":int(time.time())}
     encoded=base64.urlsafe_b64encode(json.dumps(request,separators=(",",":"),sort_keys=True).encode()).decode()
     if len(encoded)>MAX_REQUEST_BYTES: raise HeavyExecutorError("Dispatch payload exceeds safe size limit.")
