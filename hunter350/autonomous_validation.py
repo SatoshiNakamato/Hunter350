@@ -915,6 +915,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 if method not in {"GET", "HEAD", "OPTIONS"}
                 and not (method == "POST" and read_only_graphql_post)
             )
+            if scheme == "http" and any(
+                asset.asset_type == "DOMAIN" and asset.eligible_for_submission
+                and url_is_in_scope(safe_url, asset)
+                for asset in assets
+            ):
+                # _safe_endpoints maps this domain-scoped route to the HTTPS
+                # origin above; do not report the HTTP observation as a dead end.
+                continue
             if scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
                 skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
