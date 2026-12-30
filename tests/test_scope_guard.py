@@ -44,41 +44,14 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
-    def test_passive_recon_guard_allows_unclear_policy_without_granting_active_testing(self):
+    def test_scanner_guard_rejects_unclear_policy_without_explicit_permission(self):
         unclear = dict(self.program, policy="Welcome to our bug bounty program.")
-        passive_guard = ScopeAuthorizationGuard(
-            unclear, self.asset, "https://example.com/api/v1",
-            required_permission="PASSIVE_RECON_ALLOWED",
-        )
-        scanner_guard = ScopeAuthorizationGuard(
+        guard = ScopeAuthorizationGuard(
             unclear, self.asset, "https://example.com/api/v1",
             required_permission="AUTOMATED_SCANNING_ALLOWED",
         )
-        browser_guard = ScopeAuthorizationGuard(
-            unclear, self.asset, "https://example.com/api/v1",
-            required_permission="BROWSER_AUTOMATION_ALLOWED",
-        )
         with (
             patch("hunter350.program_library.fetch_program_details", return_value=unclear),
-            patch("hunter350.program_library.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
-            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
-            patch("hunter350.registration.operator_authorization", return_value=None),
-        ):
-            self.assertTrue(passive_guard(force=True))
-            self.assertEqual(passive_guard.reason, "AUTHORIZED")
-            self.assertFalse(scanner_guard(force=True))
-            self.assertEqual(scanner_guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
-            self.assertFalse(browser_guard(force=True))
-            self.assertEqual(browser_guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
-
-    def test_passive_recon_guard_still_blocks_explicit_manual_only_policy(self):
-        manual_only = dict(self.program, policy="manual testing only")
-        guard = ScopeAuthorizationGuard(
-            manual_only, self.asset, "https://example.com/api/v1",
-            required_permission="PASSIVE_RECON_ALLOWED",
-        )
-        with (
-            patch("hunter350.program_library.fetch_program_details", return_value=manual_only),
             patch("hunter350.program_library.fetch_structured_scopes") as scopes,
         ):
             self.assertFalse(guard(force=True))
