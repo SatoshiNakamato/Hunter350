@@ -58,14 +58,17 @@ class EngineeringError(RuntimeError):
 
 
 def _run(args: list[str], *, timeout: int = 1800) -> str:
-    env = os.environ.copy()
-    for key in list(env):
-        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", key, re.I):
-            env.pop(key, None)
-    env.pop("GH_TOKEN", None)
-    env.pop("GITHUB_TOKEN", None)
-    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    allowed = {
+        "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ",
+        "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+    }
+    env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    env.update({
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "NO_COLOR": "1",
+        "TERM": "dumb",
+    })
     result = subprocess.run(args, cwd=ROOT, env=env, text=True,
                             capture_output=True, check=False, timeout=timeout)
     if result.returncode:
