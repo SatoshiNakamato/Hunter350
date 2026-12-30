@@ -21,8 +21,9 @@ REPO = "SatoshiNakamato/Hunter350"
 WORKFLOW = "heavy-nuclei.yml"
 PREFIX = "hunter350-heavy-"
 MAX_TARGETS = 5
-MAX_REQUEST_BYTES = 48000
-MAX_REQUEST_FILE_BYTES = 36000
+MAX_REQUEST_BYTES = 64000
+MAX_REQUEST_FILE_BYTES = 48000
+MAX_REQUEST_JSON_BYTES = 36000
 MAX_API_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 MAX_RESULT_BYTES = 8 * 1024 * 1024
@@ -129,8 +130,13 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
         "start_offset":start_offset,"target_digest":target_digest,
         "scan_digest":scan_digest,"max_targets":max_targets,"attempt":attempt,
         "created_at":int(time.time())}
-    encoded=base64.urlsafe_b64encode(json.dumps(request,separators=(",",":"),sort_keys=True).encode()).decode()
-    if len(encoded)>MAX_REQUEST_BYTES: raise HeavyExecutorError("Dispatch payload exceeds safe size limit.")
+    clear_request = json.dumps(request, separators=(",", ":"), sort_keys=True).encode()
+    if len(clear_request) > MAX_REQUEST_JSON_BYTES:
+        raise HeavyExecutorError("Dispatch request exceeds the safe size limit.")
+    encrypted_request = Fernet(_result_key()).encrypt(clear_request)
+    encoded = base64.urlsafe_b64encode(encrypted_request).decode()
+    if len(encoded) > MAX_REQUEST_BYTES:
+        raise HeavyExecutorError("Encrypted dispatch payload exceeds the safe size limit.")
     _api("POST",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches",token,
          {"ref":"main","inputs":{"request_id":request_id,"request_b64":encoded}})
     return request_id
@@ -184,9 +190,13 @@ def execute_nuclei_request(request_path):
     try:
         if request_file.stat().st_size > MAX_REQUEST_FILE_BYTES:
             raise HeavyExecutorError("Heavy-job request exceeds the safe size limit.")
-        request=json.loads(request_file.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        raise HeavyExecutorError("Heavy-job request is unreadable or malformed.") from None
+        encrypted_request = request_file.read_bytes()
+        clear_request = Fernet(_result_key()).decrypt(encrypted_request)
+        if len(clear_request) > MAX_REQUEST_JSON_BYTES:
+            raise HeavyExecutorError("Decrypted heavy-job request exceeds the safe size limit.")
+        request=json.loads(clear_request)
+    except (OSError, UnicodeError, json.JSONDecodeError, InvalidToken):
+        raise HeavyExecutorError("Heavy-job request is unreadable, malformed or unauthenticated.") from None
     required = {
         "schema", "request_id", "handle", "targets", "start_offset",
         "target_digest", "scan_digest", "max_targets", "attempt", "created_at",
