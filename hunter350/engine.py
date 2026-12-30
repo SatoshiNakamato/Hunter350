@@ -480,7 +480,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             })
             continue
         authorization_guard = ScopeAuthorizationGuard(
-            program, asset, url, required_permission="BROWSER_AUTOMATION_ALLOWED"
+            program, asset, url, required_permission="PASSIVE_RECON_ALLOWED"
         )
         if not authorization_guard():
             result = {
