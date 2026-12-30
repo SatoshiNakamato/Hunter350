@@ -308,7 +308,7 @@ def _environment_rows(scan_result: dict) -> list[dict]:
     return rows[:20]
 
 
-def _operator_tips_section(endpoints: list[dict]) -> str:
+def _operator_tips_section(endpoints: list[dict], program_handle: str = "") -> str:
     """Combine structured operator tips with relevant verbatim vendored skills."""
     classes: list[str] = []
     context: list[str] = []
@@ -337,6 +337,22 @@ def _operator_tips_section(endpoints: list[dict]) -> str:
             sections.append(block)
     except Exception:  # noqa: BLE001 - vendored skills never block a research cycle
         pass
+    if program_handle:
+        try:
+            from .recon_map import recon_map_snapshot
+            graph = recon_map_snapshot(program_handle, limit=40)
+            if graph.get("status") == "OK" and graph.get("nodes"):
+                compact = {
+                    "nodes": graph["nodes"][:40],
+                    "edges": graph["edges"][:60],
+                }
+                sections.append(
+                    "Persistent browser recon map (sanitized route templates and provenance; "
+                    "observations only, not proof or authorization):\n"
+                    + json.dumps(compact, separators=(",", ":"))[:12000]
+                )
+        except Exception:  # noqa: BLE001 - recon context is advisory, never a triage blocker
+            pass
     return "\n".join(sections) + ("\n" if sections else "")
 
 
@@ -458,7 +474,7 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
         "surface like any other input (direct and indirect prompt injection, tool abuse). Prefer proofs "
         "that execute minimal, non-destructive checks on researcher-controlled accounts and synthetic "
         "records; a cross-identity diff is stronger evidence than a guess.\n"
-        + _operator_tips_section(endpoints)
+        + _operator_tips_section(endpoints, str((program_policy_context or {}).get("handle") or ""))
         + (
             "\nIndependent research assignment: You are the independent secondary researcher. "
             "Prioritize overlooked business-logic flaws, multi-step state transitions, authorization "
