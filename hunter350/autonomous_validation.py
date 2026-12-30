@@ -259,7 +259,6 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 if not matches:
                     continue
                 safe_url = https_url
-                parsed = urlsplit(safe_url)
             observed_scope_ref = str(observation.get("scope_reference") or "").strip()
             exact = (
                 [asset for asset in matches if str(asset.scope_reference) == observed_scope_ref]
