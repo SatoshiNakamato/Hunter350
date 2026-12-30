@@ -101,6 +101,8 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN:", workflow)
         self.assertNotIn("engineering_agent publish", workflow)
         self.assertIn("actions/upload-artifact@", workflow)
+        self.assertIn("steps.export.outputs.has_proposal == 'true'", workflow)
+        self.assertIn("No proposal changes were produced", workflow)
 
     def test_provider_smoke_workflow_uses_only_freepi_and_python_312(self):
         from pathlib import Path
