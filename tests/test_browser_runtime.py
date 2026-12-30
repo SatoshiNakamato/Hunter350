@@ -126,6 +126,18 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertFalse(_browser_memory_pressure(state))
         self.assertFalse(state["exceeded"])
 
+    def test_missing_runtime_memory_metrics_fail_closed(self):
+        state = {"safe_requests": 1, "threshold_mb": 256, "exceeded": False}
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "current_mb": None, "effective_current_mb": None,
+            "available_mb": None, "effective_available_mb": None,
+        }):
+            self.assertTrue(_browser_memory_pressure(state))
+        self.assertEqual(
+            state["pressure_reason"], "CGROUP_MEMORY_METRICS_UNAVAILABLE",
+        )
+
+
 
     def test_shared_launch_options_keep_sandbox_and_isolated_network_resolver(self):
         with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}):
