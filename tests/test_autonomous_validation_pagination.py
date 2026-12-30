@@ -575,7 +575,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 10)
         self.assertTrue(result["request_budget_exhausted"])
         self.assertFalse(result["coverage_complete"])
-    def test_http_only_in_scope_endpoint_is_not_sent_by_https_validator(self):
+    def test_http_domain_endpoint_is_upgraded_for_https_only_validation(self):
         scan = {"observations": [{
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
