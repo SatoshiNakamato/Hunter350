@@ -22,4 +22,12 @@ class ReconMapTests(unittest.TestCase):
                 recon_map.record_browser_observations("hcaptcha","https://app.example/",[{"url":"https://app.example/api/v1"}])
                 self.assertEqual(recon_map.recon_map_snapshot("other")["nodes"],[])
                 self.assertEqual(recon_map.recon_map_snapshot("hcaptcha",limit=0)["status"],"OK")
+    def test_recon_map_is_included_in_live_ai_context(self):
+        from hunter350 import ai_analysis
+        sample={"status":"OK","nodes":[{"host":"app.example","path_template":"/api/v1/users/{id}","provenance":"browser_xhr"}],"edges":[{"relation":"same_host_request"}]}
+        with patch("hunter350.recon_map.recon_map_snapshot",return_value=sample):
+            section=ai_analysis._operator_tips_section([], "hcaptcha")
+        self.assertIn("Persistent browser recon map",section)
+        self.assertIn("browser_xhr",section)
+
 if __name__=="__main__": unittest.main()
