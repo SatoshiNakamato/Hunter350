@@ -21,14 +21,18 @@ class NucleiStageGateTests(unittest.TestCase):
             "BLOCKED_MISSING_REMOTE_CREDENTIALS:HUNTER350_GITHUB_TOKEN,HUNTER350_HEAVY_RESULT_KEY",
         )
 
-    def test_master_switch_defaults_enabled_but_explicit_false_disables(self):
+    def test_remote_credentials_override_stale_legacy_master_disable(self):
         with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_ENABLED": "false",
             "HUNTER350_GITHUB_TOKEN": "test-token",
             "HUNTER350_HEAVY_RESULT_KEY": "test-key",
         }, clear=True):
             self.assertTrue(_nuclei_stage_enabled())
+
+    def test_explicit_remote_disable_is_the_remote_kill_switch(self):
         with patch.dict(os.environ, {
-            "HUNTER350_NUCLEI_ENABLED": "false",
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
             "HUNTER350_GITHUB_TOKEN": "test-token",
             "HUNTER350_HEAVY_RESULT_KEY": "test-key",
         }, clear=True):
@@ -41,14 +45,6 @@ class NucleiStageGateTests(unittest.TestCase):
             "HUNTER350_HEAVY_RESULT_KEY": "test-key",
         }, clear=True), patch("hunter350.autonomous.shutil.which", return_value=None):
             self.assertTrue(_nuclei_stage_enabled())
-
-    def test_master_disable_wins_over_remote_credentials(self):
-        with patch.dict(os.environ, {
-            "HUNTER350_NUCLEI_ENABLED": "false",
-            "HUNTER350_GITHUB_TOKEN": "test-token",
-            "HUNTER350_HEAVY_RESULT_KEY": "test-key",
-        }, clear=True), patch("hunter350.autonomous.shutil.which", return_value=None):
-            self.assertFalse(_nuclei_stage_enabled())
 
     def test_remote_executor_requires_both_credentials(self):
         with patch.dict(os.environ, {
