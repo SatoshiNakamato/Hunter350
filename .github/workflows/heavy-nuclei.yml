@@ -43,7 +43,7 @@ jobs:
           import base64, os
           from pathlib import Path
           raw = base64.urlsafe_b64decode(os.environ["REQUEST_B64"].encode())
-          if len(raw) > 36000:
+          if len(raw) > 48000:
               raise SystemExit("request too large")
           Path("heavy-request.json").write_bytes(raw)
           PY
