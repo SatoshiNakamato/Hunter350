@@ -47,6 +47,19 @@ class EngineeringAgentTests(unittest.TestCase):
         with self.assertRaises(self_maintenance.MaintenanceError):
             self_maintenance.allowed_change("tests/test_generated.py", "create")
 
+    def test_ai_agents_cannot_modify_live_execution_or_authorization_adapters(self):
+        protected = (
+            "heavy_executor.py", "upstream_tools.py", "registration_discovery.py",
+            "hackerone.py", "research_tips.py", "external_skills.py",
+            "poc_intelligence.py", "payload_catalog.py",
+        )
+        for name in protected:
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+
     def test_self_maintenance_cannot_modify_engineering_or_resource_controls(self):
         for name in ("engineering_agent.py", "resource_guard.py", "rate_policy.py",
                      "github_state_store.py", "remote_job_coordinator.py"):
