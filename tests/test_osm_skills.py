@@ -1,7 +1,10 @@
 """Runtime integration tests for curated OSM skill documents."""
 import unittest
 
-from hunter350.external_skills import external_skills_prompt_block, _selected_skill_names
+from hunter350.external_skills import (
+    _selected_skill_names,
+    external_skills_prompt_block,
+)
 
 
 class OSMSkillIntegrationTests(unittest.TestCase):
