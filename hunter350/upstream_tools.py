@@ -14,7 +14,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,10 +30,28 @@ TOOL_VERSIONS = {
 }
 MAX_OUTPUT_BYTES = 2_000_000
 DEFAULT_TIMEOUT = 180
+MAX_TARGETS = 100
+_ENV_ALLOWLIST = (
+    "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "GOMEMLIMIT", "GOGC", "GOMAXPROCS", "MALLOC_ARENA_MAX",
+)
 
 
 class UpstreamToolError(RuntimeError):
     pass
+
+
+class AuthorizationRevokedError(UpstreamToolError):
+    """Raised when current scope or policy authorization is revoked."""
+
+
+def _minimal_child_env() -> dict[str, str]:
+    """Keep API tokens, vault keys, SMTP credentials and proxy settings out of scanners."""
+    env = {key: os.environ[key] for key in _ENV_ALLOWLIST if os.environ.get(key)}
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
+    return env
 
 
 def tool_status() -> dict:
@@ -55,10 +73,7 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         raise UpstreamToolError(f"{name} is not installed")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
         raise UpstreamToolError("Invalid upstream tool arguments")
-    child_env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
-                "https_proxy", "all_proxy"):
-        child_env.pop(key, None)
+    child_env = _minimal_child_env()
     bounded_timeout = max(5, min(int(timeout), 900))
     input_file = output_file = None
     process = None
@@ -88,7 +103,7 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         input_file.seek(0)
         output_file = tempfile.TemporaryFile(mode="w+b")
         if callable(authorization_check) and not authorization_check():
-            raise UpstreamToolError("authorization is no longer current")
+            raise AuthorizationRevokedError("authorization is no longer current")
         process = subprocess.Popen(
             [binary, *args], stdin=input_file, stdout=output_file,
             stderr=subprocess.DEVNULL, env=child_env, close_fds=True,
@@ -115,12 +130,12 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                 last_auth_check = now
                 if not authorization_check():
                     stop_process()
-                    raise UpstreamToolError("authorization changed during upstream scan")
+                    raise AuthorizationRevokedError("authorization changed during upstream scan")
             time.sleep(0.1)
         if process.returncode:
             raise UpstreamToolError(f"{name} exited with status {process.returncode}")
         if callable(authorization_check) and not authorization_check():
-            raise UpstreamToolError("authorization changed after upstream scan")
+            raise AuthorizationRevokedError("authorization changed after upstream scan")
         output_size = os.fstat(output_file.fileno()).st_size
         if output_size > MAX_OUTPUT_BYTES:
             raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
@@ -135,6 +150,9 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             stop_process()
         raise UpstreamToolError(f"{name} execution failed: {type(exc).__name__}") from exc
     finally:
+        # Always reap a surviving child before releasing its temporary files.
+        if process is not None:
+            stop_process()
         if output_file is not None:
             output_file.close()
         if input_file is not None:
@@ -225,7 +243,10 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
 
     rate = max(1, min(int(rate), 10))
-    targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
+    targets = sorted({
+        u for u in urls
+        if isinstance(u, str) and not u.startswith("-") and url_is_in_scope(u, asset)
+    })[:MAX_TARGETS]
     if not targets:
         return {"status": "NO_IN_SCOPE_TARGETS", "results": []}
     pinned_rows = []
@@ -280,6 +301,8 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                        authorization_check=None) -> dict:
     """Collect TLS metadata against DNS-pinned IPs while preserving hostname SNI."""
 
+    if callable(authorization_check) and not authorization_check():
+        raise AuthorizationRevokedError("authorization is no longer current")
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
     hosts = set()
@@ -294,7 +317,7 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
     results = []
     rejected_dns = 0
     errors = 0
-    for host in sorted(hosts):
+    for host in sorted(hosts)[:MAX_TARGETS]:
         if callable(authorization_check) and not authorization_check():
             return {"status": "BLOCKED_AUTHORIZATION", "results": results,
                     "authorization_revoked": True}
@@ -310,6 +333,8 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                 (f"{max(1, int(float(delay_seconds) * 1000))}ms"
                  if float(delay_seconds) < 1 else f"{float(delay_seconds):g}s"),
                 "-vc", "-duc"], timeout=timeout, authorization_check=authorization_check)
+        except AuthorizationRevokedError:
+            raise
         except UpstreamToolError:
             errors += 1
             continue
@@ -360,6 +385,8 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
 
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
+    if callable(authorization_check) and not authorization_check():
+        raise AuthorizationRevokedError("authorization is no longer current")
     if asset.asset_type == "URL":
         parsed_scope = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
         if parsed_scope.path not in {"", "/"}:
@@ -387,6 +414,14 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
+    if callable(authorization_check) and not authorization_check():
+        return {
+            "status": "BLOCKED_AUTHORIZATION",
+            "authorization_revoked": True,
+            "tools": {},
+            "signal_only": True,
+            "scope_reference": asset.scope_reference,
+        }
     rate = max(1, min(int(1 / max(float(delay_seconds), 0.1)), 10))
     manifest = surface_manifest if isinstance(surface_manifest, dict) else {}
     urls = sorted({
@@ -422,14 +457,43 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
                 run_katana_crawl, asset, base, rate=rate,
                 delay_seconds=delay_seconds, authorization_check=authorization_check,
             )] = ("katana", "endpoints")
+        revoked = False
         for future in as_completed(jobs):
             name, empty_key = jobs[future]
             try:
                 results[name] = future.result()
+                if results[name].get("authorization_revoked") is True:
+                    revoked = True
+            except AuthorizationRevokedError:
+                revoked = True
+                results[name] = {
+                    "status": "BLOCKED_AUTHORIZATION",
+                    "authorization_revoked": True,
+                    empty_key: [],
+                }
+                # Do not allow queued adapters to start after a revocation.
+                for pending in jobs:
+                    if pending is not future:
+                        pending.cancel()
+            except CancelledError:
+                revoked = True
+                results[name] = {
+                    "status": "BLOCKED_AUTHORIZATION",
+                    "authorization_revoked": True,
+                    empty_key: [],
+                }
             except UpstreamToolError as exc:
                 results[name] = {
                     "status": "ERROR", "error": str(exc)[:160],
                     empty_key: [],
                 }
+        if revoked:
+            return {
+                "status": "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": True,
+                "tools": results,
+                "signal_only": True,
+                "scope_reference": asset.scope_reference,
+            }
     return {"status": "COMPLETED", "tools": results,
             "signal_only": True, "scope_reference": asset.scope_reference}

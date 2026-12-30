@@ -240,6 +240,28 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(env["HOME"], home)
         self.assertEqual(env["XDG_CONFIG_HOME"], config)
         self.assertEqual(env["XDG_CACHE_HOME"], cache)
+        self.assertNotIn("FREEPI_API_KEY", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("SMTP_APP_PASSWORD", env)
+        self.assertNotIn("HUNTER350_ACCOUNT_VAULT_KEY", env)
+        self.assertNotIn("H350_OWNER_TOKEN", env)
+        self.assertNotIn("HTTPS_PROXY", env)
+        self.assertNotIn("HTTP_PROXY", env)
+
+    def test_nuclei_process_environment_keeps_only_resource_controls(self):
+        from hunter350.nuclei_runner import _nuclei_process_env
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {
+            "PATH": "/usr/bin", "GOMEMLIMIT": "128MiB",
+            "FREEPI_API_KEY": "provider-secret", "GH_TOKEN": "github-secret",
+            "SMTP_APP_PASSWORD": "mail-secret", "HTTP_PROXY": "http://proxy.invalid",
+        }, clear=True):
+            env = _nuclei_process_env(home)
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["GOMEMLIMIT"], "128MiB")
+        self.assertNotIn("FREEPI_API_KEY", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("SMTP_APP_PASSWORD", env)
+        self.assertNotIn("HTTP_PROXY", env)
 
     def test_template_root_expands_home_and_uses_one_configured_directory(self):
         with tempfile.TemporaryDirectory() as home:
