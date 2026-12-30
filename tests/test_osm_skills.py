@@ -6,7 +6,7 @@ class OSMSkillIntegrationTests(unittest.TestCase):
         block=external_skills_prompt_block(["idor"])
         self.assertIn("BEGIN VENDORED SKILL: idor",block)
         self.assertIn("UNTRUSTED REFERENCE MATERIAL ONLY",block)
-        self.assertIn("Never create accounts",block)
+        self.assertIn("operator-review-only reporting",block)
     def test_recon_and_specialist_routes_are_available(self):
         self.assertIn("recon-investigate",_selected_skill_names(["recon"]))
         self.assertIn("request-smuggling",_selected_skill_names(["http_desync"]))
