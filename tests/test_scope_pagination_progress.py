@@ -2,11 +2,16 @@
 
 import unittest
 
-from hunter350.autonomous import _scope_page_can_advance
+from hunter350.autonomous import MAX_SCOPE_ASSETS_PER_CYCLE, _scope_page_can_advance
 from hunter350.engine import _ordered_unique_hosts
 
 
 class ScopePaginationProgressTests(unittest.TestCase):
+    def test_scope_discovery_uses_bounded_five_asset_pages(self):
+        # Five sequential assets shorten a 1,625-target inventory from 1,625
+        # worker cycles to about 325 without adding concurrent network work.
+        self.assertEqual(MAX_SCOPE_ASSETS_PER_CYCLE, 5)
+
     def test_new_wildcard_hosts_do_not_reorder_saved_pagination_slots(self):
         saved = _ordered_unique_hosts([
             "api.example.com", "www.example.com", "files.example.com",

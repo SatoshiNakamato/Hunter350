@@ -3195,7 +3195,7 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
 
 
 MAX_PROGRAMS_PER_CYCLE = 1
-MAX_SCOPE_ASSETS_PER_CYCLE = 1
+MAX_SCOPE_ASSETS_PER_CYCLE = 5
 
 
 def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
