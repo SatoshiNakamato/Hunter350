@@ -111,6 +111,46 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
             self.assertTrue(browser._browser_memory_pressure(state))
         self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
 
+    def test_watchdog_ignores_reclaimable_cache_when_working_set_and_psi_are_healthy(self):
+        cached = {
+            "current_mb": 488, "limit_mb": 488, "available_mb": 0,
+            "effective_current_mb": 242, "effective_available_mb": 246,
+            "memory_stat_mb": {
+                "anon": 105, "active_file": 93, "shmem": 0, "kernel": 6,
+            },
+            "memory_pressure": {"some_avg10": 0.0, "full_avg10": 0.0},
+        }
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 256,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+            "memory_stat_mb": None, "limit_mb": None, "memory_pressure": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
+            self.assertFalse(browser._browser_memory_pressure(state))
+        self.assertEqual(state["working_set_mb"], 204)
+        self.assertFalse(state["exceeded"])
+
+    def test_watchdog_aborts_on_real_working_set_or_psi_pressure(self):
+        pressured = {
+            "current_mb": 450, "limit_mb": 488, "available_mb": 38,
+            "effective_current_mb": 450, "effective_available_mb": 38,
+            "memory_stat_mb": {
+                "anon": 330, "active_file": 60, "shmem": 0, "kernel": 64,
+            },
+            "memory_pressure": {"some_avg10": 25.0, "full_avg10": 8.0},
+        }
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 256,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+            "memory_stat_mb": None, "limit_mb": None, "memory_pressure": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertEqual(state["working_set_mb"], 454)
+        self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
+
     def test_unknown_cgroup_headroom_fails_closed(self):
         with patch("hunter350.resource_guard.memory_snapshot", return_value={
             "limit_mb": 512, "available_mb": None, "effective_available_mb": None,
