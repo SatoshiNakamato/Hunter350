@@ -63,6 +63,31 @@ class BrowserScopedRedirectTests(unittest.TestCase):
         self.assertEqual(pinned, {})
         self.assertEqual(failed, ["admin.wickr.com"])
 
+    def test_exact_observed_seed_host_can_be_pinned_under_wildcard_scope(self):
+        rows = [(2, 1, 6, "", ("8.8.4.4", 443))]
+        with (
+            patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True),
+            patch("hunter350.browser.socket.getaddrinfo", return_value=rows) as resolve,
+        ):
+            pinned, failed = _browser_pinned_hosts(
+                self.program, [self.wildcard], {"api.wickr.com"},
+            )
+        self.assertEqual(pinned, {"api.wickr.com": "8.8.4.4"})
+        self.assertEqual(failed, [])
+        resolve.assert_called_once_with("api.wickr.com", 443, type=6)
+
+    def test_wildcard_does_not_pin_its_apex_or_enumerate_unobserved_hosts(self):
+        with (
+            patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True),
+            patch("hunter350.browser.socket.getaddrinfo") as resolve,
+        ):
+            pinned, failed = _browser_pinned_hosts(
+                self.program, [self.wildcard], {"wickr.com"},
+            )
+        self.assertEqual(pinned, {})
+        self.assertEqual(failed, [])
+        resolve.assert_not_called()
+
     def test_request_must_match_an_explicit_exact_scope_asset(self):
         self.assertIs(_browser_asset_for_url("https://admin.wickr.com/", [self.admin]), self.admin)
         self.assertIs(_browser_asset_for_url("https://www.wickr.com/", [self.admin]), None)
