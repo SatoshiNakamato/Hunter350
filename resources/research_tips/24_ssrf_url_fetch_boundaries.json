@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "source": "Operator-requested synthesis added 2026-12-30. PortSwigger Web Security Academy SSRF learning materials and public HackerOne disclosure analyses for Rocket.Chat reports #3383079 and #3393664, disclosed 2026-06-11. See source_refs. Original methodology summary; no report PoC payloads copied.",
+  "usage_rules": "This tip is hypothesis-generation guidance only, never authorization or proof. Re-check current program policy and exact asset scope before every test. Use PortSwigger labs, a researcher-owned application, or an explicitly authorized synthetic fixture. Never direct a third-party service toward localhost, private networks, cloud metadata, or other internal resources.",
+  "tips": [
+    {
+      "id": "TIP-028-ssrf-url-fetch-redirect-and-resolution-boundaries",
+      "title": "Trace every server-side URL fetch through redirects and DNS resolution",
+      "category": "server-side-request-forgery",
+      "classes": [
+        "ssrf",
+        "server_side_request_forgery",
+        "blind_ssrf",
+        "url_fetch",
+        "link_preview",
+        "webhook",
+        "file_import",
+        "image_import",
+        "pdf_generation",
+        "information_disclosure"
+      ],
+      "technique": "SSRF occurs when an application makes a network request based on input supplied by a user. Inventory server-side fetch features rather than assuming the homepage is representative: link previews, URL imports, stock or availability checks, webhook validators, image/PDF generators, and integrations may use different backend code paths. A URL filter can validate only the submitted hostname while the HTTP client later resolves it to a different address, or validate the initial URL while a redirect leads elsewhere. Blind SSRF and response-disclosing SSRF are distinct: a backend callback may prove a request occurred, while a preview or imported response may expose fetched content. A Referer header is only a candidate when application behavior actually consumes it to initiate a server-side fetch.",
+      "how_to_test": [
+        "Complete the PortSwigger Web Security Academy SSRF labs first. For active validation, use only a researcher-owned application or a program-provided synthetic fixture; do not use a third-party target to probe internal destinations.",
+        "Build a passive inventory of in-scope features that accept, store, transform, or preview URLs. Include link unfurling, webhook setup/validation, image and document imports, PDF generation, media processing, and any server-side metadata fetch. Record which user action invokes each feature.",
+        "Map the exact backend path for each feature using permitted first-party documentation, source code, or normal researcher-owned test behavior. Do not infer that the homepage, a sibling endpoint, or a different feature shares the same fetch implementation.",
+        "In an owned fixture, establish a harmless baseline fetch to a researcher-controlled public endpoint and record whether the server makes the request, follows redirects, and returns any response-derived content.",
+        "In the owned fixture only, verify that destination policy is applied to the final connection target, not just the URL string. Include controlled test cases for alternate textual representations and DNS answers that resolve to addresses reserved for the fixture; do not send these cases to a live third-party service.",
+        "In the owned fixture only, test redirect handling with a researcher-controlled redirector and destinations that are all controlled by the researcher. Confirm that every redirect hop is revalidated and that redirects to disallowed address classes are rejected before a connection is made.",
+        "Check for DNS time-of-check/time-of-use gaps in the fixture: the address validated must be the address actually connected to. A safe design resolves once, validates every returned address, and pins the connection to a validated address while preserving the intended Host header and TLS SNI.",
+        "For blind behavior, use a unique callback on a researcher-controlled domain and correlate it with the exact owned test action. Treat a callback as evidence of an outbound request only; it does not prove access to internal services or sensitive data.",
+        "For response-disclosing behavior, inspect only content returned from a researcher-controlled fixture endpoint. Record whether the feature exposes fetched response data, metadata, or errors; do not request or retrieve internal admin pages, credentials, cloud metadata, or customer data.",
+        "Repeat the same controlled test on each distinct URL-consuming feature rather than extrapolating from one endpoint. Record untested features and blocked paths explicitly.",
+        "Capture sanitized request and response evidence, callback timestamps, redirect chain, DNS answers, the address actually connected, feature name, and the exact policy/scope snapshot. Redact tokens, cookies, and unrelated data."
+      ],
+      "impact_signals": [
+        "An owned fixture demonstrates that a URL-consuming backend feature makes an outbound request on behalf of the caller.",
+        "An owned fixture demonstrates that a redirect destination or post-resolution address bypasses the application's intended destination restrictions.",
+        "A controlled callback confirms blind server-side fetching, with the affected feature and caller prerequisites independently reproduced.",
+        "A researcher-owned response endpoint demonstrates that fetched response content is returned to an unauthorized caller or rendered in a preview.",
+        "The exact feature, request path, trust boundary, and security impact are independently reproducible without accessing third-party internal systems."
+      ],
+      "guardrails": "Never test localhost, private IP ranges, link-local addresses, cloud metadata, internal admin panels, or other third-party backend hosts on a live program target. Never use URL shorteners, DNS rebinding, redirect chains, alternate IP spellings, or Referer manipulation against third-party infrastructure to bypass its filters. Those cases belong only in PortSwigger labs or a researcher-owned fixture. No port scanning, internal enumeration, credential retrieval, customer-data access, writes, destructive actions, or high-volume requests. A callback proves only an outbound request, not internal access. Stop on denial, rate limiting, policy ambiguity, or unexpected impact; preserve the blocker and require manual review. Never submit automatically.",
+      "source_refs": [
+        {
+          "url": "https://portswigger.net/web-security/ssrf",
+          "review_status": "REVIEWED_PUBLIC_LEARNING_RESOURCE",
+          "note": "PortSwigger Web Security Academy SSRF topic and labs; use the labs for active destination and redirect exercises."
+        },
+        {
+          "url": "https://academy.cyart.io/intel/reports/3383079-rocket-chat-oembed-preview-redirect-ssrf",
+          "review_status": "REVIEWED_PUBLIC_DISCLOSURE_ANALYSIS",
+          "note": "Rocket.Chat HackerOne report #3383079, disclosed 2026-06-11: oEmbed link previews in version 7.10.1 applied local-address filtering to the initial URL but followed redirects without rechecking the destination. The disclosed test used a researcher-controlled internal fixture."
+        },
+        {
+          "url": "https://academy.cyart.io/intel/reports/3393664-rocket-chat-link-preview-unchecked-resolved-address-ssrf",
+          "review_status": "REVIEWED_PUBLIC_DISCLOSURE_ANALYSIS",
+          "note": "Separate Rocket.Chat HackerOne report #3393664, disclosed 2026-06-11: version 7.11.0 checked the submitted hostname but did not validate the address returned by DNS before connecting. The report used a test server on the researcher's own network."
+        }
+      ]
+    }
+  ]
+}

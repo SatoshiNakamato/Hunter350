@@ -37,7 +37,7 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 29)
+        self.assertEqual(len(tips), 30)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
         self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
@@ -50,6 +50,7 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("TIP-025-http-request-smuggling-desync", identifiers)
         self.assertIn("TIP-026-server-side-plan-entitlement-and-paywall-enforcement", identifiers)
         self.assertIn("TIP-027-live-credential-triage-in-public-javascript", identifiers)
+        self.assertIn("TIP-028-ssrf-url-fetch-redirect-and-resolution-boundaries", identifiers)
 
     def test_dedupes_by_id_across_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -76,6 +77,9 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("graphql", [c for t in graphql for c in t["classes"]][:3])
         cache = tips_for_classes(["cache_deception"], limit=3)
         self.assertTrue(any("cache" in t["id"] or "cache" in t["category"] for t in cache))
+        ssrf = tips_for_classes(["ssrf"], limit=3)
+        self.assertIn("TIP-028-ssrf-url-fetch-redirect-and-resolution-boundaries",
+                      {tip["id"] for tip in ssrf})
 
     def test_unknown_class_falls_back_to_general_tips(self):
         fallback = tips_for_classes(["totally_unknown_class"], limit=4)
@@ -95,6 +99,7 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("TIP-022-build-gray-box-context-from-public-and-permitted-surfaces", {row["id"] for row in rows})
         self.assertIn("TIP-026-server-side-plan-entitlement-and-paywall-enforcement", {row["id"] for row in rows})
         self.assertIn("TIP-027-live-credential-triage-in-public-javascript", {row["id"] for row in rows})
+        self.assertIn("TIP-028-ssrf-url-fetch-redirect-and-resolution-boundaries", {row["id"] for row in rows})
 
     def test_explicit_limit_is_opt_in_for_callers_that_need_a_subset(self):
         block = tips_prompt_block(limit=12)
