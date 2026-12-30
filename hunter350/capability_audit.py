@@ -61,6 +61,8 @@ def build_capability_snapshot() -> dict[str, Any]:
             "required_evidence": list(spec.evidence),
             "prohibited_methods": list(spec.forbidden),
         }
+    from .skill_execution import build_skill_capability_catalog
+    skill_capabilities = build_skill_capability_catalog()
     wordlist_counts = count_wordlist_entries()
     nuclei_binary = shutil.which("nuclei")
     nuclei_home = Path(os.getenv("HOME", "/data"))
@@ -134,6 +136,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "automatic_external_submission": False,
         },
         "classes_total": len(rows),
+        "specialist_skills": skill_capabilities,
         "class_status_counts": dict(categories),
         "classes": rows,
         "live_proof_adapters": live_adapter_catalog(),
@@ -182,4 +185,11 @@ def build_capability_snapshot() -> dict[str, Any]:
             "package can establish a finding."
         ),
         "report_submission_enabled": False,
+        "researcher_email_delivery": {
+            "enabled": True,
+            "recipient": "Ineed2pnaga@gmail.com",
+            "destination_type": "RESEARCHER_REVIEW_ONLY",
+            "external_platform_submission": False,
+            "evidence_gate_required": True,
+        },
     }
