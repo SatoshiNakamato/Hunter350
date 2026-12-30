@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import zipfile
 from unittest import TestCase, main, mock
 
@@ -137,7 +138,7 @@ class HeavyExecutorTests(TestCase):
             "schema": 1, "request_id": "f" * 32, "handle": "hcaptcha",
             "targets": [], "start_offset": 0, "target_digest": "a" * 64,
             "scan_digest": "b" * 64, "max_targets": 5, "attempt": 0,
-            "created_at": 1798650000,
+            "created_at": int(time.time()),
         }
         with tempfile.NamedTemporaryFile("w", encoding="utf-8") as handle:
             handle.write(Fernet(self.key).encrypt(json.dumps(request).encode()).decode())
@@ -148,6 +149,55 @@ class HeavyExecutorTests(TestCase):
             }):
                 with self.assertRaisesRegex(heavy.HeavyExecutorError, "identity does not match"):
                     heavy.execute_nuclei_request(handle.name)
+
+    def test_remote_executor_decrypts_valid_request_and_encrypts_result(self):
+        from hashlib import sha256
+        from pathlib import Path
+        handle = "hcaptcha"
+        scan_digest = "c" * 64
+        request_id = sha256(f"{handle}|{scan_digest}|0|0".encode()).hexdigest()[:32]
+        request = {
+            "schema": 1, "request_id": request_id, "handle": handle,
+            "targets": [{"url": "https://hcaptcha.com/", "scope_reference": "scope-1"}],
+            "start_offset": 0, "target_digest": "a" * 64,
+            "scan_digest": scan_digest, "max_targets": 5, "attempt": 0,
+            "created_at": int(time.time()),
+        }
+        with tempfile.NamedTemporaryFile("wb") as handle_file:
+            handle_file.write(Fernet(self.key).encrypt(json.dumps(request).encode()))
+            handle_file.flush()
+            captured = {}
+            def write_result(_path, data):
+                captured["encrypted"] = data
+                return len(data)
+            with (
+                mock.patch.dict(os.environ, {
+                    "HUNTER350_NUCLEI_ENABLED": "true",
+                    "HUNTER350_HEAVY_RESULT_KEY": self.key.decode(),
+                }),
+                mock.patch("hunter350.program_library.fetch_program_details", return_value={
+                    "handle": "hcaptcha", "research_eligible": True, "policy": "Automated scanning allowed.",
+                }),
+                mock.patch("hunter350.policy.activity_policy_allows", return_value=True),
+                mock.patch("hunter350.nuclei_runner.nuclei_template_fingerprint", return_value={"digest": "d" * 64}),
+                mock.patch("hunter350.nuclei_runner.run_nuclei_batch", return_value={
+                    "status": "COMPLETED", "coverage_complete": True,
+                }),
+                mock.patch.object(Path, "write_bytes", write_result),
+            ):
+                self.assertEqual(heavy.execute_nuclei_request(handle_file.name), 0)
+        result = json.loads(Fernet(self.key).decrypt(captured["encrypted"]))
+        self.assertEqual(result["request_id"], request_id)
+        self.assertEqual(result["outcome"]["status"], "COMPLETED")
+
+    def test_api_artifact_download_is_size_bounded(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, limit): return b"x" * limit
+        with mock.patch("urllib.request.urlopen", return_value=Response()):
+            with self.assertRaisesRegex(heavy.HeavyExecutorError, "safe size limit"):
+                heavy._api("GET", "/repos/example", "token", binary=True)
 
     def test_poll_rejects_extra_zip_entries(self):
         rid = "d" * 32
