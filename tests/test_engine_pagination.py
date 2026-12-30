@@ -9,8 +9,9 @@ from hunter350.scope import ScopedAsset
 class _Guard:
     reason = "AUTHORIZATION_REVOKED"
 
-    def __init__(self, allowed=True):
+    def __init__(self, allowed=True, reason="AUTHORIZATION_REVOKED"):
         self.allowed = allowed
+        self.reason = reason
 
     def __call__(self):
         return self.allowed
@@ -62,7 +63,11 @@ class EnginePaginationTests(unittest.TestCase):
             patch("hunter350.engine.observation_targets", side_effect=[[self.urls[0]], [self.urls[1]]]),
             patch("hunter350.engine.activity_policy_allows", return_value=True),
             patch("hunter350.engine.ScopeAuthorizationGuard", side_effect=guards) as guard_factory,
-            patch("hunter350.engine.observe_url", return_value=observe_result) as observe,
+            patch(
+                "hunter350.engine.observe_url",
+                side_effect=observe_result if callable(observe_result) else None,
+                return_value=None if callable(observe_result) else observe_result,
+            ) as observe,
             patch("hunter350.engine.discover_surface", return_value=dict(self.manifest)),
             patch("hunter350.engine.shutil.which", return_value=None),
             patch("hunter350.engine.heavy_stage_deferred", return_value=(False, "")),
@@ -75,24 +80,32 @@ class EnginePaginationTests(unittest.TestCase):
             )
         return result, guard_factory, observe
 
-    def test_server_rate_limited_asset_stays_at_front_of_next_page(self):
+    def test_rate_limited_asset_does_not_block_other_page_assets(self):
         calls = []
 
         def rate_limited(url, scope_reference):
             calls.append((url, scope_reference))
-            return True
+            return url == self.urls[0]
 
-        result, _guards, observe = self._scan(rate_limit_checker=rate_limited)
+        def observe_url(url, **_kwargs):
+            return {"url": url, "status": 200, "observations": []}
+
+        result, _guards, observe = self._scan(
+            rate_limit_checker=rate_limited, observe_result=observe_url,
+        )
         coverage = result["scope_coverage"]
-        self.assertEqual(calls, [(self.urls[0], "scope-first")])
-        observe.assert_not_called()
+        self.assertEqual(calls, [
+            (self.urls[0], "scope-first"),
+            (self.urls[1], "scope-second"),
+        ])
+        observe.assert_called_once()
         self.assertEqual(result["status"], "DEFERRED_ASSET_RATE_LIMIT")
         self.assertTrue(result["deferred_rate_limited"])
-        self.assertEqual(result["scanned"], [])
-        self.assertEqual(coverage["page_end_exclusive"], 0)
+        self.assertEqual(result["scanned"], [self.urls[1]])
+        self.assertEqual(coverage["page_end_exclusive"], 2)
         self.assertEqual(coverage["next_offset"], 0)
-        self.assertFalse(coverage["page_complete"])
-        self.assertFalse(coverage["cycle_complete"])
+        self.assertTrue(coverage["page_complete"])
+        self.assertTrue(coverage["cycle_complete"])
         self.assertFalse(coverage["coverage_complete"])
 
     def test_authorization_revocation_stops_page_without_advancing_cursor(self):
@@ -108,6 +121,28 @@ class EnginePaginationTests(unittest.TestCase):
         self.assertFalse(coverage["page_complete"])
         self.assertFalse(coverage["cycle_complete"])
         self.assertFalse(coverage["coverage_complete"])
+
+    def test_asset_only_permission_block_does_not_block_other_assets(self):
+        result, guards, observe = self._scan(guards=[
+            _Guard(False, reason="CURRENT_SCOPE_ASSET_BLOCKED"),
+            _Guard(True),
+        ], observe_result=lambda url, **_kwargs: {
+            "url": url, "status": 200, "observations": [],
+        })
+        coverage = result["scope_coverage"]
+        self.assertEqual(result["status"], "BLOCKED_ASSET_POLICY")
+        self.assertFalse(result["authorization_revoked"])
+        self.assertTrue(result["asset_authorization_blocked"])
+        self.assertEqual(guards.call_count, 2)
+        observe.assert_called_once()
+        self.assertEqual(result["scanned"], [self.urls[1]])
+        self.assertEqual(coverage["next_offset"], 0)
+        self.assertTrue(coverage["cycle_complete"])
+        self.assertFalse(coverage["coverage_complete"])
+        self.assertTrue(any(
+            row.get("reason") == "CURRENT_SCOPE_ASSET_BLOCKED"
+            for row in coverage["scope_inventory_gaps"]
+        ))
 
     def test_mid_request_authorization_revocation_does_not_skip_target(self):
         result, _guards, observe = self._scan(observe_result={
