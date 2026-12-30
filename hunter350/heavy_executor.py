@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -21,6 +22,15 @@ WORKFLOW = "heavy-nuclei.yml"
 PREFIX = "hunter350-heavy-"
 MAX_TARGETS = 5
 MAX_REQUEST_BYTES = 48000
+MAX_REQUEST_FILE_BYTES = 36000
+MAX_API_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+MAX_RESULT_BYTES = 8 * 1024 * 1024
+SENSITIVE_QUERY_NAME = re.compile(
+    r"(?:token|secret|password|passwd|authorization|auth|session|api[_-]?key|"
+    r"credential|signature|access[_-]?key|reset[_-]?code|verification[_-]?code)",
+    re.IGNORECASE,
+)
 
 
 class HeavyExecutorError(RuntimeError):
@@ -48,7 +58,10 @@ def _api(method,path,token,payload=None,binary=False):
         **({"Content-Type":"application/json"} if body is not None else {})})
     try:
         with urllib.request.urlopen(req, timeout=30) as response:  # nosec B310: fixed GitHub API hostname; path IDs are validated or sourced from GitHub.
-            data=response.read()
+            limit = MAX_ARTIFACT_BYTES if binary else MAX_API_RESPONSE_BYTES
+            data = response.read(limit + 1)
+            if len(data) > limit:
+                raise HeavyExecutorError("GitHub API response exceeds the safe size limit.")
             return data if binary else (json.loads(data) if data else {})
     except urllib.error.HTTPError as exc:
         raise HeavyExecutorError(f"GitHub API request failed (HTTP {exc.code}).") from None
