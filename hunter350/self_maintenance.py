@@ -22,6 +22,8 @@ PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
     "engineering_agent.py", "resource_guard.py", "rate_policy.py", "state_store.py",
     "github_state_store.py", "remote_job_coordinator.py", "job_protocol.py",
+    "heavy_executor.py", "registration_discovery.py", "hackerone.py",
+    "research_tips.py", "external_skills.py", "payload_catalog.py",
     "research_state_migration.py",
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "program_library.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
