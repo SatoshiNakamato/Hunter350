@@ -120,6 +120,8 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertIn("actions/upload-artifact@", workflow)
         self.assertIn("steps.export.outputs.has_proposal == 'true'", workflow)
         self.assertIn("No proposal changes were produced", workflow)
+        self.assertIn("git status --porcelain --untracked-files=all", workflow)
+        self.assertIn("git add -N -- .", workflow)
 
     def test_provider_smoke_workflow_uses_only_freepi_and_python_312(self):
         from pathlib import Path
