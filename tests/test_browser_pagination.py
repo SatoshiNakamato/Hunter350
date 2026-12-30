@@ -1,9 +1,11 @@
 """Regression tests for browser research coverage metadata."""
 import tempfile
 import unittest
+from types import ModuleType
 from unittest.mock import patch
 
 from hunter350.browser import _run_browser_recon_locked, run_browser_recon
+from hunter350.scope import ScopedAsset
 
 
 class BrowserPaginationTests(unittest.TestCase):
@@ -109,6 +111,49 @@ class BrowserPaginationTests(unittest.TestCase):
                         source.index("observations = scan_result.get"))
         self.assertLess(source.index("rate_limited = False"),
                         source.index('"rate_limited": rate_limited'))
+
+    def test_unresolved_dns_advances_browser_queue_without_claiming_coverage(self):
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
+                   "research_eligible": True}
+        observation = {
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": []},
+        }
+        asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        playwright_package = ModuleType("playwright")
+        playwright_api = ModuleType("playwright.sync_api")
+        playwright_api.sync_playwright = lambda: None
+        playwright_package.sync_api = playwright_api
+        with (
+            patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]),
+            patch("hunter350.browser.scope_asset_from_api", return_value=asset),
+            patch("hunter350.browser.url_is_in_scope", return_value=True),
+            patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True),
+            patch("hunter350.browser._browser_memory_admission", return_value={"admitted": True}),
+            patch("hunter350.browser._browser_pinned_hosts", return_value=({}, ["example.com"])),
+            patch.dict("sys.modules", {
+                "playwright": playwright_package,
+                "playwright.sync_api": playwright_api,
+            }),
+        ):
+            result = _run_browser_recon_locked(program, {
+                "observations": [observation],
+            })
+
+        self.assertEqual(result["status"], "BROWSER_DNS_DEFERRED")
+        self.assertEqual(result["next_offset"], 1)
+        self.assertEqual(result["processed_pages"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(
+            result["pages"][0]["status"],
+            "BROWSER_DNS_UNRESOLVED_RETRY_NEXT_PASS",
+        )
 
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
