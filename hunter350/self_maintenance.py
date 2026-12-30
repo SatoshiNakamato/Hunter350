@@ -2,7 +2,7 @@
 
 The model proposes source/test-file edits only. It cannot run shell commands,
 change workflows/permissions/secrets, edit security-critical modules, or merge.
-All proposed changes are syntax-checked and unit-tested before a PR is opened.
+All proposed changes are syntax-checked and unit-tested before maintainer-controlled export.
 """
 from __future__ import annotations
 
@@ -222,11 +222,9 @@ Repository context follows:
 
 
 
-def _run(command: list[str], *, extra_env: dict | None = None, use_github_token: bool = False) -> str:
+def _run(command: list[str]) -> str:
     child_env = os.environ.copy()
-    # Generated tests are untrusted code. Never expose runtime credentials to
-    # compilation/test subprocesses; publication adds only its narrowly scoped
-    # GitHub credential after validation has completed.
+    # Never expose runtime credentials to compiler or test subprocesses.
     for variable in list(child_env):
         if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.IGNORECASE):
             child_env.pop(variable, None)
@@ -234,10 +232,6 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     child_env.pop("GITHUB_TOKEN", None)
     child_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     child_env["GIT_CONFIG_NOSYSTEM"] = "1"
-    if use_github_token and os.getenv("GH_TOKEN"):
-        child_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
-    if extra_env:
-        child_env.update(extra_env)
     result = subprocess.run(
         command, cwd=ROOT, text=True, capture_output=True, check=False,
         env=child_env,
@@ -358,7 +352,7 @@ def validate() -> int:
     _assert_snapshot_unchanged(expected_file_digests)
 
     if _run(["git", "rev-parse", "HEAD"]) != expected_head:
-        raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to publish.")
+        raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to export.")
     if _run(["git", "branch", "--show-current"]) != expected_branch:
         raise MaintenanceError("Generated tests changed the active branch; refusing to publish.")
     actual_remote = _run(["git", "remote", "get-url", "origin"])
