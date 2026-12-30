@@ -199,39 +199,45 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_executor_readiness() -> tuple[bool, str]:
-    """Return an actionable executor status without exposing secret values.
+    """Prefer the already-provisioned remote executor over stale legacy switches.
 
-    The 512-MiB Northflank worker uses GitHub Actions for Nuclei. The encrypted
-    research-state repository token is deliberately not reused: it is scoped to
-    a different repository and cannot dispatch this workflow.
+    Northflank offloads Nuclei to GitHub Actions. A legacy
+    HUNTER350_NUCLEI_ENABLED=false must not silently disable a remote executor
+    whose dedicated credentials are present; the explicit remote switch is the
+    remote kill switch. Local execution remains separately opt-in.
     """
     truthy = {"1", "true", "yes", "on"}
-    master_value = os.getenv("HUNTER350_NUCLEI_ENABLED", "true")
-    if master_value.strip().lower() not in truthy:
-        return False, "DISABLED_BY_OPERATOR"
     remote_value = os.getenv("HUNTER350_NUCLEI_REMOTE_ENABLED")
     remote_enabled = (
         remote_value.strip().lower() in truthy
         if remote_value is not None else True
     )
-    local_enabled = os.getenv(
-        "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
-    ).strip().lower() in truthy
-    if remote_enabled:
-        missing = [
-            name for name in ("HUNTER350_GITHUB_TOKEN", "HUNTER350_HEAVY_RESULT_KEY")
-            if not os.getenv(name, "").strip()
-        ]
-        if not missing:
-            return True, "REMOTE_GITHUB_ACTIONS_READY"
+    missing = [
+        name for name in ("HUNTER350_GITHUB_TOKEN", "HUNTER350_HEAVY_RESULT_KEY")
+        if not os.getenv(name, "").strip()
+    ]
+    if remote_enabled and not missing:
+        return True, "REMOTE_GITHUB_ACTIONS_READY"
+    if remote_enabled and missing:
+        local_enabled = os.getenv(
+            "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
+        ).strip().lower() in truthy
         if local_enabled and shutil.which("nuclei") is not None:
             return True, "LOCAL_NUCLEI_READY"
         return False, "BLOCKED_MISSING_REMOTE_CREDENTIALS:" + ",".join(missing)
+
+    master_enabled = os.getenv(
+        "HUNTER350_NUCLEI_ENABLED", "true"
+    ).strip().lower() in truthy
+    local_enabled = (
+        master_enabled
+        and os.getenv("HUNTER350_NUCLEI_LOCAL_ENABLED", "false").strip().lower() in truthy
+    )
     if local_enabled:
         if shutil.which("nuclei") is not None:
             return True, "LOCAL_NUCLEI_READY"
         return False, "BLOCKED_LOCAL_BINARY_MISSING"
-    return False, "BLOCKED_NO_EXECUTOR_ENABLED"
+    return False, "BLOCKED_REMOTE_EXECUTOR_EXPLICITLY_DISABLED"
 
 
 def _nuclei_stage_enabled() -> bool:
