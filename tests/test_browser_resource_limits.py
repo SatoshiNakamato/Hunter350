@@ -209,6 +209,12 @@ class BrowserConcurrencyTests(unittest.TestCase):
         self.assertEqual(second_result, [{"status": "COMPLETED"}])
         self.assertEqual(peak_active, 1)
 
+    def test_recon_and_public_healthcheck_also_use_the_exclusive_memory_gate(self):
+        for service in (browser.run_browser_recon, browser.browser_runtime_healthcheck):
+            with self.subTest(service=service.__name__):
+                self.assertTrue(hasattr(service, "__wrapped__"))
+                self.assertTrue(hasattr(service.__wrapped__, "__wrapped__"))
+
     def test_all_chromium_entrypoints_share_the_serial_queue(self):
         for service in (
             browser.run_browser_recon,

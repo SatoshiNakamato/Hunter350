@@ -290,6 +290,19 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertFalse(result["browser_executable_executable"])
         self.assertLessEqual(len(result["error_detail"]), 1600)
 
+    def test_public_healthcheck_defers_when_memory_admission_fails(self):
+        with (
+            patch.dict("os.environ", {"HUNTER350_BROWSER_ENABLED": "true"}, clear=True),
+            patch("hunter350.browser._browser_memory_admission", return_value={
+                "admitted": False, "reason": "RAW_HEADROOM_LOW",
+            }),
+            patch("hunter350.browser.subprocess.Popen") as popen,
+        ):
+            result = browser_runtime_healthcheck()
+        self.assertEqual(result["status"], "RESOURCE_GUARD_DEFERRED")
+        self.assertEqual(result["reason"], "RAW_HEADROOM_LOW")
+        popen.assert_not_called()
+
     def test_public_healthcheck_uses_isolated_process_group_without_forwarding_secrets(self):
         import json
         process = MagicMock()
@@ -304,6 +317,7 @@ class BrowserRuntimeTests(unittest.TestCase):
                 "HUNTER350_TEST_SECRET": "must-not-be-forwarded",
                 "PATH": "/usr/bin",
             }, clear=True),
+            patch("hunter350.browser._browser_memory_admission", return_value={"admitted": True}),
             patch("hunter350.browser.subprocess.Popen", return_value=process) as popen,
             patch("hunter350.browser.os.killpg", side_effect=ProcessLookupError),
         ):
@@ -325,6 +339,7 @@ class BrowserRuntimeTests(unittest.TestCase):
             ("", ""),
         ]
         with (
+            patch("hunter350.browser._browser_memory_admission", return_value={"admitted": True}),
             patch("hunter350.browser.subprocess.Popen", return_value=process),
             patch("hunter350.browser.os.killpg", side_effect=ProcessLookupError) as killpg,
         ):

@@ -114,6 +114,7 @@ class RecoveryAndHealthTests(unittest.TestCase):
             "sandbox_requested": True,
         }), "")
         with (
+            patch("hunter350.browser._browser_memory_admission", return_value={"admitted": True}),
             patch("hunter350.browser.subprocess.Popen", return_value=process) as popen,
             patch("hunter350.browser.os.killpg", side_effect=ProcessLookupError),
             patch.dict(os.environ, {"HUNTER350_BROWSER_ENABLED": "true"}),

@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from .program_library import fetch_structured_scopes
 from .rate_policy import request_delay_seconds
 from .registration import discover_browser_form_metadata
+from .resource_guard import exclusive_memory_stage
 from .scope import scope_asset_from_api, target_url, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
@@ -531,10 +532,18 @@ def _stop_healthcheck_process_group(process) -> None:
 
 
 @_serialized_browser_service
+@exclusive_memory_stage("browser_healthcheck")
 def browser_runtime_healthcheck() -> dict:
     """Check Chromium in an isolated process group and reap any surviving descendants."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED", "sandbox_requested": True}
+    admission = _browser_memory_admission()
+    if not admission["admitted"]:
+        return {
+            "status": "RESOURCE_GUARD_DEFERRED",
+            "reason": admission["reason"],
+            "sandbox_requested": True,
+        }
     child_env = {
         key: os.environ[key]
         for key in (
@@ -1651,6 +1660,7 @@ def _browser_memory_admission() -> dict:
 
 
 @_serialized_browser_service
+@exclusive_memory_stage("browser_recon")
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                        *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Queue browser reconnaissance behind every other Chromium service."""
