@@ -198,34 +198,51 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
     }
 
 
-def _nuclei_stage_enabled() -> bool:
-    """Honor the operator's master switch and select an available safe executor.
+def _nuclei_executor_readiness() -> tuple[bool, str]:
+    """Prefer the already-provisioned remote executor over stale legacy switches.
 
-    The legacy HUNTER350_NUCLEI_ENABLED variable is the master opt-in. Northflank
-    defaults to the GitHub Actions executor because the 512-MiB worker must not
-    host the heavy scanner. Remote dispatch still requires its dedicated GitHub
-    token and encrypted-result key; local execution remains separately opt-in.
+    Northflank offloads Nuclei to GitHub Actions. A legacy
+    HUNTER350_NUCLEI_ENABLED=false must not silently disable a remote executor
+    whose dedicated credentials are present; the explicit remote switch is the
+    remote kill switch. Local execution remains separately opt-in.
     """
     truthy = {"1", "true", "yes", "on"}
-    master_value = os.getenv("HUNTER350_NUCLEI_ENABLED")
-    master_enabled = master_value is not None and master_value.strip().lower() in truthy
-    if master_value is not None and not master_enabled:
-        return False
     remote_value = os.getenv("HUNTER350_NUCLEI_REMOTE_ENABLED")
     remote_enabled = (
         remote_value.strip().lower() in truthy
-        if remote_value is not None else master_enabled
+        if remote_value is not None else True
     )
-    local_enabled = os.getenv(
-        "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
+    missing = [
+        name for name in ("HUNTER350_GITHUB_TOKEN", "HUNTER350_HEAVY_RESULT_KEY")
+        if not os.getenv(name, "").strip()
+    ]
+    if remote_enabled and not missing:
+        return True, "REMOTE_GITHUB_ACTIONS_READY"
+    if remote_enabled and missing:
+        local_enabled = os.getenv(
+            "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
+        ).strip().lower() in truthy
+        if local_enabled and shutil.which("nuclei") is not None:
+            return True, "LOCAL_NUCLEI_READY"
+        return False, "BLOCKED_MISSING_REMOTE_CREDENTIALS:" + ",".join(missing)
+
+    master_enabled = os.getenv(
+        "HUNTER350_NUCLEI_ENABLED", "true"
     ).strip().lower() in truthy
-    remote_ready = (
-        remote_enabled
-        and bool(os.getenv("HUNTER350_GITHUB_TOKEN", "").strip())
-        and bool(os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip())
+    local_enabled = (
+        master_enabled
+        and os.getenv("HUNTER350_NUCLEI_LOCAL_ENABLED", "false").strip().lower() in truthy
     )
-    local_ready = local_enabled and shutil.which("nuclei") is not None
-    return remote_ready or local_ready
+    if local_enabled:
+        if shutil.which("nuclei") is not None:
+            return True, "LOCAL_NUCLEI_READY"
+        return False, "BLOCKED_LOCAL_BINARY_MISSING"
+    return False, "BLOCKED_REMOTE_EXECUTOR_EXPLICITLY_DISABLED"
+
+
+def _nuclei_stage_enabled() -> bool:
+    """Whether a configured Nuclei executor is ready to accept a scoped batch."""
+    return _nuclei_executor_readiness()[0]
 
 
 class _NucleiStageError(RuntimeError):
@@ -1857,11 +1874,12 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "processed_endpoints": 0, "cycle_complete": True,
                 "coverage_complete": False,
             }
+            _, nuclei_readiness = _nuclei_executor_readiness()
             print(
-                "Nuclei validation: DISABLED_BY_CONFIGURATION; no Nuclei requests were made. "
-                "Check HUNTER350_NUCLEI_ENABLED and executor readiness: remote execution "
-                "requires HUNTER350_GITHUB_TOKEN plus HUNTER350_HEAVY_RESULT_KEY; local "
-                "execution requires HUNTER350_NUCLEI_LOCAL_ENABLED and an installed binary.",
+                f"Nuclei validation: {nuclei_readiness}; no Nuclei requests were made. "
+                "Remote execution requires HUNTER350_GITHUB_TOKEN (Actions access to "
+                "Hunter350) and HUNTER350_HEAVY_RESULT_KEY; the private state-repository "
+                "token is not a substitute. Local execution requires an installed binary.",
                 flush=True,
             )
         if memory.work_rate_limited(handle, "ssrf_chain"):

@@ -1,16 +1,32 @@
 # Wordlist-driven discovery and Nuclei workflow
 
-Nuclei is **disabled by default**. It runs only when the Northflank worker has
-`HUNTER350_NUCLEI_ENABLED=true` and an executor is available. For the remote
-GitHub Actions executor, also set the repository Actions variable
-`HUNTER350_NUCLEI_ENABLED=true`; the workflow independently checks that
-variable. Set both values to `false` (or remove them) to keep it paused.
-GitHub credentials alone never enable Nuclei. Every run still passes the
-current exact-scope and program-policy gates and uses the program's scanner
-rate ceiling.
+ 
+Nuclei is enabled by default in the production image. The 512-MiB Northflank
+worker does not run the scanner locally: it dispatches bounded jobs to the
+pinned GitHub Actions workflow, then polls and decrypts the returned artifact.
+The workflow is serialized and uses a single worker, one request per batch,
+and a conservative request-rate ceiling. Every target is rechecked against
+current exact scope and program scanner policy. Template matches are leads,
+not proof.
 
+The remote executor requires two **separate Northflank runtime secrets**:
 
-Use only for assets explicitly listed as in-scope by the manually configured program. The literal `target.com` in examples is a placeholder, not a target. The operator must derive `IN_SCOPE_HOST` from the current program asset inventory; do not substitute a discovered third-party host or an out-of-scope dependency.
+- `HUNTER350_GITHUB_TOKEN`: a fine-grained token for
+  `SatoshiNakamato/Hunter350` with Actions read/write and Contents read
+  permissions, so the worker can dispatch and poll `heavy-nuclei.yml`.
+- `HUNTER350_HEAVY_RESULT_KEY`: a dedicated valid Fernet key used only to
+  encrypt/decrypt the short-lived Nuclei result artifact.
+
+The encrypted private state repository is only a backup for `research.json`.
+Its `HUNTER350_STATE_GITHUB_TOKEN` is restricted to
+`SatoshiNakamato/Hunter350-state` and cannot dispatch workflows in Hunter350.
+Likewise, `HUNTER350_STATE_ENCRYPTION_KEY` is not the heavy-result key.
+Do not copy either state secret into the Nuclei settings.
+
+Set `HUNTER350_NUCLEI_ENABLED=true` and
+`HUNTER350_NUCLEI_REMOTE_ENABLED=true`. The worker reports an explicit
+readiness reason when either remote secret is missing. Local execution remains
+off; no Nuclei binary is bundled into the 512-MiB Northflank image.
 
 ## 1. Search-engine discovery query
 
