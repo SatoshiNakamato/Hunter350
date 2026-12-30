@@ -67,6 +67,18 @@ class ResourceGuardTests(unittest.TestCase):
         env.update({key: str(value) for key, value in overrides.items()})
         return env
 
+    def test_memory_snapshot_reads_cgroup_pressure_stall_information(self):
+        self.cgroup.set_memory(current_mb=420, limit_mb=512)
+        (self.cgroup.root / "memory.pressure").write_text(
+            "some avg10=21.50 avg60=3.20 avg300=1.10 total=12345\n"
+            "full avg10=5.25 avg60=0.50 avg300=0.10 total=6789\n",
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, self._env()):
+            snapshot = resource_guard.memory_snapshot()
+        self.assertEqual(snapshot["memory_pressure"]["some_avg10"], 21.5)
+        self.assertEqual(snapshot["memory_pressure"]["full_avg10"], 5.25)
+
     def test_memory_snapshot_reads_cgroup_v2(self):
         self.cgroup.set_memory(current_mb=480, limit_mb=512)
         with patch.dict(os.environ, self._env()):
