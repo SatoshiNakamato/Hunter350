@@ -228,21 +228,25 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "edge_status": "NOT_EVALUATED",
             })
             if not is_complete:
-                if (outcome.get("rate_limited") is True
-                        or outcome.get("request_budget_exhausted") is True):
-                    # A batch-wide stop resumes exactly at this component next
-                    # cycle; anything else must not deadlock the queue behind one
-                    # perpetually deferred component.
-                    break
-                processed += 1
                 terminal_skip = validator_status in {
                     "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
                     "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
                 }
-                if not terminal_skip or outcome.get("response_incomplete") is True:
+                retryable = (
+                    outcome.get("rate_limited") is True
+                    or outcome.get("request_budget_exhausted") is True
+                    or outcome.get("response_incomplete") is True
+                    or not terminal_skip
+                )
+                if retryable:
+                    # Preserve this exact component as the next cursor item.
+                    # Transient errors and incomplete responses must not be
+                    # advanced past merely because a later component is runnable.
                     retryable_pending = True
+                    break
+                processed += 1
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "REVALIDATION_ERROR"})
