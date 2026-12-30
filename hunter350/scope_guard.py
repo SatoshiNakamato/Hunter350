@@ -21,7 +21,6 @@ _PERMISSION_ACTIVITIES = {
     "AUTOMATED_SCANNING_ALLOWED": "scanner",
     "BROWSER_AUTOMATION_ALLOWED": "browser_automation",
     "SCOPE_ONLY": "scope_inventory",
-    "PASSIVE_RECON_ALLOWED": "passive_recon",
     "ACCOUNT_CREATION_ALLOWED": "account_creation",
 }
 
