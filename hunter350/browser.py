@@ -114,12 +114,15 @@ def _browser_memory_pressure(memory_state: dict):
         memory_state["pressure_reason"] = "CGROUP_MEMORY_SAMPLE_FAILED"
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
-    if (
-        (effective is not None and effective >= int(memory_state["threshold_mb"]))
+    if effective is None or available is None:
+        memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "CGROUP_MEMORY_METRICS_UNAVAILABLE"
+    elif (
+        effective >= int(memory_state["threshold_mb"])
         # Raw cgroup usage includes inactive page cache. Keep a real emergency
         # reserve, but do not abort merely because reclaimable cache pushes the
         # raw counter above an arbitrary fixed ceiling.
-        or (available is not None and available <= 96)
+        or available <= 96
         or (memory_state.get("effective_available_mb") is not None
             and memory_state["effective_available_mb"] <= 224)
     ):
