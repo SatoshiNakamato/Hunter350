@@ -26,6 +26,10 @@ SECRET_PATTERNS = (
 MAX_FILE = 80_000
 MAX_FILES = 8
 PROTECTED_NAMES = {
+    "__init__.py", "__main__.py", "surface.py", "validation.py",
+    "validation_engine.py", "validators.py", "vulnerability_chaining.py",
+    "poc_report.py", "secret_impact.py", "operations.py",
+    "adaptive_research.py", "research_intelligence.py", "correlation.py",
     "scope.py", "scope_guard.py", "policy.py", "program_library.py", "safe_http.py", "engine.py",
     "autonomous.py", "autonomous_validation.py", "class_validators.py",
     "class_proof_contracts.py", "approved_fixture_validators.py",
