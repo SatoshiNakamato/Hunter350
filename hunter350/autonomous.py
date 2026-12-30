@@ -23,7 +23,7 @@ from .autonomous_validation import (
 )
 from .browser import run_browser_recon
 from .chain_edge_evidence import assess_chain_edges
-from .chain_executor import completed_cycle_summary, execute_chain_revalidation
+from .chain_executor import execute_chain_revalidation
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
@@ -1453,7 +1453,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             browser_deferred, browser_guard_reason = heavy_stage_deferred(
-                "browser_recon", raw_floor_mb=224,
+                "browser_recon", raw_floor_mb=192,
             )
             pressure = memory_snapshot()
             print(
@@ -2395,10 +2395,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         if str(component_cursor.get("inventory_digest") or "") == component_digest
         else 0
     )
-    same_completed_component_cycle = (
-        component_cursor.get("cycle_complete") is True
-        and str(component_cursor.get("inventory_digest") or "") == component_digest
-    )
     if memory.work_rate_limited(handle, "chain_components"):
         chain_execution = {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
@@ -2408,11 +2404,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "next_offset": component_start_offset,
             "cycle_complete": False, "coverage_complete": False,
         }
-    elif same_completed_component_cycle:
-        chain_execution = completed_cycle_summary(
-            component_cursor.get("cursor_state") or {},
-            len(component_inventory),
-        )
     else:
         chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
         if chain_deferred:

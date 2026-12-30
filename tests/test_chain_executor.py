@@ -22,6 +22,42 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertFalse(summary["current_cycle_executed"])
         self.assertTrue(summary["coverage_complete"])
 
+    def test_completed_component_cycle_starts_a_fresh_revalidation_pass(self):
+        components = [{
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a", "class": "authorization",
+        } for index in range(2)]
+        calls = []
+
+        def validator(program, inventory, *, max_checks, delay):
+            calls.append(inventory["observations"][0]["url"])
+            return {
+                "status": "CHECKS_COMPLETED", "checks_run": 1,
+                "coverage_complete": True,
+                "results": [{
+                    "check": "TEST_EXECUTED", "status": "NOT_OBSERVED",
+                    "proof_status": "NOT_PROVEN",
+                }],
+            }
+
+        first = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, max_components=2,
+        )
+        self.assertTrue(first["cycle_complete"])
+        first_count = len(calls)
+        second = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, max_components=2,
+            start_offset=first["next_offset"],
+            cursor_digest=first["inventory_digest"],
+            cursor_state=first["cursor_state"],
+        )
+        self.assertEqual(len(calls), first_count + 2)
+        self.assertTrue(second["current_cycle_executed"])
+        self.assertEqual(second["components_processed"], 2)
+        self.assertEqual(second["components_revalidated"], 2)
+
     def test_revalidation_covers_every_valid_component_without_arbitrary_cap(self):
         components = [
             {
