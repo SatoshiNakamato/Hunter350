@@ -20,6 +20,10 @@ from urllib.request import HTTPRedirectHandler
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
+    "engineering_agent.py", "resource_guard.py", "rate_policy.py", "state_store.py",
+    "github_state_store.py", "remote_job_coordinator.py", "job_protocol.py",
+    "research_state_migration.py", "research_memory.py", "research_knowledge.py",
+    "email_outbox.py", "evidence_provenance.py", "runtime_health.py", "status_dashboard.py",
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "program_library.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
     "operations.py", "policy.py", "self_maintenance.py",
@@ -72,10 +76,9 @@ def allowed_change(path_text: str, action: str) -> Path:
         if candidate.name in PROTECTED:
             raise MaintenanceError(f"Protected security-critical module: {candidate.name}")
     elif parts[0] == "tests":
-        if candidate.suffix != ".py" or not re.fullmatch(r"test_[a-zA-Z0-9_]+\.py", candidate.name):
-            raise MaintenanceError("New tests must use the test_*.py naming convention.")
-        if action != "create":
-            raise MaintenanceError("Existing tests cannot be modified by the agent.")
+        raise MaintenanceError(
+            "AI-generated tests are disabled; tests must be authored and reviewed by a maintainer."
+        )
     elif parts[0] == "docs":
         if candidate.suffix != ".md" or action != "create":
             raise MaintenanceError("The agent may create new Markdown documentation only.")
@@ -159,7 +162,8 @@ Rules:
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, or existing tests.
 - You may update only existing non-protected top-level hunter350/*.py modules.
-- You may create new hunter350/*.py modules, tests/test_*.py files, docs/*.md files, and resources/poc_intelligence/*.json files.
+- You may create new hunter350/*.py modules and docs/*.md files, and resources/poc_intelligence/*.json files.
+- Tests are read-only. Never create, modify, or execute model-generated tests.
 - Deletion, rename, move, and file-type changes are forbidden.
 - Do not include secrets, tokens, private URLs, or user data.
 - Prefer small, testable changes. If no useful improvement is justified, return an empty changes array.
