@@ -83,6 +83,37 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
 
+    def test_http_domain_observation_is_upgraded_only_with_domain_scope(self):
+        domain_asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{
+                "url": "http://example.com/read", "declared_methods": ["GET"],
+            }]},
+        }]}
+        rows = _safe_endpoints(scan, [domain_asset], 10)
+        self.assertEqual([row["url"] for row in rows], ["https://example.com/read"])
+
+    def test_http_only_url_scope_is_not_upgraded(self):
+        http_asset = ScopedAsset(
+            identifier="http://example.com/", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{
+                "url": "http://example.com/read", "declared_methods": ["GET"],
+            }]},
+        }]}
+        self.assertEqual(_safe_endpoints(scan, [http_asset], 10), [])
+
     def test_safe_endpoint_inventory_is_deterministically_sorted(self):
         scan = {"observations": [{
             "scope_reference": "scope-a",
