@@ -1,5 +1,8 @@
 import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from hunter350 import engineering_agent as agent
@@ -105,6 +108,30 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertNotIn("abc.def.ghi", redacted)
         self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz123456", redacted)
         self.assertIn("[REDACTED]", redacted)
+
+    def test_git_diff_export_includes_new_untracked_proposal_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Hunter350 Test"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "hunter350-test@example.invalid"], cwd=root, check=True)
+            (root / "tracked.md").write_text("baseline\\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.md"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "baseline"], cwd=root, check=True)
+
+            (root / "new-proposal.md").write_text("new proposal\\n", encoding="utf-8")
+            status = subprocess.run(
+                ["git", "status", "--porcelain", "--untracked-files=all"],
+                cwd=root, check=True, text=True, capture_output=True,
+            ).stdout
+            self.assertIn("new-proposal.md", status)
+            subprocess.run(["git", "add", "-N", "--", "."], cwd=root, check=True)
+            patch = subprocess.run(
+                ["git", "diff", "--binary", "HEAD"],
+                cwd=root, check=True, text=True, capture_output=True,
+            ).stdout
+            self.assertIn("new-proposal.md", patch)
+            self.assertIn("new proposal", patch)
 
     def test_engineering_workflow_has_read_only_token_and_no_automatic_publication(self):
         from pathlib import Path
