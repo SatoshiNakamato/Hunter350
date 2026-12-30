@@ -35,10 +35,7 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
             self_maintenance._run(["python", "-c", "pass"])
         child_env = run.call_args.kwargs["env"]
         for name in secrets:
-            if name == "SAFE_TEST_SETTING":
-                self.assertEqual(child_env.get(name), "visible")
-            else:
-                self.assertNotIn(name, child_env)
+            self.assertNotIn(name, child_env)
 
     def test_github_token_is_never_added_to_maintenance_subprocesses(self):
         with patch.dict(os.environ, {"GH_TOKEN": "publish-token"}, clear=False), \
