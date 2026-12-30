@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "source": "Operator-supplied methodology additions, recorded 2026-12-30. Leads only; not authorization or proof.",
+  "usage_rules": "Apply only to in-scope assets and explicitly authorized testing contexts. SQL injection probes in this file are manual-review-only and restricted to isolated fixtures or researcher-owned applications. Zero-click classification requires evidence that no victim interaction is needed; it does not automatically determine severity. Never target third-party accounts or data.",
+  "tips": [
+    {
+      "id": "TIP-028-login-sqli-encoded-input-normalization",
+      "title": "Compare encoded and decoded SQLi-shaped login input safely",
+      "category": "sql-injection",
+      "classes": [
+        "sql_injection",
+        "authentication",
+        "account_takeover"
+      ],
+      "technique": "An SQLi-shaped login parameter may be rejected in one representation and handled differently after URL decoding. Compare the exact raw and percent-encoded representations only in an isolated fixture or researcher-owned application. URL encoding is normal transport encoding and does not itself bypass parameterized queries; a changed response is only a lead, not proof of authentication bypass.",
+      "how_to_test": [
+        "Confirm the target is an isolated test fixture or researcher-owned application and that active testing is explicitly authorized.",
+        "Use the inert custom marker s=1%27%20OR%20%271%27%3D%271 as a single bounded manual test; compare it with the decoded equivalent in the same controlled context.",
+        "Observe status, response structure, and server-side test instrumentation. Do not infer authentication success from a redirect, generic 200 response, or changed error message.",
+        "If a fixture provides query instrumentation, verify that user input remains data rather than altering query structure; stop without attempting to access any other identity."
+      ],
+      "impact_signals": [
+        "Controlled fixture instrumentation confirms untrusted input changes SQL query structure.",
+        "A documented, authorized test account authenticates without valid credentials in an isolated fixture, with a repeatable control."
+      ],
+      "guardrails": "Manual review only. Never test this auth-bypass marker against hCaptcha or another live third-party login page. No credential guessing, account takeover, data extraction, stacked queries, time-delay probes, writes, or production login testing. URL encoding alone is not evidence of SQLi."
+    },
+    {
+      "id": "TIP-029-zero-click-impact-and-interaction-analysis",
+      "title": "Determine whether an exploit truly requires zero victim interaction",
+      "category": "zero-click-exploitation",
+      "classes": [
+        "xss",
+        "dom_xss",
+        "stored_xss",
+        "authentication",
+        "account_takeover",
+        "client_side"
+      ],
+      "technique": "Zero-click describes an exploit path that requires no deliberate victim action such as clicking a link, opening a file, or approving a prompt. Distinguish true zero-click behavior from one-click or user-triggered exploitation. Review passive rendering paths such as automatically loaded pages, message previews, notifications, and error/404 routes. Severity depends on demonstrated impact, reachability, privileges, and reliability; zero-click alone does not automatically raise a finding's severity.",
+      "how_to_test": [
+        "Map the exact trigger and document every user action required; use a researcher-owned account and a controlled browser or approved fixture.",
+        "Check whether the behavior executes during ordinary app use or automatic rendering without a click, file open, or permission prompt.",
+        "For web cases, inspect stored/reflected content rendering and error routes such as framework-generated 404 pages; use only inert markers until an isolated browser canary is approved.",
+        "For messaging or device cases, rely on program-approved test devices and published vendor advisories; do not send exploit content to other people or attempt device compromise.",
+        "Record the victim interaction requirement separately from impact, affected session/data, privileges, and reproducibility. Treat public anecdotes and reported triage outcomes as unverified until independently sourced."
+      ],
+      "impact_signals": [
+        "Controlled canary demonstrates execution during ordinary use with no deliberate victim interaction.",
+        "Impact to a researcher-owned session or synthetic account is independently demonstrated and reproducible."
+      ],
+      "guardrails": "No exploitation of real users, devices, sessions, or third-party accounts. No token theft, credential collection, persistence, or exfiltration. Use isolated canaries and synthetic data. Zero-click classification is an exploitability attribute, not automatic proof of critical severity."
+    }
+  ]
+}
