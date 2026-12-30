@@ -42,6 +42,27 @@ class HeavyExecutorTests(TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
+    def test_dispatch_payload_is_encrypted_before_entering_workflow_inputs(self):
+        target = "https://example.com/private/path"
+        captured = {}
+        def fake_api(method, path, token, payload=None, binary=False):
+            if method == "GET":
+                return {"workflow_runs": []}
+            captured.update(payload)
+            return {}
+        with mock.patch.object(heavy, "_api", side_effect=fake_api):
+            request_id = heavy.dispatch_nuclei_job(
+                "hcaptcha",
+                [{"url": target, "scope_reference": "scope-1"}],
+                start_offset=0, target_digest="a" * 64, scan_digest="b" * 64,
+            )
+        encoded = captured["inputs"]["request_b64"]
+        self.assertNotIn(target, encoded)
+        encrypted = __import__("base64").urlsafe_b64decode(encoded.encode())
+        request = json.loads(Fernet(self.key).decrypt(encrypted))
+        self.assertEqual(request["request_id"], request_id)
+        self.assertEqual(request["targets"][0]["url"], target)
+
     def test_dispatch_failure_is_fail_closed(self):
         with mock.patch.object(heavy,"_api",side_effect=heavy.HeavyExecutorError("offline")):
             with self.assertRaises(heavy.HeavyExecutorError):
@@ -118,9 +139,12 @@ class HeavyExecutorTests(TestCase):
             "created_at": 1798650000,
         }
         with tempfile.NamedTemporaryFile("w", encoding="utf-8") as handle:
-            json.dump(request, handle)
+            handle.write(Fernet(self.key).encrypt(json.dumps(request).encode()).decode())
             handle.flush()
-            with mock.patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}):
+            with mock.patch.dict(os.environ, {
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_HEAVY_RESULT_KEY": self.key.decode(),
+            }):
                 with self.assertRaisesRegex(heavy.HeavyExecutorError, "identity does not match"):
                     heavy.execute_nuclei_request(handle.name)
 
