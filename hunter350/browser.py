@@ -65,11 +65,11 @@ def _serialized_browser_service(function):
 
 
 def _browser_memory_abort_threshold_mb() -> int:
-    """Keep Chromium below the effective-memory ceiling on a 512-MiB worker."""
+    """Keep Chromium below the cache-adjusted ceiling on a 512-MiB worker."""
     try:
-        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "192"))
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "256"))
     except (TypeError, ValueError):
-        configured = 192
+        configured = 256
     return max(160, min(configured, 256))
 
 
@@ -117,8 +117,10 @@ def _browser_memory_pressure(memory_state: dict):
     available = memory_state.get("available_mb")
     if (
         (effective is not None and effective >= int(memory_state["threshold_mb"]))
-        or (current is not None and current >= 288)
-        or (available is not None and available <= 200)
+        # Raw cgroup usage includes inactive page cache. Keep a real emergency
+        # reserve, but do not abort merely because reclaimable cache pushes the
+        # raw counter above an arbitrary fixed ceiling.
+        or (available is not None and available <= 96)
         or (memory_state.get("effective_available_mb") is not None
             and memory_state["effective_available_mb"] <= 224)
     ):
@@ -1579,7 +1581,11 @@ def _browser_memory_admission() -> dict:
     # hard raw reserve, while using the conservative cache-adjusted estimate for
     # the larger working-set requirement. Requiring 75% raw headroom caused a
     # permanent deferral pattern after discovery populated reclaimable cache.
-    raw_required = min(224, max(192, int(limit * 0.46)))
+    # Require a 192-MB raw reserve plus substantial cache-adjusted headroom.
+    # A larger raw threshold permanently starves the browser when passive
+    # discovery has populated reclaimable page cache (observed raw headroom:
+    # 207 MB; effective headroom: 355 MB on the 488-MB worker).
+    raw_required = min(192, max(96, int(limit * 0.39)))
     effective_required = min(320, max(192, int(limit * 0.65)))
     if raw_available < raw_required:
         return {"admitted": False,
