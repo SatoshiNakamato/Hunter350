@@ -45,7 +45,7 @@ class HeavyExecutorTests(TestCase):
     def test_dispatch_failure_is_fail_closed(self):
         with mock.patch.object(heavy,"_api",side_effect=heavy.HeavyExecutorError("offline")):
             with self.assertRaises(heavy.HeavyExecutorError):
-                heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],start_offset=0,target_digest="a",scan_digest="b")
+                heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],start_offset=0,target_digest="a"*64,scan_digest="b"*64)
 
     def test_result_decrypts_and_matches_request(self):
         rid = "a" * 32
@@ -80,7 +80,7 @@ class HeavyExecutorTests(TestCase):
         existing={"display_title":f"Heavy Nuclei {rid}","status":"in_progress"}
         with mock.patch.object(heavy,"_api",return_value={"workflow_runs":[existing]}) as api:
             result=heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],
-                start_offset=0,target_digest="target",scan_digest="digest")
+                start_offset=0,target_digest="a"*64,scan_digest="digest".ljust(64,"0"))
         self.assertEqual(result,rid)
         self.assertEqual(api.call_count,1)
 
@@ -91,6 +91,55 @@ class HeavyExecutorTests(TestCase):
         run={"id":1,"display_title":f"Heavy Nuclei {rid}","status":"completed","conclusion":"success"}
         with mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
             with self.assertRaises(heavy.HeavyExecutorError): heavy.poll_nuclei_job(rid)
+
+    def test_dispatch_rejects_sensitive_url_query_values(self):
+        with self.assertRaisesRegex(heavy.HeavyExecutorError, "sensitive URL data"):
+            heavy.dispatch_nuclei_job(
+                "hcaptcha",
+                [{"url": "https://example.com/reset?token=secret-value", "scope_reference": "scope"}],
+                start_offset=0, target_digest="a" * 64, scan_digest="b" * 64,
+            )
+
+    def test_dispatch_rejects_invalid_digest_and_offset(self):
+        with self.assertRaisesRegex(heavy.HeavyExecutorError, "target inventory digest"):
+            heavy.dispatch_nuclei_job(
+                "hcaptcha", [], start_offset=0, target_digest="bad", scan_digest="b" * 64,
+            )
+        with self.assertRaisesRegex(heavy.HeavyExecutorError, "start offset"):
+            heavy.dispatch_nuclei_job(
+                "hcaptcha", [], start_offset=-1, target_digest="a" * 64, scan_digest="b" * 64,
+            )
+
+    def test_remote_executor_rejects_request_id_not_bound_to_payload(self):
+        request = {
+            "schema": 1, "request_id": "f" * 32, "handle": "hcaptcha",
+            "targets": [], "start_offset": 0, "target_digest": "a" * 64,
+            "scan_digest": "b" * 64, "max_targets": 5, "attempt": 0,
+            "created_at": 1798650000,
+        }
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as handle:
+            json.dump(request, handle)
+            handle.flush()
+            with mock.patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}):
+                with self.assertRaisesRegex(heavy.HeavyExecutorError, "identity does not match"):
+                    heavy.execute_nuclei_request(handle.name)
+
+    def test_poll_rejects_extra_zip_entries(self):
+        rid = "d" * 32
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("result.enc", Fernet(self.key).encrypt(
+                json.dumps({"schema": 1, "request_id": rid}).encode()
+            ))
+            z.writestr("unexpected.txt", b"extra")
+        run = {"id": 1, "display_title": f"Heavy Nuclei {rid}", "status": "completed", "conclusion": "success"}
+        with mock.patch.object(heavy, "_api", side_effect=[
+            {"workflow_runs": [run]},
+            {"artifacts": [{"id": 2, "name": heavy.PREFIX + rid, "expired": False}]},
+            buf.getvalue(),
+        ]):
+            with self.assertRaisesRegex(heavy.HeavyExecutorError, "malformed"):
+                heavy.poll_nuclei_job(rid)
 
     def test_duplicate_identifier_rejected(self):
         with self.assertRaises(heavy.HeavyExecutorError): heavy.poll_nuclei_job("../bad")
