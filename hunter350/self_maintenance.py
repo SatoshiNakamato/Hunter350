@@ -1,6 +1,6 @@
 """Constrained AI-powered repository maintenance.
 
-The model proposes source/test-file edits only. It cannot run shell commands,
+The model proposes bounded source, documentation and learning-data edits only. It cannot run shell commands,
 change workflows/permissions/secrets, edit security-critical modules, or merge.
 All proposed changes are syntax-checked and unit-tested before maintainer-controlled export.
 """
