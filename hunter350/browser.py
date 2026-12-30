@@ -112,7 +112,6 @@ def _browser_memory_pressure(memory_state: dict):
         memory_state["effective_available_mb"] = None
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_SAMPLE_FAILED"
-    current = memory_state.get("current_mb")
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
     if (
