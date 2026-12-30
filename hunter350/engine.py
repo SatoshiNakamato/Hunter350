@@ -478,7 +478,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "terminal_recon": {"status": "DEFERRED_SERVER_RATE_LIMIT", "commands": []},
                 "active_requests_made": 0,
             })
-            continue
+            # Do not process later assets or advance the durable cursor past
+            # this target. It remains the first item on the next scheduler pass.
+            break
         authorization_guard = ScopeAuthorizationGuard(
             program, asset, url, required_permission="BROWSER_AUTOMATION_ALLOWED"
         )
@@ -493,7 +495,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
                 "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
             results.append(result)
-            continue
+            # A revoked program/asset permission is a stop signal for the whole
+            # page, not an ordinary per-target skip.
+            break
         result = observe_url(url, authorization_check=authorization_guard)
         if result.get("authorization_revoked"):
             result.update({"program": handle, "program_url": program.get("url"),
@@ -501,7 +505,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
                 "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
             results.append(result)
-            continue
+            break
         if result.get("rate_limited") is True:
             result["surface_manifest"] = {
                 "inventory_truncated": True, "surface_complete": False,
@@ -650,7 +654,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             "max_severity": asset.max_severity,
             "scope_instruction": asset.instruction[:1000]})
         results.append(result)
-        if result["surface_manifest"].get("rate_limited") is True:
+        if (
+            result.get("authorization_revoked") is True
+            or result.get("deferred_rate_limited") is True
+            or result["surface_manifest"].get("rate_limited") is True
+        ):
             break
         if index + 1 < len(page):
             time.sleep(max(0.1, float(delay)))
@@ -663,7 +671,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     )
     # A deferred asset remains at the front of the next page. Never advance its
     # durable cursor past work that was skipped because of memory pressure.
-    deferred_at_page_end = bool(results and results[-1].get("resource_guard_deferred") is True)
+    last_result = results[-1] if results else {}
+    last_surface = last_result.get("surface_manifest") or {}
+    deferred_at_page_end = bool(results and (
+        last_result.get("resource_guard_deferred") is True
+        or last_result.get("deferred_rate_limited") is True
+        or last_result.get("authorization_revoked") is True
+        or last_surface.get("rate_limited") is True
+    ))
     processed_assets = len(results) - (1 if deferred_at_page_end else 0)
     next_offset = requested_offset + processed_assets
     cycle_complete = next_offset >= total_assets
