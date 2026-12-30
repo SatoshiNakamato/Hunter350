@@ -226,15 +226,18 @@ Repository context follows:
 
 
 def _run(command: list[str]) -> str:
-    child_env = os.environ.copy()
-    # Never expose runtime credentials to compiler or test subprocesses.
-    for variable in list(child_env):
-        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.IGNORECASE):
-            child_env.pop(variable, None)
-    child_env.pop("GH_TOKEN", None)
-    child_env.pop("GITHUB_TOKEN", None)
-    child_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    child_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    # Validation subprocesses receive only the runtime needed for Python and Git.
+    allowed = {
+        "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ",
+        "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+    }
+    child_env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    child_env.update({
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "NO_COLOR": "1",
+        "TERM": "dumb",
+    })
     result = subprocess.run(
         command, cwd=ROOT, text=True, capture_output=True, check=False,
         env=child_env,
