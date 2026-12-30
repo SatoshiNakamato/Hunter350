@@ -1,6 +1,6 @@
 """Persistent privacy-minimal map of browser-observed endpoint relationships."""
 from __future__ import annotations
-import hashlib, os, re, sqlite3
+import hashlib, re, sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -51,6 +51,9 @@ def record_browser_observations(program,page_url,endpoints):
                 relation="same_host_request" if host==page_host else "cross_host_request"
                 con.execute("""INSERT INTO recon_edges VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(program,source_fingerprint,target_fingerprint,relation) DO UPDATE SET last_seen=excluded.last_seen,observations=recon_edges.observations+1""",(program,page_fp,fp,relation,source,now,now))
                 count+=1
+            # Keep persistent growth bounded on the 512-MiB worker.
+            con.execute("DELETE FROM recon_edges WHERE rowid IN (SELECT rowid FROM recon_edges WHERE program=? ORDER BY last_seen DESC LIMIT -1 OFFSET 20000)",(program,))
+            con.execute("DELETE FROM recon_nodes WHERE rowid IN (SELECT rowid FROM recon_nodes WHERE program=? ORDER BY last_seen DESC LIMIT -1 OFFSET 10000)",(program,))
             con.commit()
             return count
         finally: con.close()
