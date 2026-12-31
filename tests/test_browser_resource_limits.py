@@ -260,8 +260,8 @@ class Browser512MBProcessRegressionTests(unittest.TestCase):
                 def sample_processes():
                     while not stop.wait(0.02):
                         current = browser._browser_process_counts()
-                        for name in peak:
-                            peak[name] = max(peak[name], current[name])
+                        for name, value in peak.items():
+                            peak[name] = max(value, current[name])
 
                 sampler = threading.Thread(target=sample_processes, daemon=True)
                 sampler.start()

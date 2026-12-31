@@ -696,7 +696,7 @@ def test_ai_provider_connections() -> str:
             raw = caller(probe, key, model)
             parsed = json.loads(raw)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
-                raise ValueError("provider returned an invalid structured response")
+                raise TypeError("provider returned an invalid structured response type")
             passed.append(f"{name}=PASS ({model})")
         except (HTTPError, URLError, TimeoutError, ValueError, OSError, TypeError) as exc:
             detail = str(exc).replace(key, "[REDACTED]")[:180]
@@ -1091,7 +1091,7 @@ def _call_provider_with_adaptive_page(
             if not isinstance(parsed, dict) or not isinstance(
                 parsed.get("recommendations"), list
             ):
-                raise ValueError("response schema invalid")
+                raise TypeError("response schema has an invalid type")
             return parsed, current, total_attempts, usage
         except IncompleteProviderResponse:
             if len(current) <= 1:

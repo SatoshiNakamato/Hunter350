@@ -156,59 +156,55 @@ class EvidenceToTipTests(unittest.TestCase):
                 "signals": ["state changed on owned synthetic record"]}
 
     def test_proven_outcomes_become_guardrailed_runtime_tips(self):
-        with tempfile.TemporaryDirectory() as outer:
-            with tempfile.TemporaryDirectory() as directory:
-                memory = _memory(directory)
-                store = Path(outer) / "tips-store"
-                with patch("hunter350.research_tips._external_tips_dir", return_value=store):
-                    drafted = draft_tips_from_proven_findings(
-                        memory, "sample-program", [self._proven_row()])
-                self.assertEqual(drafted, 1)
-                stored = json.loads((store / "auto-generated.json").read_text())
-                self.assertEqual(len(stored["tips"]), 1)
-                tip = stored["tips"][0]
-                self.assertTrue(tip["id"].startswith("AUTO-SAMPLE-PROGRAM-CSRF"))
-                self.assertIn("csrf", tip["classes"])
-                self.assertTrue(len(tip["guardrails"]) > 50)
-                self.assertIn("non-destructive", tip["guardrails"])
-                # Immediately usable in prompts
-                with patch("hunter350.research_tips._external_tips_dir", return_value=store):
-                    tips = load_research_tips()
-                self.assertTrue(any(t["id"] == tip["id"] for t in tips))
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as directory:
+            memory = _memory(directory)
+            store = Path(outer) / "tips-store"
+            with patch("hunter350.research_tips._external_tips_dir", return_value=store):
+                drafted = draft_tips_from_proven_findings(
+                    memory, "sample-program", [self._proven_row()])
+            self.assertEqual(drafted, 1)
+            stored = json.loads((store / "auto-generated.json").read_text())
+            self.assertEqual(len(stored["tips"]), 1)
+            tip = stored["tips"][0]
+            self.assertTrue(tip["id"].startswith("AUTO-SAMPLE-PROGRAM-CSRF"))
+            self.assertIn("csrf", tip["classes"])
+            self.assertTrue(len(tip["guardrails"]) > 50)
+            self.assertIn("non-destructive", tip["guardrails"])
+            # Immediately usable in prompts
+            with patch("hunter350.research_tips._external_tips_dir", return_value=store):
+                tips = load_research_tips()
+            self.assertTrue(any(t["id"] == tip["id"] for t in tips))
 
     def test_same_class_and_host_is_never_drafted_twice(self):
-        with tempfile.TemporaryDirectory() as outer:
-            with tempfile.TemporaryDirectory() as directory:
-                memory = _memory(directory)
-                store = Path(outer) / "tips-store"
-                with patch("hunter350.research_tips._external_tips_dir", return_value=store):
-                    first = draft_tips_from_proven_findings(
-                        memory, "sample-program", [self._proven_row()])
-                    second = draft_tips_from_proven_findings(
-                        memory, "sample-program", [self._proven_row()])
-                self.assertEqual(first, 1)
-                self.assertEqual(second, 0)
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as directory:
+            memory = _memory(directory)
+            store = Path(outer) / "tips-store"
+            with patch("hunter350.research_tips._external_tips_dir", return_value=store):
+                first = draft_tips_from_proven_findings(
+                    memory, "sample-program", [self._proven_row()])
+                second = draft_tips_from_proven_findings(
+                    memory, "sample-program", [self._proven_row()])
+            self.assertEqual(first, 1)
+            self.assertEqual(second, 0)
 
     def test_unproven_rows_never_become_tips(self):
-        with tempfile.TemporaryDirectory() as outer:
-            with tempfile.TemporaryDirectory() as directory:
-                memory = _memory(directory)
-                store = Path(outer) / "tips-store"
-                row = self._proven_row()
-                row["proof_status"] = "NOT_PROVEN"
-                with patch("hunter350.research_tips._external_tips_dir", return_value=store):
-                    drafted = draft_tips_from_proven_findings(memory, "sample-program", [row])
-                self.assertEqual(drafted, 0)
-                self.assertFalse((store / "auto-generated.json").exists())
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as directory:
+            memory = _memory(directory)
+            store = Path(outer) / "tips-store"
+            row = self._proven_row()
+            row["proof_status"] = "NOT_PROVEN"
+            with patch("hunter350.research_tips._external_tips_dir", return_value=store):
+                drafted = draft_tips_from_proven_findings(memory, "sample-program", [row])
+            self.assertEqual(drafted, 0)
+            self.assertFalse((store / "auto-generated.json").exists())
 
     def test_tip_ids_do_not_leak_endpoint_urls(self):
-        with tempfile.TemporaryDirectory() as outer:
-            with tempfile.TemporaryDirectory() as directory:
-                memory = _memory(directory)
-                store = Path(outer) / "tips-store"
-                with patch("hunter350.research_tips._external_tips_dir", return_value=store):
-                    draft_tips_from_proven_findings(memory, "sample-program", [self._proven_row()])
-                raw = (store / "auto-generated.json").read_text()
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as directory:
+            memory = _memory(directory)
+            store = Path(outer) / "tips-store"
+            with patch("hunter350.research_tips._external_tips_dir", return_value=store):
+                draft_tips_from_proven_findings(memory, "sample-program", [self._proven_row()])
+            raw = (store / "auto-generated.json").read_text()
         self.assertNotIn("https://app.example.com/api/transfer", raw)
 
 

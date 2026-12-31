@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -97,66 +98,65 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                 process.kill()
             process.wait()
 
-    try:
-        input_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
-        input_file.write(input_text or "")
-        input_file.seek(0)
-        output_file = tempfile.TemporaryFile(mode="w+b")
-        if callable(authorization_check) and not authorization_check():
-            raise AuthorizationRevokedError("authorization is no longer current")
-        process = subprocess.Popen(
-            [binary, *args], stdin=input_file, stdout=output_file,
-            stderr=subprocess.DEVNULL, env=child_env, close_fds=True,
-            start_new_session=True,
-        )
-        deadline = time.monotonic() + bounded_timeout
-        last_auth_check = 0.0
-        while process.poll() is None:
-            now = time.monotonic()
-            output_size = os.fstat(output_file.fileno()).st_size
-            monitored_size = 0
-            if monitored_output_path:
-                try:
-                    monitored_size = Path(monitored_output_path).stat().st_size
-                except FileNotFoundError:
-                    pass
-            if output_size + monitored_size > MAX_OUTPUT_BYTES:
-                stop_process()
-                raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
-            if now >= deadline:
-                stop_process()
-                raise UpstreamToolError(f"{name} timed out")
-            if callable(authorization_check) and now - last_auth_check >= 1.0:
-                last_auth_check = now
-                if not authorization_check():
+    with ExitStack() as file_stack:
+        try:
+            input_file = file_stack.enter_context(
+                tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+            )
+            input_file.write(input_text or "")
+            input_file.seek(0)
+            output_file = file_stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            if callable(authorization_check) and not authorization_check():
+                raise AuthorizationRevokedError("authorization is no longer current")
+            process = subprocess.Popen(
+                [binary, *args], stdin=input_file, stdout=output_file,
+                stderr=subprocess.DEVNULL, env=child_env, close_fds=True,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + bounded_timeout
+            last_auth_check = 0.0
+            while process.poll() is None:
+                now = time.monotonic()
+                output_size = os.fstat(output_file.fileno()).st_size
+                monitored_size = 0
+                if monitored_output_path:
+                    try:
+                        monitored_size = Path(monitored_output_path).stat().st_size
+                    except FileNotFoundError:
+                        pass
+                if output_size + monitored_size > MAX_OUTPUT_BYTES:
                     stop_process()
-                    raise AuthorizationRevokedError("authorization changed during upstream scan")
-            time.sleep(0.1)
-        if process.returncode:
-            raise UpstreamToolError(f"{name} exited with status {process.returncode}")
-        if callable(authorization_check) and not authorization_check():
-            raise AuthorizationRevokedError("authorization changed after upstream scan")
-        output_size = os.fstat(output_file.fileno()).st_size
-        if output_size > MAX_OUTPUT_BYTES:
-            raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
-        output_file.seek(0)
-        return output_file.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
-    except UpstreamToolError:
-        if process is not None:
-            stop_process()
-        raise
-    except OSError as exc:
-        if process is not None:
-            stop_process()
-        raise UpstreamToolError(f"{name} execution failed: {type(exc).__name__}") from exc
-    finally:
-        # Always reap a surviving child before releasing its temporary files.
-        if process is not None:
-            stop_process()
-        if output_file is not None:
-            output_file.close()
-        if input_file is not None:
-            input_file.close()
+                    raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
+                if now >= deadline:
+                    stop_process()
+                    raise UpstreamToolError(f"{name} timed out")
+                if callable(authorization_check) and now - last_auth_check >= 1.0:
+                    last_auth_check = now
+                    if not authorization_check():
+                        stop_process()
+                        raise AuthorizationRevokedError("authorization changed during upstream scan")
+                time.sleep(0.1)
+            if process.returncode:
+                raise UpstreamToolError(f"{name} exited with status {process.returncode}")
+            if callable(authorization_check) and not authorization_check():
+                raise AuthorizationRevokedError("authorization changed after upstream scan")
+            output_size = os.fstat(output_file.fileno()).st_size
+            if output_size > MAX_OUTPUT_BYTES:
+                raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
+            output_file.seek(0)
+            return output_file.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
+        except UpstreamToolError:
+            if process is not None:
+                stop_process()
+            raise
+        except OSError as exc:
+            if process is not None:
+                stop_process()
+            raise UpstreamToolError(f"{name} execution failed: {type(exc).__name__}") from exc
+        finally:
+            # Always reap a surviving child before releasing its temporary files.
+            if process is not None:
+                stop_process()
 
 def _domain_in_scope(host: str, asset: ScopedAsset) -> bool:
     candidate = str(host or "").strip().lower().rstrip(".")

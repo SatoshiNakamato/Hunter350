@@ -182,7 +182,7 @@ class GitHubEncryptedStateStore:
         try:
             manifest = json.loads(raw.decode("utf-8"))
             if not isinstance(manifest, dict):
-                raise ValueError("manifest must be an object")
+                raise TypeError("manifest must be an object")
             schema_version = manifest["schema_version"]
             generation = manifest["generation"]
             object_path = manifest["object"]

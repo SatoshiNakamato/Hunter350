@@ -36,9 +36,8 @@ class SafeHttpTests(unittest.TestCase):
 
     def test_rejects_mixed_public_and_private_dns_answers(self):
         answers = _answer("93.184.216.34") + _answer("10.0.0.4")
-        with patch("hunter350.safe_http.socket.getaddrinfo", return_value=answers):
-            with self.assertRaises(URLError):
-                resolve_public_https_target("https://target.example/")
+        with patch("hunter350.safe_http.socket.getaddrinfo", return_value=answers), self.assertRaises(URLError):
+            resolve_public_https_target("https://target.example/")
 
     def test_rejects_empty_userinfo_zero_port_and_control_character_urls(self):
         for url in (
@@ -148,9 +147,8 @@ class SafeHttpTests(unittest.TestCase):
         from hunter350.program_library import ProgramLibraryError
 
         with patch("hunter350.program_library.load_programs",
-                   side_effect=ProgramLibraryError("required User-Agent missing")):
-            with self.assertRaises(ProgramLibraryError):
-                user_agent_for_url("https://admin.wickr.com/", "generic-fallback")
+                   side_effect=ProgramLibraryError("required User-Agent missing")), self.assertRaises(ProgramLibraryError):
+            user_agent_for_url("https://admin.wickr.com/", "generic-fallback")
 
     def test_program_user_agent_is_selected_only_for_exact_eligible_scope(self):
         program = {

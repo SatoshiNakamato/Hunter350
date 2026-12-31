@@ -40,9 +40,8 @@ class ResearchMemoryRecoveryDiagnosticsTests(unittest.TestCase):
                 self.assertTrue(collect.called, "backup read must follow traceback cleanup")
                 return json.loads(backup.read_text(encoding="utf-8"))
 
-            with patch.object(research_memory.gc, "collect") as collect:
-                with patch.object(research_memory, "_read_bounded_state", side_effect=load_snapshot):
-                    memory = ResearchMemory(str(path))
+            with patch.object(research_memory.gc, "collect") as collect, patch.object(research_memory, "_read_bounded_state", side_effect=load_snapshot):
+                memory = ResearchMemory(str(path))
 
             self.assertTrue(memory._recovered_from_backup)
             self.assertEqual(memory.state["findings"], {})

@@ -233,9 +233,8 @@ class AIProviderFailoverTests(unittest.TestCase):
 
         opener = Mock()
         opener.open.return_value = Response()
-        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
-            with self.assertRaises(ai_analysis.IncompleteProviderResponse):
-                ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash")
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener), self.assertRaises(ai_analysis.IncompleteProviderResponse):
+            ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash")
 
     def test_freepi_quota_failure_does_not_fall_back_to_groq(self):
         calls = []
@@ -394,26 +393,23 @@ class AIProviderFailoverTests(unittest.TestCase):
 
         opener = Mock()
         opener.open.return_value = Response()
-        with patch.dict(os.environ, {"FREEAI_BASE_URL": "https://gateway.example/v2"}):
-            with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
-                ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free")
+        with patch.dict(os.environ, {"FREEAI_BASE_URL": "https://gateway.example/v2"}), patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free")
         request = opener.open.call_args.args[0]
         self.assertEqual(request.full_url, "https://gateway.example/v2/chat/completions")
 
     def test_freeai_base_url_rejects_non_https_and_embedded_credentials(self):
         for value in ("http://freeai.example/v1", "https://user:pass@freeai.example/v1",
                       "https://freeai.example/v1?token=secret"):
-            with self.subTest(value=value), patch.dict(os.environ, {"FREEAI_BASE_URL": value}):
-                with self.assertRaisesRegex(ValueError, "FREEAI_BASE_URL must be an HTTPS"):
-                    ai_analysis._freeai_base_url()
+            with self.subTest(value=value), patch.dict(os.environ, {"FREEAI_BASE_URL": value}), self.assertRaisesRegex(ValueError, "FREEAI_BASE_URL must be an HTTPS"):
+                ai_analysis._freeai_base_url()
 
     def test_freeai_only_configuration_does_not_pass_preflight(self):
         with patch.dict(os.environ, {
             "FREEPI_API_KEY": "",
             "FREEAI_API_KEY": "secondary-key",
-        }), patch("hunter350.ai_analysis._call_freeai") as freeai:
-            with self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED"):
-                ai_analysis.test_ai_provider_connections()
+        }), patch("hunter350.ai_analysis._call_freeai") as freeai, self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED"):
+            ai_analysis.test_ai_provider_connections()
         freeai.assert_not_called()
 
     def test_freeai_prompt_has_an_independent_research_assignment(self):

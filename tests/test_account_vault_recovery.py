@@ -67,9 +67,8 @@ class AccountVaultRecoveryTests(unittest.TestCase):
         self.path.write_bytes(b"not-a-fernet-vault")
         corrupted = self.path.read_bytes()
 
-        with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE"}):
-            with self.assertRaisesRegex(AccountVaultError, "unreadable"):
-                AccountVault(path=str(self.path), key=self.new_key)
+        with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE"}), self.assertRaisesRegex(AccountVaultError, "unreadable"):
+            AccountVault(path=str(self.path), key=self.new_key)
         self.assertEqual(self.path.read_bytes(), corrupted)
         self.assertFalse(list(self.path.parent.glob("account_vault.bin.recovery-backup-*")))
 

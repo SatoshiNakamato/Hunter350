@@ -35,9 +35,8 @@ class ProgramScopedValidatorHandoffTests(unittest.TestCase):
         endpoint = {"url": "https://app.example/api/items/{id}",
                     "scope_reference": "scope-1"}
         program = {"handle": "sample-program", "url": "https://example.com/security"}
-        with patch.dict(os.environ, env, clear=False):
-            with patch("hunter350.validation.run_validation_plan_data") as run_plan:
-                result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
+        with patch.dict(os.environ, env, clear=False), patch("hunter350.validation.run_validation_plan_data") as run_plan:
+            result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
         self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
         plan = run_plan.call_args.args[0]
         self.assertEqual(plan["account_a_token_env"], names["account_a"])
@@ -163,9 +162,8 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         env = {f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",
                f"H350_REG_{SAMPLE_PREFIX}_A_CONFIRMED": "true",
                f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON": "not-json"}
-        with patch.dict(os.environ, env, clear=False):
-            with self.assertRaises(RegistrationBlocked):
-                self._call()
+        with patch.dict(os.environ, env, clear=False), self.assertRaises(RegistrationBlocked):
+            self._call()
 
     def test_registration_env_prefix_is_collision_resistant(self):
         self.assertNotEqual(_program_env_handle("foo-bar"), _program_env_handle("foo_bar"))
@@ -180,9 +178,8 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                f"H350_REG_{SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({"email": f"$ENV:H350_REG_{SAMPLE_PREFIX}_B_EMAIL"}),
                f"H350_REG_{SAMPLE_PREFIX}_A_EMAIL": "a@example.com",
                f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "b@example.com"}
-        with patch.dict(os.environ, env, clear=False):
-            with self.assertRaises(RegistrationBlocked):
-                self._call()
+        with patch.dict(os.environ, env, clear=False), self.assertRaises(RegistrationBlocked):
+            self._call()
 
     def test_explicit_rest_registration_returns_token_ephemerally(self):
         response = {"access_token": "secret-token-value", "user_id": "account-123"}
@@ -299,9 +296,8 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             "H350_REG_OTHER_PROGRAM_A_EMAIL": "other@example.com",
             f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "b@example.com",
         }
-        with patch.dict(os.environ, env, clear=False):
-            with self.assertRaises(RegistrationBlocked):
-                self._call()
+        with patch.dict(os.environ, env, clear=False), self.assertRaises(RegistrationBlocked):
+            self._call()
 
     def test_submission_eligible_non_bounty_asset_is_registration_eligible(self):
         from hunter350.registration import _eligible_registration_assets

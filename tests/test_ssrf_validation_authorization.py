@@ -20,9 +20,8 @@ class SSRFPlanAuthorizationTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), "wickrvrpresearcher_iNeed2p")
 
     def test_request_is_not_sent_when_authorization_callback_denies(self):
-        with patch("hunter350.ssrf_validation.safe_https_opener") as opener:
-            with self.assertRaises(ValidationError):
-                _get("https://example.com/fetch", authorization_check=lambda: False)
+        with patch("hunter350.ssrf_validation.safe_https_opener") as opener, self.assertRaises(ValidationError):
+            _get("https://example.com/fetch", authorization_check=lambda: False)
         opener.assert_not_called()
 
     def test_obsolete_global_toggle_does_not_block_policy_and_scope_checks(self):
@@ -42,9 +41,8 @@ class SSRFPlanAuthorizationTests(unittest.TestCase):
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
              patch("hunter350.ssrf_validation.fetch_program_details", return_value=program) as details, \
              patch("hunter350.ssrf_validation._public_origin", return_value="https://callback.example"), \
-             patch("hunter350.ssrf_validation.fetch_structured_scopes", return_value=[]) as scopes:
-            with self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
-                run_ssrf_plan("unused.json")
+             patch("hunter350.ssrf_validation.fetch_structured_scopes", return_value=[]) as scopes, self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
+            run_ssrf_plan("unused.json")
         details.assert_called_once_with("sample-program")
         scopes.assert_called_once_with("sample-program")
 
