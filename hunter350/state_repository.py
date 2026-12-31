@@ -15,6 +15,8 @@ from urllib.request import HTTPRedirectHandler
 
 from cryptography.fernet import InvalidToken
 
+from .safe_http import safe_https_opener
+
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _MAX_SNAPSHOT_BYTES = 700 * 1024
@@ -78,8 +80,8 @@ class GitHubEncryptedStateStore:
                 or port not in (None, 443) or not parsed.path.startswith("/repos/")):
             raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.") from None
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
-        opener = urllib.request.build_opener(_NoRedirect())
         try:
+            opener = safe_https_opener(url, _NoRedirect())
             with opener.open(request, timeout=20) as response:
                 raw = response.read(_MAX_RESPONSE_BYTES + 1)
                 if len(raw) > _MAX_RESPONSE_BYTES:

@@ -10,7 +10,9 @@ import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
+
+from .safe_http import safe_https_opener
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -33,7 +35,7 @@ def _request_json(url: str, *, token: str = "", timeout: int = 15) -> dict:
     if token and parsed.hostname == "api.github.com":
         headers["Authorization"] = "Bearer " + token
     request = Request(url, headers=headers, method="GET")
-    opener = build_opener(_NoRedirect())
+    opener = safe_https_opener(url, _NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError(f"Research source returned HTTP {response.status}.")

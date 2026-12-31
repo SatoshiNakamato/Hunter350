@@ -257,14 +257,15 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                     {"Location": "https://evil.example/collect"}, io.BytesIO(b"redirect"),
                 )
         opener = RedirectingOpener()
-        with patch("hunter350.state_repository.urllib.request.build_opener", return_value=opener) as build:
+        with patch("hunter350.state_repository.safe_https_opener", return_value=opener) as make_opener:
             status, body = self.store._url_transport(
                 "GET", "https://api.github.com/repos/owner/private-state", {}, None
             )
         self.assertEqual(status, 302)
         self.assertEqual(body, b"redirect")
         self.assertEqual(opener.calls, 1)
-        self.assertIsInstance(build.call_args.args[0], _NoRedirect)
+        self.assertEqual(make_opener.call_args.args[0], "https://api.github.com/repos/owner/private-state")
+        self.assertIsInstance(make_opener.call_args.args[1], _NoRedirect)
 
     def test_github_transport_bounds_response_bytes(self):
         class OversizedResponse:
@@ -278,7 +279,7 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         class OversizedOpener:
             def open(self, _request, timeout):
                 return OversizedResponse()
-        with patch("hunter350.state_repository.urllib.request.build_opener", return_value=OversizedOpener()), self.assertRaisesRegex(StateRepositoryError, "size limit"):
+        with patch("hunter350.state_repository.safe_https_opener", return_value=OversizedOpener()), self.assertRaisesRegex(StateRepositoryError, "size limit"):
             self.store._url_transport(
                 "GET", "https://api.github.com/repos/owner/private-state", {}, None
             )
