@@ -24,7 +24,12 @@ from hunter350 import autonomous
 from hunter350.research_memory import ResearchMemory
 from hunter350.safe_http import failure_diagnostic_fields, resolve_public_https_target
 from hunter350.scope import ScopedAsset
-from hunter350.surface import _fetch_text, _surface_transport_category, discover_surface
+from hunter350.surface import (
+    _fetch_text,
+    _surface_transport_category,
+    _surface_transport_fields,
+    discover_surface,
+)
 from hunter350.terminal import _run as terminal_run
 from hunter350.terminal import run_terminal_recon
 from hunter350.upstream_tools import UpstreamToolError
@@ -331,8 +336,55 @@ class SurfaceTransportMarkerTests(unittest.TestCase):
             status, text, content_type = _fetch_text("https://example.com/", timeout=1)
         self.assertIsNone(status)
         self.assertEqual(text, "")
-        self.assertEqual(content_type, "hunter350-transport-error=dns")
+        self.assertEqual(content_type.split(";")[0], "hunter350-transport-error=dns")
         self.assertEqual(_surface_transport_category(content_type), "dns")
+        self.assertEqual(_surface_transport_fields(content_type), {
+            "error_class": "dns", "cause_type": "gaierror",
+            "errno": socket.EAI_NONAME, "os_error": "dns_name_not_found",
+        })
+        self.assertNotIn(SECRET_HOST, content_type)
+
+    def test_fetch_text_handles_resolver_failure_during_opener_construction(self):
+        def fail_resolve(*_args, **_kwargs):
+            raise socket.gaierror(
+                socket.EAI_NONAME, f"Name or service not known: {SECRET_HOST}"
+            )
+
+        with patch("hunter350.safe_http.socket.getaddrinfo", side_effect=fail_resolve):
+            status, text, content_type = _fetch_text("https://example.com/", timeout=1)
+        self.assertIsNone(status)
+        self.assertEqual(text, "")
+        self.assertEqual(_surface_transport_fields(content_type), {
+            "error_class": "dns", "cause_type": "gaierror",
+            "errno": socket.EAI_NONAME, "os_error": "dns_name_not_found",
+        })
+        self.assertNotIn(SECRET_HOST, content_type)
+
+    def test_discovery_records_resolver_failure_without_raising(self):
+        asset = ScopedAsset(
+            identifier="https://example.com", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical", scope_reference="scope-1",
+            program_handle="sample-program",
+        )
+
+        def fail_resolve(*_args, **_kwargs):
+            raise socket.gaierror(
+                socket.EAI_NONAME, f"Name or service not known: {SECRET_HOST}"
+            )
+
+        output = StringIO()
+        with redirect_stdout(output), patch(
+            "hunter350.safe_http.socket.getaddrinfo", side_effect=fail_resolve
+        ):
+            surface = discover_surface("https://example.com/", asset, delay=0)
+        failures = surface["source_fetch_failures"]
+        self.assertEqual(failures[0]["source"], "seed_html")
+        self.assertEqual(failures[0]["error_class"], "dns")
+        self.assertEqual(failures[0]["cause_type"], "gaierror")
+        self.assertEqual(failures[0]["errno"], socket.EAI_NONAME)
+        self.assertEqual(failures[0]["os_error"], "dns_name_not_found")
+        self.assertNotIn(SECRET_HOST, output.getvalue() + str(failures))
 
     def test_discovery_records_transport_error_class(self):
         asset = ScopedAsset(
