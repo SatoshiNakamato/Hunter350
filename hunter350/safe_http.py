@@ -12,6 +12,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import subprocess
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import (
@@ -36,9 +37,38 @@ def _safe_dns_reason(exc: socket.gaierror) -> str | None:
     return value if value in _SAFE_DNS_DIAGNOSTICS else None
 
 
+def _effective_transport_cause(exc: BaseException) -> BaseException:
+    """Return the exception instance that carries the failure category.
+
+    ``resolve_public_https_target`` wraps the original failure in a
+    ``URLError`` with a bounded string reason (``from exc`` chaining keeps
+    the cause). Classifying the wrapper's string reason would collapse
+    every DNS/validation failure to ``other``/``str``, so walk the cause
+    chain (then the ``URLError.reason`` payload) to the first real
+    exception instance.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, HTTPError):
+            return current
+        if isinstance(current, URLError):
+            chained = current.__cause__ or current.__context__
+            if chained is not None and id(chained) not in seen:
+                current = chained
+                continue
+            reason = current.reason
+            if isinstance(reason, BaseException) and not isinstance(reason, URLError):
+                return reason
+            return current
+        return current
+    return exc
+
+
 def transport_error_fields(exc: BaseException) -> dict[str, object]:
     """Classify transport errors without exposing URLs, headers, or exception text."""
-    cause = exc.reason if isinstance(exc, URLError) else exc
+    cause = _effective_transport_cause(exc)
     if isinstance(exc, HTTPError):
         category = "redirect" if 300 <= exc.code < 400 else "http_response"
         return {"error_class": category, "exception_type": type(exc).__name__, "http_status": exc.code}
@@ -52,6 +82,8 @@ def transport_error_fields(exc: BaseException) -> dict[str, object]:
         error_class = "connection"
     elif isinstance(cause, ValueError):
         error_class = "destination_validation"
+    elif isinstance(cause, http.client.HTTPException):
+        error_class = "http_protocol"
     else:
         error_class = "other"
     fields: dict[str, object] = {
@@ -71,6 +103,8 @@ def transport_error_fields(exc: BaseException) -> dict[str, object]:
         if reason:
             fields["os_error_detail"] = reason
     elif isinstance(cause, ssl.SSLError):
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            fields["os_error"] = "certificate_verification_failed"
         reason = getattr(cause, "reason", None)
         if isinstance(reason, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", reason):
             fields["tls_reason"] = reason
@@ -86,6 +120,116 @@ def transport_error_fields(exc: BaseException) -> dict[str, object]:
     if isinstance(exc, HTTPError):
         fields["http_status"] = exc.code
     return fields
+
+
+_URL_TEXT_RE = re.compile(r"https?://[^\s\"'<>]+")
+_BEARER_TEXT_RE = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+")
+_TOKEN_SHAPE_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b"
+)
+
+
+def sanitize_failure_detail(value: object, *, limit: int = 180) -> str:
+    """Bound exception text for persistence: no URLs, tokens, or raw secrets.
+
+    Hostnames and other request-sensitive text are removed by stripping
+    URLs; bearer/API-token shapes are replaced. Callers needing exact
+    configured-secret removal apply the provider redactor on top.
+    """
+    text = _URL_TEXT_RE.sub("<url>", str(value or ""))
+    text = _BEARER_TEXT_RE.sub(r"\1[REDACTED]", text)
+    text = _TOKEN_SHAPE_RE.sub("[REDACTED_TOKEN]", text)
+    return " ".join(text.replace("\r", " ").replace("\n", " ").split())[:limit]
+
+
+def _diagnostic_detail_for(cause: BaseException, fields: dict[str, object]) -> str:
+    """Derive a safe one-line detail from the effective cause's stable fields."""
+    error_class = fields.get("error_class")
+    if error_class == "dns":
+        return str(fields.get("os_error_detail") or fields.get("os_error") or "dns_resolution_failure")
+    if error_class == "tls":
+        parts = [str(fields.get("os_error") or "tls_failure")]
+        if fields.get("tls_reason"):
+            parts.append(str(fields["tls_reason"]))
+        return " ".join(parts)
+    if isinstance(cause, OSError) and fields.get("os_error"):
+        return str(fields["os_error"])
+    if error_class == "timeout":
+        return "timeout"
+    return ""
+
+
+def failure_diagnostic_fields(exc: BaseException) -> dict[str, object]:
+    """Return bounded, sanitized diagnostic fields for any failure boundary.
+
+    Transport failures reuse :func:`transport_error_fields`; subprocess
+    launch/timeout/exit failures and generic exceptions keep their type,
+    return code, and a sanitized bounded detail. URLs, hostnames embedded
+    in TLS/DNS errors, bearer tokens, and API-token shapes never survive.
+    """
+    cause = _effective_transport_cause(exc)
+    fields = transport_error_fields(exc)
+    detail = _diagnostic_detail_for(cause, fields)
+    if isinstance(exc, HTTPError) or isinstance(cause, HTTPError):
+        error = exc if isinstance(exc, HTTPError) else cause
+        reason = sanitize_failure_detail(getattr(error, "reason", ""), limit=120)
+        detail = f"HTTP {error.code} {reason}".strip()
+    elif isinstance(cause, subprocess.TimeoutExpired):
+        fields["error_class"] = "subprocess_timeout"
+        cmd = getattr(cause, "cmd", "")
+        program = ""
+        if isinstance(cmd, (list, tuple)) and cmd:
+            program = str(cmd[0]).rsplit("/", 1)[-1][:80]
+        elif isinstance(cmd, str) and cmd:
+            program = cmd.split()[0].rsplit("/", 1)[-1][:80]
+        timeout_value = getattr(cause, "timeout", None)
+        detail = f"subprocess timeout after {timeout_value}s{(' (' + program + ')') if program else ''}"
+    elif isinstance(cause, subprocess.CalledProcessError):
+        fields["error_class"] = "subprocess_exit"
+        fields["returncode"] = cause.returncode
+        stderr_tail = sanitize_failure_detail(
+            getattr(cause, "stderr", "") or getattr(cause, "output", ""), limit=140
+        )
+        detail = f"exit={cause.returncode}" + (f"; {stderr_tail}" if stderr_tail else "")
+    else:
+        # Wrapper-level subprocess kinds (e.g. upstream_tools.UpstreamToolError)
+        # carry an explicit machine-readable kind on the exception itself.
+        kind = str(getattr(exc, "kind", "") or "").strip()
+        kind_map = {
+            "launch": "subprocess_launch", "timeout": "subprocess_timeout",
+            "exit": "subprocess_exit", "output_limit": "subprocess_output_limit",
+        }
+        if kind in kind_map:
+            fields["error_class"] = kind_map[kind]
+            returncode = getattr(exc, "returncode", None)
+            if isinstance(returncode, int):
+                fields["returncode"] = returncode
+            detail = sanitize_failure_detail(exc, limit=180)
+        elif (
+            fields.get("error_class") == "other"
+            and isinstance(cause, OSError)
+            and getattr(cause, "errno", None) in {
+                errno.EACCES, errno.ENOENT, errno.E2BIG, errno.ELIBBAD, errno.ENOMEM,
+            }
+            and not isinstance(cause, (ConnectionError, TimeoutError))
+        ):
+            # Plausible subprocess launch failure surfaced as a bare OSError.
+            fields["error_class"] = "subprocess_launch"
+            detail = sanitize_failure_detail(
+                getattr(cause, "strerror", "") or type(cause).__name__, limit=120
+            )
+    if not detail and fields.get("error_class") not in {"dns", "tls", "timeout", "connection"}:
+        # Generic boundary: keep the message useful but bounded/sanitized.
+        # Skip wrapper string reasons that merely restate the type.
+        raw = cause.reason if isinstance(cause, URLError) and isinstance(cause.reason, str) else cause
+        if not (isinstance(cause, URLError) and isinstance(cause.reason, str) and "Blocked unsafe" in cause.reason):
+            detail = sanitize_failure_detail(raw, limit=180)
+    fields["detail"] = detail[:200]
+    if type(exc).__name__ != fields.get("exception_type"):
+        fields["cause_type"] = fields["exception_type"]
+        fields["exception_type"] = type(exc).__name__
+    return fields
+
 
 
 def _is_public_ip(value: str) -> bool:

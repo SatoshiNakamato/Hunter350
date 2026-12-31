@@ -29,8 +29,11 @@ def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, s
             env={"PATH": "/usr/bin:/bin", "LANG": "C"},
         )
         return result.returncode, result.stdout[:OUTPUT_LIMIT].decode("utf-8", "replace")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, type(exc).__name__
+    except subprocess.TimeoutExpired:
+        return None, f"TimeoutExpired(timeout={timeout}s)"
+    except OSError as exc:
+        reason = getattr(exc, "strerror", "") or type(exc).__name__
+        return None, f"OSError({type(exc).__name__}: {reason[:80]})"
 
 
 def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
@@ -73,11 +76,16 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
             "tls": None,
         }
 
+    tool_failures = []
     dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
+    if dns_a_code is None:
+        tool_failures.append({"command": "dig A", "error": dns_a[:120]})
     if callable(authorization_check) and not authorization_check():
         return {"status": "BLOCKED_AUTHORIZATION", "commands": ["dig"],
                 "authorization_revoked": True, "resolved_addresses": addresses[:16]}
     dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
+    if dns_aaaa_code is None:
+        tool_failures.append({"command": "dig AAAA", "error": dns_aaaa[:120]})
     result = {
         "status": "COMPLETED",
         "commands": ["dig"],
@@ -88,6 +96,7 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
         "tls": None,
         "shell_used": False,
         "arbitrary_commands_allowed": False,
+        **({"tool_failures": tool_failures} if tool_failures else {}),
     }
     # URL assets bind scheme and port exactly. Never promote an HTTP-only URL
     # authorization into a TLS connection on port 443.
@@ -104,6 +113,9 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
         "/usr/bin/openssl", "s_client", "-connect", connect_target,
         "-servername", host, "-verify_hostname", host, "-brief", "-verify_return_error",
     ])
+    if tls_code is None:
+        tool_failures.append({"command": "openssl s_client", "error": tls_output[:120]})
+        result["tool_failures"] = tool_failures
     protocol = next((line.split(":", 1)[1].strip() for line in tls_output.splitlines()
                      if line.strip().startswith("Protocol version:")), None)
     cipher = next((line.split(":", 1)[1].strip() for line in tls_output.splitlines()

@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .research_resources import wordlist_candidate_page
-from .safe_http import safe_https_opener, user_agent_for_url
+from .safe_http import failure_diagnostic_fields, safe_https_opener, user_agent_for_url
 from .scope import ScopedAsset, url_is_in_scope
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
@@ -103,6 +103,13 @@ def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
     return clean if url_is_in_scope(clean, asset) else None
 
 
+def _surface_transport_category(content_type: str) -> str:
+    marker = "hunter350-transport-error="
+    if marker in content_type:
+        return content_type.split(marker, 1)[1].split(";", 1)[0].strip()[:40]
+    return ""
+
+
 def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int | None, str, str]:
     if callable(authorization_check) and not authorization_check():
         return None, "", "hunter350-authorization-blocked"
@@ -124,8 +131,9 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
             retry_after = str((exc.headers or {}).get("Retry-After", "60"))
             content_type += "; hunter350-rate-limited=" + retry_after
         return exc.code, "", content_type
-    except (URLError, TimeoutError, OSError):
-        return None, "", ""
+    except (URLError, TimeoutError, OSError) as exc:
+        category = str(failure_diagnostic_fields(exc).get("error_class") or "other")
+        return None, "", f"hunter350-transport-error={category}"
     truncated = len(body) > MAX_DOCUMENT_BYTES
     if content_range and "/" in content_range:
         try:
@@ -339,7 +347,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             retry_after_seconds = 60
     source_fetch_failures = []
     if source_fetch_failed:
-        source_fetch_failures.append({"source": "seed_html", "status": status})
+        seed_category = _surface_transport_category(content_type)
+        source_fetch_failures.append({
+            "source": "seed_html", "status": status,
+            **({"error_class": seed_category} if seed_category else {}),
+        })
         if not rate_limited:
             _mark_source_failure("seed_html", seed_url)
     else:
@@ -479,7 +491,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         if (js_status is None or not 200 <= js_status < 400
                 or not any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))):
             source_fetch_failed = True
-            source_fetch_failures.append({"source": "javascript", "status": js_status})
+            js_category = _surface_transport_category(js_type)
+            source_fetch_failures.append({
+                "source": "javascript", "status": js_status,
+                **({"error_class": js_category} if js_category else {}),
+            })
         script_failure_key = _source_failure_key("javascript", script_url)
         script_fetch_ok = (
             js_status is not None and 200 <= js_status < 400
@@ -535,7 +551,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         except json.JSONDecodeError:
             spec = {}
             source_fetch_failed = True
-            source_fetch_failures.append({"source": "openapi_json", "status": spec_status})
+            source_fetch_failures.append({
+                "source": "openapi_json", "status": spec_status,
+                **({"error_class": category}
+                   if (category := _surface_transport_category(spec_type)) else {}),
+            })
         if spec_status in {429, 503} or "hunter350-rate-limited=" in spec_type:
             rate_limited = True
             try:
@@ -547,7 +567,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         if (spec_status is None or not 200 <= spec_status < 400
                 or not isinstance(spec, dict)):
             source_fetch_failed = True
-            source_fetch_failures.append({"source": "openapi", "status": spec_status})
+            source_fetch_failures.append({
+                "source": "openapi", "status": spec_status,
+                **({"error_class": category}
+                   if (category := _surface_transport_category(spec_type)) else {}),
+            })
         spec_failure_key = _source_failure_key("openapi", spec_url)
         spec_fetch_ok = (
             spec_status is not None and 200 <= spec_status < 400

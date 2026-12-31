@@ -23,7 +23,7 @@ from .policy import (
 from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
-from .safe_http import safe_https_opener, user_agent_for_url
+from .safe_http import failure_diagnostic_fields, safe_https_opener, user_agent_for_url
 from .scope import (
     observation_targets,
     safe_scope_identifier,
@@ -91,7 +91,8 @@ def probe_cors(url: str, timeout: int = 8, authorization_check=None) -> dict:
     except HTTPError as exc:
         headers, status = exc.headers, exc.code
     except (URLError, TimeoutError, ssl.SSLError) as exc:
-        return {"status": None, "error": type(exc).__name__, "observation": None}
+        return {"status": None, "error": type(exc).__name__, "observation": None,
+                **failure_diagnostic_fields(exc)}
     retry_after_seconds = 60
     if status in {429, 503}:
         raw_retry = str(headers.get("Retry-After", "60"))
@@ -145,7 +146,8 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
         status, headers = exc.code, exc.headers
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"url": url, "error": type(exc).__name__,
-                "observed_at": datetime.now(UTC).isoformat(), "observations": []}
+                "observed_at": datetime.now(UTC).isoformat(), "observations": [],
+                **failure_diagnostic_fields(exc)}
 
     observations = []
     if status in {429, 503}:
@@ -351,6 +353,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                                 "scope_reference": asset.scope_reference,
                                 "asset_identifier": asset.identifier,
                                 "reason": "SUBFINDER_" + str(exc)[:120],
+                                "error_kind": getattr(exc, "kind", "other"),
                                 "source": "SUBFINDER", "active_requests_made": 0,
                             })
                 if (os.getenv("HUNTER350_AMASS_ENABLED", "false").strip().lower() == "true"
@@ -374,6 +377,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                                 "scope_reference": asset.scope_reference,
                                 "asset_identifier": asset.identifier,
                                 "reason": "AMASS_" + str(exc)[:120],
+                                "error_kind": getattr(exc, "kind", "other"),
                                 "source": "AMASS", "active_requests_made": 0,
                             })
             # Keep existing wildcard hosts at their saved positions. Sorting
@@ -653,6 +657,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     result["upstream_inventory"] = {
                         "status": "ERROR", "error_type": type(exc).__name__,
                         "signal_only": True,
+                        **failure_diagnostic_fields(exc),
                     }
         if result["surface_manifest"].get("rate_limited") is True:
             result["terminal_recon"] = {
@@ -681,7 +686,8 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     )
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
-                                                "commands": []}
+                                                "commands": [],
+                                                **failure_diagnostic_fields(exc)}
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
             "asset_type": asset.asset_type, "asset_identifier": asset.identifier, 

@@ -14,7 +14,8 @@ class _MemoryStub:
         self.retry_calls = 0
         self.save_calls = 0
 
-    def record_failure(self, selected, error_type, *, base_delay_minutes=15, max_delay_minutes=360):
+    def record_failure(self, selected, error_type, *, base_delay_minutes=15, max_delay_minutes=360,
+                       diagnostic=None):
         self.retry_calls += 1
         assert self.error.__traceback__ is None
         assert self.collect.called
@@ -88,7 +89,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 )
 
         self.assertEqual(memory.retry_calls, 1)
-        self.assertTrue(any("durable save failed" in message for message in captured.output))
+        self.assertTrue(any("state save deferred" in message for message in captured.output))
         self.assertEqual(result["retry_after_minutes"], 60)
 
     def test_unknown_headroom_skips_full_snapshot_rewrite(self):

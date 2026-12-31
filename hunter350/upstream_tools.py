@@ -40,7 +40,18 @@ _ENV_ALLOWLIST = (
 
 
 class UpstreamToolError(RuntimeError):
-    pass
+    """Upstream tool failure with a machine-readable ``kind`` for diagnostics.
+
+    ``kind`` distinguishes subprocess launch, timeout, non-zero exit, and
+    output-limit failures so persisted records never collapse them into a
+    generic message loss. ``returncode`` is set for non-zero exits.
+    """
+
+    def __init__(self, message: str = "", *, kind: str = "other",
+                 returncode: int | None = None):
+        super().__init__(message)
+        self.kind = str(kind)[:40] or "other"
+        self.returncode = returncode if isinstance(returncode, int) else None
 
 
 class AuthorizationRevokedError(UpstreamToolError):
@@ -71,9 +82,9 @@ def _run(name: str, args: list[str], *, input_text: str = "",
     """Run a tool with bounded disk-backed output and kill its process group on limits."""
     binary = shutil.which(name)
     if not binary:
-        raise UpstreamToolError(f"{name} is not installed")
+        raise UpstreamToolError(f"{name} is not installed", kind="launch")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
-        raise UpstreamToolError("Invalid upstream tool arguments")
+        raise UpstreamToolError("Invalid upstream tool arguments", kind="invalid_args")
     child_env = _minimal_child_env()
     bounded_timeout = max(5, min(int(timeout), 900))
     input_file = output_file = None
@@ -126,10 +137,12 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                         pass
                 if output_size + monitored_size > MAX_OUTPUT_BYTES:
                     stop_process()
-                    raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
+                    raise UpstreamToolError(
+                        f"{name} output exceeded the safe parsing limit", kind="output_limit"
+                    )
                 if now >= deadline:
                     stop_process()
-                    raise UpstreamToolError(f"{name} timed out")
+                    raise UpstreamToolError(f"{name} timed out", kind="timeout")
                 if callable(authorization_check) and now - last_auth_check >= 1.0:
                     last_auth_check = now
                     if not authorization_check():
@@ -137,12 +150,17 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                         raise AuthorizationRevokedError("authorization changed during upstream scan")
                 time.sleep(0.1)
             if process.returncode:
-                raise UpstreamToolError(f"{name} exited with status {process.returncode}")
+                raise UpstreamToolError(
+                    f"{name} exited with status {process.returncode}",
+                    kind="exit", returncode=process.returncode,
+                )
             if callable(authorization_check) and not authorization_check():
                 raise AuthorizationRevokedError("authorization changed after upstream scan")
             output_size = os.fstat(output_file.fileno()).st_size
             if output_size > MAX_OUTPUT_BYTES:
-                raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
+                raise UpstreamToolError(
+                    f"{name} output exceeded the safe parsing limit", kind="output_limit"
+                )
             output_file.seek(0)
             return output_file.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
         except UpstreamToolError:
@@ -152,7 +170,9 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         except OSError as exc:
             if process is not None:
                 stop_process()
-            raise UpstreamToolError(f"{name} execution failed: {type(exc).__name__}") from exc
+            raise UpstreamToolError(
+                f"{name} execution failed: {type(exc).__name__}", kind="launch"
+            ) from exc
         finally:
             # Always reap a surviving child before releasing its temporary files.
             if process is not None:
@@ -224,7 +244,9 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
         try:
             output_path = Path(output)
             if output_path.stat().st_size > MAX_OUTPUT_BYTES:
-                raise UpstreamToolError("amass output exceeded the safe parsing limit")
+                raise UpstreamToolError(
+                    "amass output exceeded the safe parsing limit", kind="output_limit"
+                )
             lines = output_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except FileNotFoundError:
             lines = []
