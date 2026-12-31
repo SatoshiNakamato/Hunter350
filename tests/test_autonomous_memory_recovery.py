@@ -79,6 +79,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 patch.object(autonomous.gc, "collect") as collect,
                 patch.object(autonomous, "memory_snapshot", return_value={"available_mb": 300}),
                 patch.object(autonomous, "memory_floor_mb", return_value=256),
+                self.assertLogs(autonomous._LOG, level="WARNING") as captured,
             ):
                 memory.collect = collect
                 error_type, error_at = autonomous._release_exception_frames(error)
@@ -87,6 +88,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 )
 
         self.assertEqual(memory.retry_calls, 1)
+        self.assertTrue(any("durable save failed" in message for message in captured.output))
         self.assertEqual(result["retry_after_minutes"], 60)
 
     def test_unknown_headroom_skips_full_snapshot_rewrite(self):

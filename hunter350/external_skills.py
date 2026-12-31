@@ -77,7 +77,7 @@ def _skill_metadata(document: str, expected_name: str = "") -> tuple[str, str]:
         lines = [line.strip() for line in document.splitlines() if line.strip()]
         description = next((line[:500] for line in lines if not line.startswith("#")), "")
         return expected_name, description
-    match = re.match(r"^---\s*\n(.*?)\n---(?:\s*\n|$)", document, re.S)
+    match = re.match(r"^---\s*\n(.*?)\n---(?:\s*\n|$)", document, re.DOTALL)
     if not match:
         return "", ""
     fields = {}
@@ -95,9 +95,11 @@ def _selected_skill_names(classes: list[str] | None, context: str = "") -> list[
     haystack = haystack.lower().replace("-", "_")
     selected = list(BASE_SKILLS)
     for name, terms in ROUTES.items():
-        if any(term.lower().replace("-", "_") in haystack for term in terms):
-            if name not in selected:
-                selected.append(name)
+        if (
+            any(term.lower().replace("-", "_") in haystack for term in terms)
+            and name not in selected
+        ):
+            selected.append(name)
     if len(selected) == len(BASE_SKILLS):
         selected.append("web2-recon")
     # Keep prompt cost bounded while preserving complete skill documents.

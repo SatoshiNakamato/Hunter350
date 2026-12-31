@@ -5,6 +5,7 @@ import atexit
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -28,6 +29,8 @@ from .resource_guard import exclusive_memory_stage
 from .scope import scope_asset_from_api, target_url, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
+
+_LOG = logging.getLogger(__name__)
 
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
@@ -312,8 +315,8 @@ def _cleanup_browser_temp_dir() -> None:
     try:
         from .resource_guard import release_process_memory
         release_process_memory()
-    except Exception:  # noqa: BLE001 - reclamation is best-effort only
-        pass
+    except Exception as exc:  # noqa: BLE001 - reclamation is best-effort only
+        _LOG.debug("Post-browser memory reclamation failed: error_type=%s", type(exc).__name__)
 
 
 
@@ -1576,13 +1579,13 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         try:
             if "context" in locals():
                 context.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - cleanup cannot replace the primary result
+            _LOG.warning("Browser context cleanup failed: error_type=%s", type(exc).__name__)
         try:
             if "browser" in locals():
                 browser.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - cleanup cannot replace the primary result
+            _LOG.warning("Browser process cleanup failed: error_type=%s", type(exc).__name__)
         _cleanup_browser_temp_dir()
     next_offset = offset + processed_pages
     cycle_complete = next_offset >= len(eligible_pages)

@@ -264,16 +264,15 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertNotIn("HTTP_PROXY", env)
 
     def test_template_root_expands_home_and_uses_one_configured_directory(self):
-        with tempfile.TemporaryDirectory() as home:
-            with patch.dict(os.environ, {
-                "HOME": home,
-                "HUNTER350_NUCLEI_TEMPLATE_DIR": "~/custom-nuclei-templates",
-                "NUCLEI_TEMPLATES_DIR": "/unused/default-templates",
-            }):
-                self.assertEqual(
-                    _nuclei_template_root(),
-                    Path(home) / "custom-nuclei-templates",
-                )
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {
+            "HOME": home,
+            "HUNTER350_NUCLEI_TEMPLATE_DIR": "~/custom-nuclei-templates",
+            "NUCLEI_TEMPLATES_DIR": "/unused/default-templates",
+        }):
+            self.assertEqual(
+                _nuclei_template_root(),
+                Path(home) / "custom-nuclei-templates",
+            )
 
     def test_template_update_repairs_empty_inventory_even_with_fresh_marker(self):
         from types import SimpleNamespace
@@ -1334,7 +1333,7 @@ http:
 
 
     def test_permission_guard_reports_operation_without_exposing_path(self):
-        import hunter350.nuclei_runner as nuclei_runner
+        from hunter350 import nuclei_runner
 
         def denied():
             raise PermissionError(13, "permission denied", "/data/private-path")

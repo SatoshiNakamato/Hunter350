@@ -35,8 +35,10 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
 
     def test_authentication_coverage_uses_session_boundary_fixture_readiness(self):
         from hunter350.class_validators import CLASS_SPECS, coverage_catalog
+        from hunter350.validation_engine import AUTOMATED_ADAPTERS
 
         spec = CLASS_SPECS["authentication"]
+        self.assertEqual(AUTOMATED_ADAPTERS["authentication"], "approved_class_fixture")
         self.assertEqual(spec.mode, "approved_fixture")
         self.assertEqual(spec.adapter, "approved_class_fixture")
         with patch(

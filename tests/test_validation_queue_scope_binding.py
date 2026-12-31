@@ -31,6 +31,10 @@ class ValidationQueueScopeBindingTests(unittest.TestCase):
         self.assertEqual(len(result["tasks"]), 2)
         self.assertEqual({row["scope_reference"] for row in result["tasks"]},
                          {"scope-a", "scope-b"})
+        for task in result["tasks"]:
+            self.assertEqual(task["status"], "QUEUED_NOT_EXECUTED")
+            self.assertEqual(task["adapter_mapping_status"], "MAPPED_FOR_RESEARCH_ROUTING")
+            self.assertEqual(task["proof_status"], "NOT_PROVEN")
 
     def test_same_scope_endpoint_merges_class_hints_and_methods(self):
         from hunter350.validation_engine import _known_endpoints

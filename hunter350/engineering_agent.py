@@ -231,13 +231,17 @@ def _validate_generated_test(source: str) -> None:
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec", "compile", "__import__"}:
                 raise EngineeringError("Generated tests cannot use dynamic code execution.")
-            if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-                if node.func.value.id == "os" and node.func.attr in {
+            if (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+                and node.func.attr in {
                     "system", "popen", "exec", "execl", "execle", "execlp", "execv",
                     "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp",
                     "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
-                }:
-                    raise EngineeringError("Generated tests cannot execute operating-system commands.")
+                }
+            ):
+                raise EngineeringError("Generated tests cannot execute operating-system commands.")
 
 
 def _allowed_path(name: str) -> Path:
@@ -322,7 +326,8 @@ def _propose_provider_call(prompt: str) -> tuple[dict, str]:
                     "propose: provider JSON unparseable (attempt 1/2); "
                     "retrying with strict format reminder.",
                 )
-    assert last_error is not None
+    if last_error is None:
+        raise EngineeringError("Provider retry loop completed without a result or error.")
     raise last_error
 
 

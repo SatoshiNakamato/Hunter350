@@ -49,6 +49,8 @@ class AiToValidationRuntimeTests(unittest.TestCase):
             self.assertEqual(queue["task_count"], 1)
             self.assertEqual(queue["tasks"][0]["class"], "cors")
             self.assertEqual(queue["tasks"][0]["endpoint"], endpoint)
+            self.assertEqual(queue["tasks"][0]["status"], "QUEUED_NOT_EXECUTED")
+            self.assertEqual(queue["tasks"][0]["proof_status"], "NOT_PROVEN")
 
             with patch("hunter350.autonomous_validation._current_assets", return_value=[asset]), \
                  patch("hunter350.autonomous_validation._request", return_value={

@@ -90,11 +90,7 @@ def _safe_public_url(url: str) -> bool:
     try:
         parsed = urlsplit(str(url or ""))
         host = (parsed.hostname or "").lower().rstrip(".")
-        if (parsed.scheme != "https" or host not in ALLOWED_HOSTS
-                or parsed.username or parsed.password or parsed.port not in (None, 443)
-                or parsed.query or parsed.fragment):
-            return False
-        return True
+        return not (parsed.scheme != "https" or host not in ALLOWED_HOSTS or parsed.username or parsed.password or parsed.port not in (None, 443) or parsed.query or parsed.fragment)
     except (TypeError, ValueError):
         return False
 

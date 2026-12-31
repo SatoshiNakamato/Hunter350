@@ -120,9 +120,8 @@ class AccountVaultTests(unittest.TestCase):
             lock.symlink_to(victim)
             with patch.dict(os.environ, {
                 "HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE",
-            }):
-                with self.assertRaises(OSError):
-                    AccountVault(path=str(path), key=Fernet.generate_key().decode())
+            }), self.assertRaises(OSError):
+                AccountVault(path=str(path), key=Fernet.generate_key().decode())
             self.assertEqual(victim.read_text(encoding="utf-8"), "preserve")
 
     def test_recovery_marker_symlink_is_not_read(self):

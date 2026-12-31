@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import gc
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -48,6 +49,8 @@ from .resource_guard import (
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
 
+_LOG = logging.getLogger(__name__)
+
 # Discovery and other bounded services share slots; Chromium owns the exclusive slot.
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
@@ -79,12 +82,12 @@ def _release_exception_frames(error: BaseException) -> tuple[str, str]:
         error.__traceback__ = None
         error.__context__ = None
         error.__cause__ = None
-    except Exception:  # noqa: BLE001 - traceback release is best-effort
-        pass
+    except Exception as exc:  # noqa: BLE001 - traceback release is best-effort
+        _LOG.debug("Traceback release failed: error_type=%s", type(exc).__name__)
     try:
         gc.collect()
-    except Exception:  # noqa: BLE001 - cleanup must not mask the original failure
-        pass
+    except Exception as exc:  # noqa: BLE001 - cleanup must not mask the original failure
+        _LOG.debug("Garbage collection after research failure failed: error_type=%s", type(exc).__name__)
     return error_type, error_at
 
 
@@ -105,7 +108,8 @@ def _schedule_memory_pressure_retry(
         retry = memory.record_failure(
             selected, error_type, base_delay_minutes=60, max_delay_minutes=360
         )
-    except Exception:  # noqa: BLE001 - even the small in-memory marker may fail
+    except Exception as exc:  # noqa: BLE001 - even the small in-memory marker may fail
+        _LOG.error("Research retry marker could not be recorded: error_type=%s", type(exc).__name__)
         return fallback
     try:
         pressure = memory_snapshot()
@@ -120,8 +124,8 @@ def _schedule_memory_pressure_retry(
             and raw_available >= raw_memory_floor_mb()
         ):
             memory.save()
-    except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
-        pass
+    except Exception as exc:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
+        _LOG.warning("Research retry remains memory-only; durable save failed: error_type=%s", type(exc).__name__)
     return {**retry, "error_at": error_at}
 
 
@@ -1079,7 +1083,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     cursor_complete = cursor.get("cycle_complete") is True
     updated_at = str(cursor.get("updated_at") or "")
     try:
-        completed_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        completed_at = datetime.fromisoformat(updated_at)
         if completed_at.tzinfo is None:
             completed_at = completed_at.replace(tzinfo=UTC)
         age_seconds = max(0.0, (datetime.now(UTC) - completed_at).total_seconds())

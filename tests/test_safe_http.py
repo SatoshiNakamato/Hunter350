@@ -29,9 +29,8 @@ class SafeHttpTests(unittest.TestCase):
         with patch(
             "hunter350.safe_http.socket.getaddrinfo",
             side_effect=socket.gaierror("Name or service not known"),
-        ):
-            with self.assertRaises(URLError) as raised:
-                safe_https_opener("https://api.groq.com/openai/v1/chat/completions")
+        ), self.assertRaises(URLError) as raised:
+            safe_https_opener("https://api.groq.com/openai/v1/chat/completions")
         self.assertIn("gaierror", str(raised.exception))
         self.assertIn("Name or service not known", str(raised.exception))
 

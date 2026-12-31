@@ -212,9 +212,8 @@ class HeavyExecutorTests(TestCase):
             {"workflow_runs": [run]},
             {"artifacts": [{"id": 2, "name": heavy.PREFIX + rid, "expired": False}]},
             buf.getvalue(),
-        ]):
-            with self.assertRaisesRegex(heavy.HeavyExecutorError, "malformed"):
-                heavy.poll_nuclei_job(rid)
+        ]), self.assertRaisesRegex(heavy.HeavyExecutorError, "malformed"):
+            heavy.poll_nuclei_job(rid)
 
     def test_duplicate_identifier_rejected(self):
         with self.assertRaises(heavy.HeavyExecutorError): heavy.poll_nuclei_job("../bad")

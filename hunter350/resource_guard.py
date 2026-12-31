@@ -255,10 +255,10 @@ def cpu_fraction() -> float | None:
     """
     try:
         with open(f"{_cgroup_root()}/cpu.stat", encoding="utf-8") as handle:
-            fields = dict(
-                (parts[0], int(parts[1]))
+            fields = {
+                parts[0]: int(parts[1])
                 for parts in (line.split() for line in handle if len(line.split()) >= 2)
-            )
+            }
     except (OSError, ValueError, IndexError):
         return None
     usage = fields.get("usage_usec")
