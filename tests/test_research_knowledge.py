@@ -198,6 +198,43 @@ class ResearchKnowledgeTests(unittest.TestCase):
         )
         self.assertGreater(anomaly_id, 0)
 
+    def test_endpoint_class_test_status_distinguishes_live_and_fixture(self):
+        from hunter350.research_memory import ResearchMemory
+
+        state_path = self.root / "research.json"
+        db_path = self.root / "memory.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            memory.record_validation_outcomes("program-a", [
+                {"url": "https://example.com/search", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "ERROR_SIGNAL_ONLY",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": True},
+                {"url": "https://example.com/search", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "NOT_OBSERVED",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": False},
+                {"url": "https://example.com/profile", "class": "idor",
+                 "check": "approved-fixture", "status": "FIXTURE_PROVEN",
+                 "proof_status": "FIXTURE_PROVEN", "fixture_only": True},
+                {"url": "https://example.com/submit", "class": "xss",
+                 "check": "isolated_browser_xss_canary", "status": "SKIPPED_POLICY",
+                 "proof_status": "NOT_PROVEN"},
+            ])
+            store = KnowledgeStore(db_path)
+            status = store.endpoint_class_test_status("program-a")
+            from hunter350.research_knowledge import _endpoint_fingerprint
+            search_fp = _endpoint_fingerprint("https://example.com/search")
+            profile_fp = _endpoint_fingerprint("https://example.com/profile")
+            # Latest live row for the pair wins (EXECUTED after NOT_OBSERVED).
+            self.assertEqual(status[(search_fp, "sql_injection")]["status"], "EXECUTED")
+            self.assertEqual(status[(search_fp, "sql_injection")]["outcome"], "no_signal")
+            # Fixture-channel proof never appears as live completion.
+            self.assertNotIn((profile_fp, "idor"), status)
+            fixture_status = store.endpoint_class_test_status("program-a", channel="fixture")
+            self.assertEqual(fixture_status[(profile_fp, "idor")]["status"], "QUEUED")
+            # Skipped rows are recorded but never count as executed.
+            submit_fp = _endpoint_fingerprint("https://example.com/submit")
+            self.assertEqual(status[(submit_fp, "xss")]["status"], "SKIPPED")
+
     def test_memory_syncs_all_outcomes_and_preserves_pending_on_store_failure(self):
         state_path = self.root / "research.json"
         db_path = self.root / "memory.sqlite3"

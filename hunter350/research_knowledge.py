@@ -15,6 +15,7 @@ import sqlite3
 import uuid
 from datetime import UTC
 from pathlib import Path
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 TRUST_TIERS = {"observed", "reported", "hypothesis", "unverified"}
@@ -441,6 +442,65 @@ class KnowledgeStore:
             raise KnowledgeStoreError("Tested endpoint fingerprints could not be read.") from exc
         finally:
             connection.close()
+
+    # Consolidated per-(endpoint, class) test status derived from the ledger.
+    # Fixture-channel rows never imply live execution; skipped/blocked rows
+    # never count as completed tests. Queue/hypothesis rows stay QUEUED.
+    _STATUS_BY_OUTCOME: ClassVar[dict[str, str]] = {
+        "evidence_captured": "CONFIRMED",
+        "signal": "SIGNAL_DETECTED",
+        "no_signal": "EXECUTED",
+        "blocked": "FAILED",
+        "not_tested": "SKIPPED",
+        "hypothesis": "QUEUED",
+    }
+
+    def endpoint_class_test_status(
+        self, program: str, *, channel: str = "live", limit: int = 500,
+    ) -> dict[tuple[str, str], dict]:
+        """Latest status per (endpoint_fingerprint, class) for one program.
+
+        Returns ``{(fingerprint, vulnerability_class): {"status", ...}}``
+        using the phase-5 status vocabulary. Only live-channel rows count
+        toward live completion; fixture rows are reported under their own
+        channel and never merged into live status.
+        """
+        if not str(program or "").strip():
+            return {}
+        if channel not in CHANNELS:
+            raise ValueError("Unsupported research channel.")
+        self.initialize()
+        connection = self._connect()
+        try:
+            rows = connection.execute("""
+                SELECT endpoint_fingerprint,vulnerability_class,outcome,status,
+                       proof_status,technique,occurred_at
+                FROM test_ledger
+                WHERE program=? AND channel=? AND endpoint_fingerprint<>''
+                ORDER BY occurred_at DESC LIMIT ?
+            """, (_clean(program, 160), channel,
+                  max(1, min(int(limit), 5000)))).fetchall()
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Endpoint test status could not be read.") from exc
+        finally:
+            connection.close()
+        latest: dict[tuple[str, str], dict] = {}
+        for row in rows:
+            key = (str(row["endpoint_fingerprint"]),
+                   str(row["vulnerability_class"]).lower())
+            if key in latest:
+                continue
+            latest[key] = {
+                "status": self._STATUS_BY_OUTCOME.get(
+                    str(row["outcome"]), "NOT_ATTEMPTED"),
+                "outcome": str(row["outcome"]),
+                "row_status": str(row["status"] or "")[:100],
+                "proof_status": str(row["proof_status"] or "")[:80],
+                "technique": str(row["technique"] or "")[:160],
+                "occurred_at": str(row["occurred_at"] or ""),
+                "channel": channel,
+            }
+        return latest
 
     def record_false_positive(self, vulnerability_class: str, pattern: str,
                               explanation: str, *, program: str = "",

@@ -392,6 +392,101 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(rows[0]["control_http_status"], 200)
         self.assertEqual(rows[0]["http_status"], 500)
 
+    def test_sql_canary_two_params_sibling_preservation_and_repetition(self):
+        # Both observed parameters are differentially checked; sibling
+        # parameter names are preserved (empty values, never replayed
+        # observed values); a detected signal repeats once with a fresh
+        # marker pair and must reproduce to count.
+        from urllib.parse import parse_qs, urlsplit
+
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                 "cycle_complete": True, "endpoints": [{
+                                     "url": "https://example.com/search", "declared_methods": ["GET"],
+                                     "query_parameter_names": ["id", "lang"], "class_hints": []}]},
+        }]}
+        seen_urls = []
+
+        def fake(url, method="GET", body=None, **kwargs):
+            if method == "GET" and urlsplit(url).path == "/search":
+                seen_urls.append(url)
+                values = [v for vals in parse_qs(urlsplit(url).query).values() for v in vals]
+                if any(v.endswith("'") for v in values):
+                    return {"status": 500, "headers": {},
+                            "body": "You have an error in your SQL syntax near ''",
+                            "has_set_cookie": False}
+                return {"status": 200, "headers": {}, "body": "results", "has_set_cookie": False}
+            return {"status": 200, "headers": {}, "body": "", "has_set_cookie": False}
+
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request", side_effect=fake),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+        rows = [row for row in result["results"] if row.get("check") == "SQL_SYNTAX_ERROR_CANARY"]
+        self.assertEqual([row["parameter"] for row in rows], ["id", "lang"])
+        self.assertTrue(all(row["status"] == "ERROR_SIGNAL_ONLY" for row in rows))
+        self.assertTrue(all(row["database_error_signal"] is True for row in rows))
+        self.assertTrue(all(row["repetitions"] == 2 for row in rows))
+        sql_urls = [u for u in seen_urls if "SQL-CANARY" in u]
+        # control + quote + confirmation pair, per parameter.
+        self.assertEqual(len(sql_urls), 8)
+        for url in sql_urls:
+            parsed = parse_qs(urlsplit(url).query, keep_blank_values=True)
+            self.assertEqual(set(parsed), {"id", "lang"})
+            # Sibling values are preserved by name only, never replayed.
+            non_probe = [v for k, vals in parsed.items() for v in vals
+                         if "SQL-CANARY" not in v]
+            self.assertTrue(all(v == "" for v in non_probe))
+
+    def test_sql_canary_signal_must_reproduce_on_repetition(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                 "cycle_complete": True, "endpoints": [{
+                                     "url": "https://example.com/search", "declared_methods": ["GET"],
+                                     "query_parameter_names": ["id"], "class_hints": []}]},
+        }]}
+        quote_calls = {"count": 0}
+
+        def fake(url, method="GET", body=None, **kwargs):
+            if method == "GET" and urlsplit(url).path == "/search":
+                value = (parse_qs(urlsplit(url).query).get("id") or [""])[0]
+                if value.endswith("'"):
+                    quote_calls["count"] += 1
+                    if quote_calls["count"] == 1:
+                        return {"status": 500, "headers": {},
+                                "body": "You have an error in your SQL syntax near ''",
+                                "has_set_cookie": False}
+                    return {"status": 200, "headers": {}, "body": "results",
+                            "has_set_cookie": False}
+                return {"status": 200, "headers": {}, "body": "results", "has_set_cookie": False}
+            return {"status": 200, "headers": {}, "body": "", "has_set_cookie": False}
+
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request", side_effect=fake),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+        rows = [row for row in result["results"] if row.get("check") == "SQL_SYNTAX_ERROR_CANARY"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "NOT_OBSERVED")
+        self.assertIs(rows[0]["database_error_signal"], False)
+        self.assertEqual(rows[0]["repetitions"], 2)
+
     def test_sql_canary_control_rate_limit_stops_before_quote(self):
         from urllib.parse import parse_qs, urlsplit
 
@@ -444,6 +539,14 @@ class LiveValidationPaginationTests(unittest.TestCase):
             f"<!-- {marker} -->": ["html_comment"],
             f"<p>{marker}</p><script>{marker}</script>": ["html_text", "script_block"],
             "<p>nothing here</p>": [],
+            f"<textarea>{marker}</textarea>": ["rcdata_text"],
+            f"<title>{marker}</title>": ["rcdata_text"],
+            f"<style>.x{{content:'{marker}'}}</style>": ["style_block"],
+            f"<script>var q='{marker}';": ["script_block"],
+            f'<a title="a > b" href="/?q={marker}">x</a>': ["attribute_double_quoted"],
+            f'<div onclick="f(\'{marker}\')">x</div>': ["event_handler_attribute"],
+            f'<script src="https://x.test/{marker}.js"></script>': ["attribute_double_quoted"],
+            f"<SCRIPT>var q='{marker}';</SCRIPT>": ["script_block"],
         }
         for body, expected in cases.items():
             with self.subTest(body=body[:48]):

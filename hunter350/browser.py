@@ -187,10 +187,19 @@ def _browser_memory_pressure(memory_state: dict):
 _HOST_CACHE: dict[str, bool] = {}
 _BROWSER_TEMP_DIR: str | None = None
 
+# Free-text/input-style parameter names commonly reflected into pages.
+# Deliberately excludes credential/session/verification names (token, key,
+# password, auth, code, otp, session) and redirect-style names (next, url,
+# return, callback, target): those are tested (if at all) by their own
+# class-specific adapters, not by the XSS execution canary. Selection also
+# requires GET + https + non-stateful path, and execution is confined to an
+# isolated anonymous browser with a single guarded document navigation.
 _XSS_SAFE_PARAMETER_NAMES = {
-    "q", "query", "search", "term", "keyword", "message",
+    "q", "s", "query", "search", "term", "keyword", "message",
     "title", "text", "content", "lang", "locale", "theme",
-    "color", "format",
+    "color", "format", "input", "value", "val", "str", "name",
+    "desc", "description", "comment", "feedback", "note", "data",
+    "email", "tag",
 }
 _XSS_STATEFUL_PATH_TERMS = (
     "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",

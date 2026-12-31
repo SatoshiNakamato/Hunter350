@@ -111,6 +111,41 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertLess(source.index("rate_limited = False"),
                         source.index('"rate_limited": rate_limited'))
 
+    def test_xss_candidate_selection_boundaries(self):
+        from hunter350.browser import _xss_candidates
+
+        def row(path, param, methods):
+            return {"url": f"https://example.com{path}",
+                    "query_parameter_names": [param], "declared_methods": methods}
+
+        selected = {r["url"] for r in _xss_candidates([
+            row("/search?q=1", "q", ["GET"]),
+            row("/search?s=1", "s", ["GET"]),
+            row("/find?input=1", "input", ["GET"]),
+            row("/profile?name=1", "name", ["GET"]),
+            row("/login?email=1", "email", ["GET"]),
+            row("/search?token=1", "token", ["GET"]),
+            row("/go?next=1", "next", ["GET"]),
+            row("/search?q=1", "q", ["POST"]),
+            row("/reset?q=1", "q", ["GET"]),
+            {"url": "http://example.com/search?q=1",
+             "query_parameter_names": ["q"], "declared_methods": ["GET"]},
+        ])}
+        # Allowlisted free-text params on GET https endpoints are selected.
+        for url in ("https://example.com/search?q=1", "https://example.com/search?s=1",
+                    "https://example.com/find?input=1", "https://example.com/profile?name=1",
+                    "https://example.com/login?email=1"):
+            self.assertIn(url, selected)
+        # Credential/redirect-style names, POST-only, http, and stateful
+        # paths are never selected.
+        for url in ("https://example.com/search?token=1", "https://example.com/go?next=1",
+                    "https://example.com/reset?q=1", "http://example.com/search?q=1"):
+            self.assertNotIn(url, selected)
+        # The POST-only /search?q=1 row shares its URL with the GET row; the
+        # URL set alone cannot distinguish them, so assert on row identity.
+        post_rows = _xss_candidates([row("/only-post?q=1", "q", ["POST"])])
+        self.assertEqual(post_rows, [])
+
     def test_xss_canary_sandbox_is_page_scoped_not_context_scoped(self):
         # The strict canary sandbox (storage/fetch/XHR disabled) must be
         # installed on the disposable per-seed page, never on the shared
