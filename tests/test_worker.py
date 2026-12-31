@@ -261,6 +261,31 @@ class WorkerLifecycleTests(unittest.TestCase):
         # the third cycle is the last, so only two waits are recorded.
         self.assertEqual(waits, [45, 3600])
 
+    def test_expired_deadline_rechecks_promptly_without_busy_loop(self):
+        # A reported zero-second wake-up (deadline already expired at
+        # evaluation) rechecks after the 1s floor; the next cycle then
+        # makes progress and exits the deferred state.
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        waits = []
+        outcomes = iter([(2, 0.0), (0, None)])
+        output = StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks", return_value=True),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+            }, clear=True),
+            redirect_stdout(output),
+        ):
+            result = worker.run_worker(
+                max_cycles=2, sleep_fn=waits.append,
+                hunt_fn=lambda: next(outcomes))
+        self.assertEqual(result, 0)
+        self.assertEqual(waits, [1])
+
     def test_deferred_wakeup_falls_back_without_deadline_information(self):
         # Hunters that return a bare exit code (no deadline) keep the
         # historical bounded recheck instead of hot-looping.
