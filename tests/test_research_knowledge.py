@@ -321,6 +321,103 @@ class ResearchKnowledgeTests(unittest.TestCase):
             self.assertIn(fp("executed"),
                           store.tested_endpoint_fingerprints("program-a", channel="live"))
 
+    def test_fixture_channel_noncompletion_statuses_are_not_executed(self):
+        # Direct mapping table: every non-completion shape a fixture row can
+        # carry must classify distinctly; EXECUTED only for genuine fixture
+        # execution; unrecognized statuses fail safe to VALIDATION_REQUIRED.
+        cases = {
+            "INCONCLUSIVE_TRUNCATED": "VALIDATION_REQUIRED",
+            "INCONCLUSIVE_RESPONSE": "VALIDATION_REQUIRED",
+            "DEFERRED_REQUEST_BUDGET": "DEFERRED",
+            "DEFERRED_ENDPOINT_BUDGET": "DEFERRED",
+            "SKIPPED_REQUEST_BUDGET": "DEFERRED",
+            "RATE_LIMITED_STOP": "DEFERRED",
+            "FIXTURE_RATE_LIMITED": "DEFERRED",
+            "EDGE_FIXTURE_RATE_LIMITED": "DEFERRED",
+            "BLOCKED_POLICY": "DEFERRED",
+            "BLOCKED_AUTHORIZATION": "FAILED",
+            "SKIPPED_POLICY": "SKIPPED",
+            "NO_APPROVED_FIXTURES_CONFIGURED": "SKIPPED",
+            "FIXTURE_MAPPING_MISSING": "SKIPPED",
+            "NO_RELEVANT_FIXTURE_CLASSES": "SKIPPED",
+            "FIXTURE_REQUEST_FAILED": "FAILED",
+            "FIXTURE_VALIDATOR_ERROR": "FAILED",
+            "FIXTURE_HTTP_STATUS_NOT_SUCCESS": "FAILED",
+            "FIXTURE_RESPONSE_INVALID_JSON": "FAILED",
+            "FIXTURE_RESPONSE_TOO_LARGE": "FAILED",
+            "FIXTURE_EVIDENCE_MISSING": "FAILED",
+            "FIXTURE_BINDING_MISMATCH": "FAILED",
+            "FIXTURE_HOST_NOT_PUBLIC": "FAILED",
+            "CLASS_PROOF_INCOMPLETE": "FAILED",
+            "QUEUED_NOT_EXECUTED": "QUEUED",
+            "FIXTURE_PROOF_CAPTURED": "EXECUTED",
+            "FIXTURE_PROVEN": "EXECUTED",
+            "COMPLETED": "EXECUTED",
+            "UNRECOGNIZED_FIXTURE_STATUS": "VALIDATION_REQUIRED",
+        }
+        for row_status, expected in cases.items():
+            with self.subTest(row_status=row_status):
+                self.assertEqual(
+                    KnowledgeStore._endpoint_status(
+                        "hypothesis", row_status, "NOT_PROVEN", "fixture"),
+                    expected)
+        # Executed fixture test under the APPROVED_FIXTURE_ONLY contract.
+        self.assertEqual(
+            KnowledgeStore._endpoint_status(
+                "hypothesis", "COMPLETED", "APPROVED_FIXTURE_ONLY", "fixture"),
+            "EXECUTED")
+        self.assertEqual(
+            KnowledgeStore._endpoint_status(
+                "hypothesis", "FIXTURE_PROOF_CAPTURED", "EVIDENCE_CAPTURED", "fixture"),
+            "EXECUTED")
+
+    def test_fixture_noncompletion_rows_never_become_live_or_tested(self):
+        from hunter350.research_knowledge import _endpoint_fingerprint
+        from hunter350.research_memory import ResearchMemory
+
+        state_path = self.root / "research4.json"
+        db_path = self.root / "memory4.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            memory.record_validation_outcomes("program-a", [
+                {"url": "https://example.com/fx-inconclusive", "class": "sql_injection",
+                 "check": "approved_fixture_sql", "status": "INCONCLUSIVE_TRUNCATED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": "https://example.com/fx-ratelimited", "class": "xss",
+                 "check": "approved_fixture_xss", "status": "FIXTURE_RATE_LIMITED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": "https://example.com/fx-failed", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "FIXTURE_REQUEST_FAILED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": "https://example.com/fx-executed", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "FIXTURE_PROOF_CAPTURED",
+                 "proof_status": "EVIDENCE_CAPTURED"},
+            ])
+            store = KnowledgeStore(db_path)
+            fixture_status = store.endpoint_class_test_status("program-a", channel="fixture")
+            live_status = store.endpoint_class_test_status("program-a", channel="live")
+
+            def fp(path):
+                return _endpoint_fingerprint(f"https://example.com/{path}")
+
+            self.assertEqual(fixture_status[(fp("fx-inconclusive"), "sql_injection")]["status"],
+                             "VALIDATION_REQUIRED")
+            self.assertEqual(fixture_status[(fp("fx-ratelimited"), "xss")]["status"], "DEFERRED")
+            self.assertEqual(fixture_status[(fp("fx-failed"), "idor")]["status"], "FAILED")
+            self.assertEqual(fixture_status[(fp("fx-executed"), "idor")]["status"], "EXECUTED")
+            # Strict channel separation: no fixture row appears live, and the
+            # inconclusive fixture row does not count as a tested endpoint
+            # in either channel.
+            for path, klass in (("fx-inconclusive", "sql_injection"), ("fx-ratelimited", "xss"),
+                                ("fx-failed", "idor"), ("fx-executed", "idor")):
+                self.assertNotIn((fp(path), klass), live_status)
+            self.assertNotIn(fp("fx-inconclusive"),
+                             store.tested_endpoint_fingerprints("program-a", channel="fixture"))
+            self.assertNotIn(fp("fx-inconclusive"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
+            self.assertNotIn(fp("fx-executed"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
+
     def test_endpoint_status_limit_bounds_pairs_not_raw_rows(self):
         from hunter350.research_knowledge import _endpoint_fingerprint
         from hunter350.research_memory import ResearchMemory

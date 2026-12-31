@@ -86,14 +86,16 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
             "marker_reflected", "database_error_signal", "arithmetic_result_observed",
             "external_location", "typename_returned", "callback_observed",
         ))
-        if is_fixture:
+        if status.startswith("INCONCLUSIVE"):
+            # Attribution unsafe (e.g. truncated/status-less response): the
+            # test did not complete and must not count as tested, in either
+            # channel. Checked before the fixture branch so a fixture
+            # inconclusive row cannot ledger as a mere hypothesis.
+            outcome = "blocked"
+        elif is_fixture:
             outcome = "hypothesis"
         elif status.startswith("SKIPPED"):
             outcome = "not_tested"
-        elif status.startswith("INCONCLUSIVE"):
-            # Attribution unsafe (e.g. truncated/status-less response): the
-            # test did not complete and must not count as tested.
-            outcome = "blocked"
         elif proof == "EVIDENCE_CAPTURED":
             outcome = "evidence_captured"
         elif signal:
@@ -461,24 +463,51 @@ class KnowledgeStore:
         and never CONFIRMED-as-live. Live inconclusive attributions need
         validation; budget/policy deferrals stay distinct from skips and
         failures.
+
+        Fixture validators genuinely emit non-completion statuses
+        (FIXTURE_RATE_LIMITED, FIXTURE_HTTP_STATUS_NOT_SUCCESS,
+        FIXTURE_RESPONSE_INVALID_JSON, FIXTURE_MAPPING_MISSING,
+        NO_APPROVED_FIXTURES_CONFIGURED, BLOCKED_AUTHORIZATION, ...), and
+        prepare_validation_events can ledger INCONCLUSIVE_*/DEFERRED in
+        the fixture channel, so every non-completion shape is classified
+        explicitly below. The fail-safe default for an unrecognized
+        fixture status is VALIDATION_REQUIRED, never EXECUTED.
         """
         status = str(row_status or "").upper()
         proof = str(proof_status or "").upper()
         if channel == "fixture":
+            if status.startswith("INCONCLUSIVE"):
+                return "VALIDATION_REQUIRED"
             if proof == "EVIDENCE_CAPTURED" or "PROOF_CAPTURED" in status \
-                    or "EVIDENCE_CAPTURED" in status or "_PROVEN" in status:
+                    or "EVIDENCE_CAPTURED" in status or "_PROVEN" in status \
+                    or status.startswith("COMPLETED"):
                 return "EXECUTED"
-            # SKIPPED only when the row itself says it was skipped. An
-            # executed fixture test whose proof contract is
-            # APPROVED_FIXTURE_ONLY still executed (in the fixture channel);
-            # the proof-origin label must not relabel it SKIPPED.
-            if status.startswith("SKIPPED"):
+            if "DEFERRED" in status or "RATE_LIMITED" in status \
+                    or status.startswith("SKIPPED_REQUEST_BUDGET") \
+                    or status == "SKIPPED_SCOPE_OR_REQUEST_BUDGET" \
+                    or (status.startswith("BLOCKED")
+                        and ("SCOPE" in status or "POLICY" in status)):
+                return "DEFERRED"
+            # SKIPPED only when the row itself says it was skipped (or was
+            # never runnable for lack of fixture configuration). An executed
+            # fixture test whose proof contract is APPROVED_FIXTURE_ONLY
+            # still executed (handled by the COMPLETED check above); the
+            # proof-origin label must not relabel it SKIPPED.
+            if status.startswith("SKIPPED") or "MAPPING_MISSING" in status \
+                    or "MAPPING_INVALID" in status \
+                    or status in {"NO_APPROVED_FIXTURES_CONFIGURED",
+                                  "NO_RELEVANT_FIXTURE_CLASSES"}:
                 return "SKIPPED"
-            if "FAILED" in status or "ERROR" in status or status.startswith("BLOCKED"):
+            if "FAILED" in status or "ERROR" in status \
+                    or status.startswith("BLOCKED") \
+                    or any(token in status for token in (
+                        "NOT_SUCCESS", "INVALID_JSON", "TOO_LARGE",
+                        "EVIDENCE_MISSING", "PROOF_MISSING", "MISMATCH",
+                        "NOT_PUBLIC", "INCOMPLETE", "REJECTED")):
                 return "FAILED"
             if status.startswith(("PENDING", "HYPOTHESIS", "QUEUED", "LEAD")):
                 return "QUEUED"
-            return "EXECUTED"
+            return "VALIDATION_REQUIRED"
         if outcome == "evidence_captured":
             return "CONFIRMED"
         if status.startswith("INCONCLUSIVE"):
