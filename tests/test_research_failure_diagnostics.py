@@ -276,25 +276,36 @@ class AutonomousFailurePersistenceTests(unittest.TestCase):
 
 class CaptureFailureDiagnosticTests(unittest.TestCase):
     def _raise_from_fake_module(self, filename: str, error_factory: str):
+        # Write the raising function into a temp file carrying the target
+        # basename (e.g. engine.py) so the deepest traceback frame maps to
+        # the production stage table without exec/compile.
+        import importlib.util
+
         source = (
+            "import socket\n"
+            "from urllib.error import URLError\n"
+            "\n"
             "def boom():\n"
             f"    raise {error_factory}\n"
         )
-        namespace: dict = {
-            "URLError": URLError, "gaierror": socket.gaierror,
-            "EAI_NONAME": socket.EAI_NONAME, "MemoryError": MemoryError,
-        }
-        exec(compile(source, filename, "exec"), namespace)  # noqa: S102 - fixed test source
-        try:
-            namespace["boom"]()
-        except BaseException as exc:  # noqa: BLE001 - inspected below
-            return exc
+        with tempfile.TemporaryDirectory() as directory:
+            module_path = Path(directory) / filename.rsplit("/", 1)[-1]
+            module_path.write_text(source, encoding="utf-8")
+            spec = importlib.util.spec_from_file_location(
+                "fake_failure_stage_module", module_path
+            )
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            try:
+                module.boom()
+            except BaseException as exc:  # noqa: BLE001 - inspected below
+                return exc
         raise AssertionError("boom did not raise")
 
     def test_stage_and_category_captured_before_frame_release(self):
         error = self._raise_from_fake_module(
             "hunter350/engine.py",
-            "URLError(gaierror(EAI_NONAME, 'unresolvable'))",
+            "URLError(socket.gaierror(socket.EAI_NONAME, 'unresolvable'))",
         )
         diagnostic = autonomous._capture_failure_diagnostic(error)
         self.assertEqual(diagnostic["stage"], "surface_discovery")
