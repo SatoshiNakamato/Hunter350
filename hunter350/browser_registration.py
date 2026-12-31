@@ -153,10 +153,20 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
                                    username=username, password=password,
                                    scope_check=scope_check)
 
+    if not _clean_https_url(form_url):
+        return RegistrationResult("REGISTRATION_BLOCKED", "browser_form",
+                                  detail="FORM_URL_NOT_CLEAN_HTTPS")
+    resolver_rules = _resolver_rules_for(form_url)
+    if not resolver_rules:
+        # Never launch unpinned: recon pins scope hosts to resolved IPs,
+        # and the registration driver must fail closed the same way rather
+        # than opening a DNS-rebinding window on a scope-approved host.
+        return RegistrationResult("REGISTRATION_BLOCKED", "browser_form",
+                                  detail="DNS_PINNING_UNAVAILABLE")
     try:
         with _browser_service_slot(), sync_playwright() as playwright:
             browser = _launch_chromium(
-                playwright, resolver_rules=_resolver_rules_for(form_url))
+                playwright, resolver_rules=resolver_rules)
             try:
                 page = browser.new_page()
                 return _run(page)

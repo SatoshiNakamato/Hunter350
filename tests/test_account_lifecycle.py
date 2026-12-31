@@ -701,3 +701,97 @@ class BrowserFormTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VerifiedResumeTests(unittest.TestCase):
+    """A VERIFIED row (verification done, login pending) must resume at the
+    login step — never downgrade to pending-operator or re-poll the mailbox
+    as if verification had never happened."""
+
+    def _seed_verified(self, vault):
+        vault.put("sample-program", "A", {
+            "status": "VERIFIED", "username": "h350-a-x", "password": "pw-value-9",
+            "registration_email": EMAIL_A, "registration_host": "app.example",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "verification_message_ids": ["<done@example.com>"],
+        })
+
+    def _run_complete(self, vault, env):
+        from hunter350 import account_lifecycle
+        calls = {"mailbox": 0}
+
+        def fake_fetch(address, since_epoch):
+            calls["mailbox"] += 1
+            return []
+
+        class FakeResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit=-1):
+                return json.dumps({"access_token": "tok-after-login"}).encode()
+
+        def fake_opener(url, *handlers):
+            class Op:
+                def open(self, request, timeout=0):
+                    return FakeResp()
+            return Op()
+
+        with patch.dict(os.environ, env, clear=False), \
+             patch("hunter350.account_lifecycle.fetch_verification_messages",
+                   side_effect=fake_fetch), \
+             patch("hunter350.account_lifecycle.safe_https_opener",
+                   side_effect=fake_opener):
+            outcome = account_lifecycle.complete_account_verification(
+                vault=vault, handle="sample-program", env_handle=SAMPLE, label="A",
+                scope_check=lambda url: True)
+        return outcome, calls
+
+    def test_verified_row_resumes_login_without_mailbox_poll(self):
+        directory = tempfile.mkdtemp(prefix="h350-verified-")
+        key = Fernet.generate_key().decode()
+        vault = AccountVault(path=str(Path(directory) / "v.bin"), key=key)
+        self._seed_verified(vault)
+        env = {
+            f"H350_REG_{SAMPLE}_LOGIN_ENDPOINT": LOGIN_ENDPOINT,
+            "HUNTER350_MAILBOX_A_USER": EMAIL_A,
+            "HUNTER350_MAILBOX_A_PASSWORD": "app-password-a",
+            "HUNTER350_MAILBOX_POLL_ATTEMPTS": "1",
+            "HUNTER350_MAILBOX_POLL_INTERVAL_SECONDS": "0",
+        }
+        outcome, calls = self._run_complete(vault, env)
+        self.assertEqual(outcome["status"], "CREATED")
+        self.assertEqual(calls["mailbox"], 0)
+        row = vault.get("sample-program", "A")
+        self.assertEqual(row["status"], "CREATED")
+        self.assertEqual(row["access_token"], "tok-after-login")
+
+    def test_verified_row_without_login_endpoint_stays_verified(self):
+        directory = tempfile.mkdtemp(prefix="h350-verified-")
+        key = Fernet.generate_key().decode()
+        vault = AccountVault(path=str(Path(directory) / "v.bin"), key=key)
+        self._seed_verified(vault)
+        outcome, _calls = self._run_complete(vault, {})
+        self.assertEqual(outcome["status"], "VERIFIED")
+        self.assertEqual(outcome["detail"], "LOGIN_ENDPOINT_NOT_CONFIGURED")
+        self.assertEqual(vault.get("sample-program", "A")["status"], "VERIFIED")
+
+
+class BrowserDnsPinningTests(unittest.TestCase):
+    def test_dns_resolution_failure_blocks_before_launch(self):
+        from hunter350.browser_registration import provision_browser_registration
+        with patch("hunter350.browser_registration.socket.gethostbyname",
+                   side_effect=OSError("dns down")), \
+             patch("playwright.sync_api.sync_playwright",
+                   side_effect=AssertionError("Chromium launch attempted")):
+            result = provision_browser_registration(
+                form_url="https://app.example/signup", email=EMAIL_A,
+                username="h350-a-x", password="pw-value-1",
+                scope_check=lambda url: True)
+        self.assertEqual(result.status, "REGISTRATION_BLOCKED")
+        self.assertIn("DNS_PINNING_UNAVAILABLE", result.detail)
