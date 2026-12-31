@@ -37,6 +37,7 @@ MAX_BODY = 65536
 MIN_DELAY = 0.1
 REQUESTS_PER_ENDPOINT_BUDGET = 20
 MAX_REQUESTS_PER_CYCLE = 2000
+HOST_TRANSPORT_FAILURE_THRESHOLD = 3
 
 _ACTIVE_AUTHORIZATION_CHECK = ContextVar("hunter350_live_authorization_check", default=None)
 
@@ -1016,6 +1017,17 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 _ACTIVE_AUTHORIZATION_CHECK.reset(token)
             method_discovery_requests += 1
             status = response.get("status")
+            if status is None and response.get("authorization_revoked") is not True:
+                # No HTTP response at all (DNS/TLS/connection failure):
+                # this host cannot answer OPTIONS either. Block further
+                # discovery to it this pass, mirroring the 403 breaker
+                # below, instead of spending the discovery budget on it.
+                method_discovery_blocked_hosts.add(parsed.hostname.lower().rstrip("."))
+                method_discovery.append({
+                    "url": safe_url, "status": "HOST_TRANSPORT_UNREACHABLE",
+                    "http_status": None, "proof_status": "NOT_PROVEN",
+                })
+                continue
             if status == 403:
                 method_discovery_blocked_hosts.add(parsed.hostname.lower().rstrip("."))
                 method_discovery.append({
@@ -1183,18 +1195,65 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             if remaining > 0:
                 time.sleep(remaining)
 
+    # Per-host transport circuit breaker. A host that repeatedly fails
+    # transport (no HTTP response: DNS/TLS/connection) cannot answer the
+    # remaining checks either; after a bounded number of consecutive
+    # failures its checks are deferred this pass without network requests
+    # instead of burning the request budget and pass time retrying it.
+    # Any HTTP response (even 403/404) resets the counter: the host is
+    # reachable. Deferred checks keep their http_status=None rows, so the
+    # pass stays honestly incomplete -- never claimed as tested.
+    transport_failure_counts: dict[str, int] = {}
+    transport_circuit_open_hosts: set[str] = set()
+
+    def _transport_host(url: object) -> str:
+        try:
+            return (urlsplit(str(url or "")).hostname or "").lower().rstrip(".")
+        except ValueError:
+            return ""
+
+    def _note_transport_outcome(host: str, response: dict) -> None:
+        if not host or not isinstance(response, dict):
+            return
+        if response.get("status") is not None:
+            transport_failure_counts[host] = 0
+            return
+        if response.get("authorization_revoked") is True:
+            return
+        count = transport_failure_counts.get(host, 0) + 1
+        transport_failure_counts[host] = count
+        if count >= HOST_TRANSPORT_FAILURE_THRESHOLD and host not in transport_circuit_open_hosts:
+            transport_circuit_open_hosts.add(host)
+            results.append({
+                "host": host, "check": "HOST_TRANSPORT_DEFERRED",
+                "status": "DEFERRED_HOST_TRANSPORT",
+                "consecutive_transport_failures": count,
+                "proof_status": "NOT_PROVEN",
+                "note": "Host repeatedly failed transport (no HTTP response received); remaining checks to this host are deferred this pass without further network requests. Deferred, not tested.",
+            })
+
     def paced_request(*args, **kwargs) -> dict:
         nonlocal last_request_at
+        host = _transport_host(args[0] if args else kwargs.get("url"))
+        if host in transport_circuit_open_hosts:
+            return {"status": None, "error": "HostTransportCircuitOpen",
+                    "body_bytes": 0, "host_circuit_open": True}
         wait_for_request_slot()
         response = _request(*args, **kwargs)
         last_request_at = time.monotonic()
+        _note_transport_outcome(host, response)
         return response
 
     def paced_probe_cors(*args, **kwargs) -> dict:
         nonlocal last_request_at
+        host = _transport_host(args[0] if args else kwargs.get("url"))
+        if host in transport_circuit_open_hosts:
+            return {"status": None, "error": "HostTransportCircuitOpen",
+                    "observation": None, "host_circuit_open": True}
         wait_for_request_slot()
         response = probe_cors(*args, **kwargs)
         last_request_at = time.monotonic()
+        _note_transport_outcome(host, response)
         return response
 
     rate_limited = False
