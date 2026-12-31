@@ -51,6 +51,9 @@ from .validation_engine import build_validation_queue
 # Discovery and other bounded services share slots; Chromium owns the exclusive slot.
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
+run_approved_fixture_validators = serialized_memory_stage("approved_fixture_validation")(
+    run_approved_fixture_validators
+)
 
 
 
@@ -1324,13 +1327,10 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
                                        tasks: list[dict] | None, *, limit: int) -> dict:
     """Resume every configured owned-fixture class across worker cycles."""
     handle = str(program.get("handle") or "")
-    deferred, reason = heavy_stage_deferred("approved_class_fixtures")
-    if deferred:
-        return {
-            "status": "RESOURCE_GUARD_DEFERRED", "reason": reason,
-            "checks_run": 0, "results": [], "coverage_complete": False,
-            "cycle_complete": False,
-        }
+    # Fixture validators are bounded HTTPS requests to a researcher-owned
+    # service, not memory-dominant browser/Nuclei work. Schedule them in a
+    # shared low-memory slot so the heavy-stage admission threshold cannot
+    # starve fixture evidence indefinitely; concurrency remains capped at two.
     cursor = memory.work_cursor_for(handle, "approved_class_fixtures")
     outcome = run_approved_fixture_validators(
         program, tasks, limit=limit,
