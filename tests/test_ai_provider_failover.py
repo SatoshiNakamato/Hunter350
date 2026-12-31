@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from io import BytesIO
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
@@ -317,6 +318,23 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertTrue(ai_analysis._provider_available(
             "freepi", key="corrected-key", model="model-a"
         ))
+
+    def test_provider_failure_detail_redacts_keys_and_token_shapes(self):
+        secret = "provider-secret-123456"
+        env_secret = "env-token-123456"
+        token = "sk-1234567890abcdef123456"
+        body = (
+            f"bad key {secret} bearer abcdef123456 token {token} env {env_secret}"
+        ).encode()
+        error = HTTPError("https://provider.test", 500, "server error", {}, BytesIO(body))
+        with patch.dict(os.environ, {"OTHER_TOKEN": env_secret}):
+            ai_analysis._record_provider_failure(
+                "freepi", "HTTP_500", error, key=secret, model="model-a"
+            )
+        detail = ai_analysis._AI_STATE_CACHE["providers"]["freepi"]["last_error_detail"]
+        for private_value in (secret, env_secret, token, "abcdef123456"):
+            self.assertNotIn(private_value, detail)
+        self.assertIn("[REDACTED]", detail)
 
     def test_invalid_model_output_does_not_create_provider_cooldown(self):
         with patch.object(

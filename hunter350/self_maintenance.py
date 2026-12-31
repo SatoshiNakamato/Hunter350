@@ -132,6 +132,11 @@ def _safe_provider_error_detail(exc: Exception) -> str:
         r"\1[redacted]",
         detail,
     )
+    detail = re.sub(
+        r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b",
+        "[redacted-token]",
+        detail,
+    )
     return detail or "no exception message"
 
 
@@ -164,6 +169,7 @@ Repository context follows:
         _configured_ai_providers,
         _provider_available,
         _record_provider_failure,
+        _redact_provider_detail,
     )
     candidates, _mode = _configured_ai_providers(None, None, None, None)
     if not candidates:
@@ -186,9 +192,13 @@ Repository context follows:
             _clear_provider_failure(name)
             return parsed
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            _record_provider_failure(name, type(exc).__name__, exc)
+            _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model)
             diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
+            # Redact the full traceback; the print below keeps its tail,
+            # which is where the exception type and message appear.
+            diagnostic = _redact_provider_detail(
+                diagnostic, key=key, limit=max(len(diagnostic), 1)
+            ).replace("[REDACTED]", "[REDACTED_PROVIDER_KEY]")
             print(
                 f"Self-maintenance provider {name} failed with {type(exc).__name__}; "
                 f"diagnostic follows (provider key redacted):\\n{diagnostic[-3000:]}",

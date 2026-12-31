@@ -130,6 +130,22 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertEqual(provider, "freepi")
         configured.assert_called_once_with(None, "deepseek-v4.1-flash", None, None)
 
+    def test_provider_failure_records_key_and_redacts_error(self):
+        secret = "provider-secret-value-123"
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", secret, "test-model")], "freepi")), \
+                 patch("hunter350.ai_analysis._provider_available", return_value=True), \
+                 patch("hunter350.ai_analysis._call_provider_with_retry",
+                       side_effect=RuntimeError("failed with " + secret)), \
+                 patch("hunter350.ai_analysis._record_provider_failure") as record, \
+                 self.assertRaises(agent.EngineeringError) as caught:
+            agent._provider_call("test prompt")
+        self.assertEqual(record.call_args.args[0], "freepi")
+        self.assertEqual(record.call_args.kwargs["key"], secret)
+        self.assertEqual(record.call_args.kwargs["model"], "test-model")
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertIn("[REDACTED]", str(caught.exception))
+
     def test_provider_context_redacts_common_credentials(self):
         source = "GEMINI_API_KEY=example-secret-value\nAuthorization: Bearer abc.def.ghi\nsk-abcdefghijklmnopqrstuvwxyz123456"
         redacted = agent._redact_context(source)

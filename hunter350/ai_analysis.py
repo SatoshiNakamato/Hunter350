@@ -937,6 +937,30 @@ def _retry_after_seconds(exc: HTTPError) -> int | None:
             return None
 
 
+_PROVIDER_TOKEN_PATTERNS = (
+    re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b"),
+)
+
+
+def _redact_provider_detail(detail: str, *, key: str = "", limit: int = 240) -> str:
+    """Remove configured credentials and bearer/API-key shapes from diagnostics."""
+    secrets = {
+        value for value in (key,)
+        if isinstance(value, str) and value.strip()
+    }
+    secrets.update(
+        value for name, value in os.environ.items()
+        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET)$", name, re.IGNORECASE)
+        and len(value) >= 6
+    )
+    for secret in sorted(secrets, key=len, reverse=True):
+        detail = detail.replace(secret, "[REDACTED]")
+    detail = _PROVIDER_TOKEN_PATTERNS[0].sub(r"\1[REDACTED]", detail)
+    detail = _PROVIDER_TOKEN_PATTERNS[1].sub("[REDACTED_TOKEN]", detail)
+    return detail[:limit]
+
+
 def _record_provider_failure(
     name: str, reason: str, exc: Exception | None = None, *,
     key: str = "", model: str = "",
@@ -973,9 +997,7 @@ def _record_provider_failure(
                 detail = f"URLError: {exc.reason!s}"
             else:
                 detail = f"{type(exc).__name__}: {exc!s}"
-        if key:
-            detail = detail.replace(key, "[REDACTED]")
-        detail = detail[:240]
+        detail = _redact_provider_detail(detail, key=key)
         providers[name] = {
             "failures": failures, "retry_at": time.time() + delay,
             "configuration_blocked": configuration_error,

@@ -129,6 +129,7 @@ def _provider_call(prompt: str) -> tuple[str, str]:
         _configured_ai_providers,
         _provider_available,
         _record_provider_failure,
+        _redact_provider_detail,
     )
 
     # The engineering agent is the "brain" role: when HUNTER350_ENGINEERING_MODEL
@@ -161,8 +162,10 @@ def _provider_call(prompt: str) -> tuple[str, str]:
             _clear_provider_failure(name)
             return str(raw or ""), name
         except Exception as exc:  # noqa: BLE001 - provider failover boundary
-            _record_provider_failure(name, type(exc).__name__, exc)
-            errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:180]}")
+            _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model)
+            errors.append(
+                f"{name}: {type(exc).__name__}: {_redact_provider_detail(str(exc), key=key, limit=180)}"
+            )
     raise EngineeringError("All configured providers failed or were unavailable: " + "; ".join(errors))
 
 

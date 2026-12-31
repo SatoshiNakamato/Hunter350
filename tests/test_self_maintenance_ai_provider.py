@@ -20,6 +20,8 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
             maintenance._ask_configured_ai("repository context")
         record.assert_called_once()
         self.assertEqual(record.call_args.args[0], "freepi")
+        self.assertEqual(record.call_args.kwargs["key"], "first-secret")
+        self.assertEqual(record.call_args.kwargs["model"], "first-model")
         clear.assert_not_called()
 
     def test_provider_error_message_is_useful_and_redacts_secret(self):
