@@ -372,6 +372,21 @@ def _nuclei_stage_enabled() -> bool:
     return _nuclei_executor_readiness()[0]
 
 
+def _mirror_cycle_event_to_stdout(event_type: str, **fields: object) -> None:
+    """Mirror a durable trail event to structured stdout logs (best-effort).
+
+    The JSONL trail is the durable record; this mirror makes the same
+    sanitized facts (actual handle, cycle ID from log context, decision
+    or defer reason, retry deadline, remaining seconds) greppable in live
+    logs next to the existing cycle events. Logging failures are swallowed
+    so diagnostics can never interrupt research.
+    """
+    try:
+        emit_log(event_type, **fields)
+    except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
+        return
+
+
 class _NucleiStageError(RuntimeError):
     """Sanitized stage marker for Nuclei wrapper failures."""
 
@@ -3483,6 +3498,15 @@ def run_autonomous_hunt() -> int:
             rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
             rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
         )
+        _mirror_cycle_event_to_stdout(
+            "program_selection_evaluated", program_handle=_candidate_handle,
+            decision=_decision, decision_reason=_decision_reason,
+            previous_status=str(_candidate_row.get("last_status") or ""),
+            retry_at=str(_candidate_row.get("retry_at") or ""),
+            retry_after_seconds=int(_candidate_retry.get("retry_after_seconds", 0) or 0),
+            rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+            rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+        )
     selection_reason = "FAIR_ROTATING_DUE_QUEUE"
     retry_waiting_count = max(0, len(active_programs) - len(due) - len(rate_limited_handles))
     if not due:
@@ -3598,6 +3622,15 @@ def run_autonomous_hunt() -> int:
                 continue
             memory.append_cycle_event(
                 "program_deferred", handle=_candidate_handle,
+                defer_reason=_defer_reason, waiting_status=waiting_status,
+                previous_status=str(_candidate_row.get("last_status") or ""),
+                retry_at=str(_candidate_row.get("retry_at") or ""),
+                retry_after_seconds=int(_candidate_retry.get("retry_after_seconds", 0) or 0),
+                rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+                rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+            )
+            _mirror_cycle_event_to_stdout(
+                "program_deferred", program_handle=_candidate_handle,
                 defer_reason=_defer_reason, waiting_status=waiting_status,
                 previous_status=str(_candidate_row.get("last_status") or ""),
                 retry_at=str(_candidate_row.get("retry_at") or ""),

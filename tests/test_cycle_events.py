@@ -308,3 +308,175 @@ class CycleEventTrailHuntTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CycleTrailStdoutMirrorTests(unittest.TestCase):
+    """PR #369 trail events mirrored to structured stdout logs, coexisting
+    with PR #370's per-program retry diagnostics: stdout must retain the
+    actual handle, cycle ID, decision/reason, retry deadline, and
+    remaining seconds; mirror failures must never interrupt research."""
+
+    def _run_hunt_capture(self, memory, program):
+        from hunter350 import autonomous
+        from hunter350.log_context import set_fields
+
+        patches = [
+            patch.object(autonomous.research_memory, "ResearchMemory",
+                         return_value=memory),
+            patch.object(autonomous, "_queue_completed_program_notifications"),
+            patch.object(autonomous, "refresh_public_poc_intelligence",
+                         return_value={"status": "OK"}),
+            patch("hunter350.research_tips.refresh_public_research_tips",
+                  return_value={"status": "OK"}),
+            patch("hunter350.email_outbox.deliver_pending", return_value={}),
+            patch.object(autonomous, "_discover_program_inventory",
+                         return_value=[program]),
+            patch.object(autonomous, "_research_eligible_programs",
+                         return_value=[program]),
+            patch.object(autonomous, "_filter_completed_programs",
+                         return_value=([program], 0, 0)),
+        ]
+        for started in patches:
+            started.start()
+        output = StringIO()
+        set_fields(cycle_id="boot-test:000007", program_handle="none")
+        try:
+            with redirect_stdout(output):
+                result = autonomous.run_autonomous_hunt()
+        finally:
+            set_fields(cycle_id="", program_handle="none")
+            for started in reversed(patches):
+                started.stop()
+        events = []
+        for line in output.getvalue().splitlines():
+            if line.startswith("{"):
+                try:
+                    events.append(__import__("json").loads(line))
+                except ValueError:
+                    continue
+        return result, events
+
+    def test_deferred_stdout_mirrors_and_370_diagnostics_coexist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = str(Path(directory) / "research.json")
+            memory = ResearchMemory(state)
+            retry = memory.record_failure(
+                {"handle": "hcaptcha"}, "IncompleteResearchCycle",
+                base_delay_minutes=15, max_delay_minutes=15,
+                diagnostic={
+                    "stage": "research_cycle",
+                    "error_class": "incomplete_research",
+                    "http_status": 404,
+                })
+            cycle_events_path(state).unlink(missing_ok=True)
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            result, stdout_events = self._run_hunt_capture(memory, program)
+            self.assertEqual(result, 2)
+
+            def only(name):
+                rows = [e for e in stdout_events if e.get("event") == name]
+                self.assertEqual(len(rows), 1, name)
+                return rows[0]
+
+            evaluated = only("program_selection_evaluated")
+            self.assertEqual(evaluated["program_handle"], "hcaptcha")
+            self.assertEqual(evaluated["cycle_id"], "boot-test:000007")
+            self.assertEqual(evaluated["decision"], "RETRY_WAITING")
+            self.assertEqual(evaluated["decision_reason"], "failure_retry_backoff")
+            self.assertEqual(evaluated["retry_at"], retry["retry_at"])
+            self.assertGreater(evaluated["retry_after_seconds"], 0)
+
+            deferred = only("program_deferred")
+            self.assertEqual(deferred["program_handle"], "hcaptcha")
+            self.assertEqual(deferred["cycle_id"], "boot-test:000007")
+            self.assertEqual(deferred["defer_reason"], "RETRY_WAITING")
+            self.assertEqual(deferred["waiting_status"], "WAITING_FOR_RESEARCH_RETRY")
+            self.assertEqual(deferred["retry_at"], retry["retry_at"])
+            self.assertGreater(deferred["retry_after_seconds"], 0)
+
+            # PR #370 diagnostics preserved alongside the mirrors.
+            waiting = only("program_retry_waiting")
+            self.assertEqual(waiting["program_handle"], "hcaptcha")
+            self.assertEqual(waiting["retry_at"], retry["retry_at"])
+            self.assertEqual(waiting["failure_http_status"], 404)
+            aggregate = only("research_cycle_deferred")
+            self.assertEqual(aggregate["retry_waiting_handles"], ["hcaptcha"])
+
+            # Durable trail retains the same handle/deadline facts.
+            trail = read_cycle_events(state)
+            trail_evaluated = next(
+                e for e in trail if e["event"] == "program_selection_evaluated")
+            self.assertEqual(trail_evaluated["handle"], "hcaptcha")
+            self.assertEqual(trail_evaluated["retry_at"], retry["retry_at"])
+            trail_deferred = next(
+                e for e in trail if e["event"] == "program_deferred")
+            self.assertEqual(trail_deferred["handle"], "hcaptcha")
+            self.assertEqual(trail_deferred["defer_reason"], "RETRY_WAITING")
+
+    def test_retry_scheduled_mirrored_to_stdout_on_record_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = str(Path(directory) / "research.json")
+            memory = ResearchMemory(state)
+            output = StringIO()
+            with redirect_stdout(output):
+                retry = memory.record_failure(
+                    {"handle": "hcaptcha"}, "IncompleteResearchCycle",
+                    base_delay_minutes=1, max_delay_minutes=15,
+                    diagnostic={
+                        "stage": "research_cycle",
+                        "error_class": "incomplete_research",
+                        "http_status": 404,
+                    })
+            mirrored = [
+                __import__("json").loads(line)
+                for line in output.getvalue().splitlines()
+                if line.startswith("{")
+            ]
+            rows = [e for e in mirrored if e.get("event") == "retry_scheduled"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["program_handle"], "hcaptcha")
+            self.assertEqual(rows[0]["retry_at"], retry["retry_at"])
+            self.assertEqual(rows[0]["failure_attempts"], 1)
+            self.assertEqual(rows[0]["failure_http_status"], 404)
+            trail = read_cycle_events(state)
+            self.assertEqual(trail[-1]["event"], "retry_scheduled")
+            self.assertEqual(trail[-1]["handle"], "hcaptcha")
+
+    def test_mirror_logging_failure_never_interrupts_research(self):
+        from hunter350 import autonomous
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = str(Path(directory) / "research.json")
+            memory = ResearchMemory(state)
+            # record_failure mirror failure: retry + trail still succeed.
+            with patch("hunter350.log_context.emit",
+                       side_effect=RuntimeError("stdout broken")):
+                retry = memory.record_failure(
+                    {"handle": "hcaptcha"}, "IncompleteResearchCycle",
+                    base_delay_minutes=1, max_delay_minutes=15)
+            self.assertEqual(retry["failure_attempts"], 1)
+            trail = read_cycle_events(state)
+            self.assertEqual(trail[-1]["event"], "retry_scheduled")
+            # Autonomous mirror helper swallows emit failures outright.
+            with patch.object(autonomous, "emit_log",
+                              side_effect=RuntimeError("stdout broken")):
+                autonomous._mirror_cycle_event_to_stdout(
+                    "program_deferred", program_handle="hcaptcha")
+
+    def test_concurrent_appends_are_complete_and_readable(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = str(Path(directory) / "research.json")
+
+            def append_one(sequence):
+                return append_cycle_event(
+                    state, "program_selection_evaluated",
+                    handle="hcaptcha", sequence_number=sequence)
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(append_one, range(400)))
+            self.assertTrue(all(results))
+            events = read_cycle_events(state, limit=1000)
+            seen = {row.get("sequence_number") for row in events}
+            self.assertEqual(seen, set(range(400)))
