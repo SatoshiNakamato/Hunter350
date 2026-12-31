@@ -155,7 +155,52 @@ class NucleiDispatchGateTests(unittest.TestCase):
         run_batch.assert_not_called()
         self.assertEqual(outcome["status"], "GITHUB_JOB_DISPATCHED")
 
+    def _run_case_real_runner(self, env, which):
+        """Run _run_resumable_nuclei with the real local runner gate.
+
+        Only dispatch, inventory fingerprints, scope-asset resolution, and
+        scanner-activity authorization are stubbed; run_nuclei_batch itself
+        (including _nuclei_enabled) is real, so a disabled local
+        configuration must surface as DISABLED_BY_CONFIGURATION with
+        checks_run=0 and no local process may start.
+        """
+        from types import SimpleNamespace
+
+        from hunter350.autonomous import _run_resumable_nuclei
+
+        program = {
+            "handle": "sample-program", "policy": "",
+            "research_eligible": True, "url": "https://example.com",
+        }
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
+        }]}
+        rows = [{"url": "https://example.com/api", "scope_reference": "scope-a"}]
+        assets = [SimpleNamespace(scope_reference="scope-a", instruction="")]
+        memory = self._memory()
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.autonomous.shutil.which", return_value=which), \
+             patch("hunter350.autonomous.nuclei_template_fingerprint",
+                   return_value={"status": "READY", "digest": "tpl"}), \
+             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+                   return_value={"digest": "scope", "eligible_assets": 1}), \
+             patch("hunter350.nuclei_runner.owned_interactsh_url",
+                   return_value=""), \
+             patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(rows, assets)), \
+             patch("hunter350.nuclei_runner.activity_policy_allows",
+                   return_value=True), \
+             patch("hunter350.nuclei_runner.subprocess.Popen",
+                   side_effect=AssertionError("local Nuclei process started")), \
+             patch("hunter350.heavy_executor.dispatch_nuclei_job",
+                   return_value="request-1") as dispatch:
+            outcome = _run_resumable_nuclei(memory, program, scan, max_targets=1)
+        return outcome, dispatch
+
     def test_explicit_remote_disable_prevents_dispatch_despite_credentials(self):
+        from hunter350.nuclei_runner import _nuclei_enabled
+
         env = {
             "HUNTER350_NUCLEI_ENABLED": "true",
             "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
@@ -169,10 +214,33 @@ class NucleiDispatchGateTests(unittest.TestCase):
             self.assertEqual(
                 _nuclei_executor_readiness(),
                 (False, "BLOCKED_REMOTE_EXECUTOR_EXPLICITLY_DISABLED"))
-        outcome, run_batch, dispatch = self._run_case(env, "/usr/bin/nuclei")
+            # The real local runner gate is closed too: neither executor
+            # switch is enabled, so local execution cannot succeed either.
+            self.assertFalse(_nuclei_enabled())
+        outcome, dispatch = self._run_case_real_runner(env, "/usr/bin/nuclei")
         dispatch.assert_not_called()
-        run_batch.assert_called_once()
-        self.assertEqual(outcome["status"], "LOCAL_COMPLETED")
+        self.assertEqual(outcome["status"], "DISABLED_BY_CONFIGURATION")
+        self.assertEqual(outcome["checks_run"], 0)
+
+    def test_stage_gate_closed_when_both_executors_disabled(self):
+        # Outer gate, tested separately: _research_program starts the Nuclei
+        # stage only when _nuclei_stage_enabled() is true. With both
+        # executor switches disabled the stage must not start at all, even
+        # with remote credentials present and a local binary available.
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
+            "HUNTER350_NUCLEI_LOCAL_ENABLED": "false",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-key",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.autonomous.shutil.which",
+                   return_value="/usr/bin/nuclei"):
+            self.assertFalse(_nuclei_stage_enabled())
+            self.assertEqual(
+                _nuclei_executor_readiness(),
+                (False, "BLOCKED_REMOTE_EXECUTOR_EXPLICITLY_DISABLED"))
 
     def test_stale_master_disable_still_allows_ready_remote_dispatch(self):
         # Adjacent boundary: the documented legacy behavior is preserved —
