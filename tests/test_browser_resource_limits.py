@@ -49,26 +49,85 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertIn("--disable-crash-reporter", args)
         self.assertTrue(any(value.startswith("--disable-features=") for value in args))
 
-    def test_512mb_admission_requires_raw_safety_reserve_and_effective_working_set(self):
+    def test_512mb_admission_requires_working_set_headroom(self):
         healthy = {
             "limit_mb": 512,
             "available_mb": 443,
             "effective_available_mb": 420,
+            "memory_stat_mb": {
+                "anon": 60, "active_file": 10, "inactive_file": 60,
+                "file": 70, "shmem": 0, "kernel": 10,
+                "slab_reclaimable": 2,
+            },
         }
         with patch("hunter350.resource_guard.memory_snapshot", return_value=healthy):
             self.assertTrue(browser._browser_memory_admission()["admitted"])
 
-        raw_low = {**healthy, "available_mb": 191}
-        with patch("hunter350.resource_guard.memory_snapshot", return_value=raw_low):
+        # One MB below the required headroom (capped at 320) must reject.
+        borderline = {
+            **healthy,
+            "effective_available_mb": 319,
+            "memory_stat_mb": {
+                "anon": 183, "active_file": 0, "inactive_file": 0,
+                "file": 0, "shmem": 0, "kernel": 10,
+                "slab_reclaimable": 0,
+            },
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=borderline):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
-        self.assertIn("RAW_HEADROOM", result["reason"])
+        self.assertIn("HEADROOM", result["reason"])
 
         effective_low = {**healthy, "effective_available_mb": 316}
+        del effective_low["memory_stat_mb"]
         with patch("hunter350.resource_guard.memory_snapshot", return_value=effective_low):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
-        self.assertIn("EFFECTIVE_HEADROOM", result["reason"])
+        self.assertIn("HEADROOM", result["reason"])
+
+    def test_cache_heavy_post_scan_sample_admits_browser(self):
+        # Production pattern (deployment 748b2d5): after surface
+        # discovery, raw headroom is 133 MB because inactive page cache
+        # is charged to memory.current, while the working set is ~145 MB
+        # (headroom above it ~343 MB). Chromium's growth forces kernel
+        # reclaim of that cache, and the runtime watchdog aborts pages
+        # on real working-set/PSI pressure -- so admission must measure
+        # headroom above the working set, not raw cgroup usage.
+        cached = {
+            "limit_mb": 488,
+            "current_mb": 355,
+            "available_mb": 133,
+            "effective_current_mb": 209,
+            "effective_available_mb": 279,
+            "memory_stat_mb": {
+                "anon": 120, "active_file": 15, "inactive_file": 190,
+                "file": 205, "shmem": 0, "kernel": 10,
+                "slab_reclaimable": 5,
+            },
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
+            result = browser._browser_memory_admission()
+        self.assertTrue(result["admitted"], result)
+
+    def test_working_set_heavy_sample_rejects_browser(self):
+        # Opposite composition: the working set itself leaves almost no
+        # headroom. Cache accounting must not admit Chromium here.
+        pressured = {
+            "limit_mb": 488,
+            "current_mb": 450,
+            "available_mb": 38,
+            "effective_current_mb": 435,
+            "effective_available_mb": 53,
+            "memory_stat_mb": {
+                "anon": 330, "active_file": 60, "inactive_file": 20,
+                "file": 80, "shmem": 0, "kernel": 64,
+                "slab_reclaimable": 0,
+            },
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
+            result = browser._browser_memory_admission()
+        self.assertFalse(result["admitted"], result)
+        self.assertIn("HEADROOM", result["reason"])
 
     def test_reclaimable_cache_does_not_permanently_starve_browser(self):
         # Mirrors the production pattern: raw headroom is reduced by page
@@ -81,8 +140,19 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
         self.assertTrue(result["admitted"], result)
-        self.assertEqual(result["required_raw_headroom_mb"], 192)
-        self.assertEqual(result["required_effective_headroom_mb"], 317)
+        self.assertEqual(result["required_headroom_mb"], 317)
+
+        # Raw headroom alone no longer gates: with a measured working set
+        # of 112 MB the headroom is 376 MB even though raw is only 207 MB.
+        cached["memory_stat_mb"] = {
+            "anon": 90, "active_file": 12, "inactive_file": 175,
+            "file": 187, "shmem": 0, "kernel": 10, "slab_reclaimable": 2,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
+            result = browser._browser_memory_admission()
+        self.assertTrue(result["admitted"], result)
+        self.assertEqual(result["headroom_mb"], 488 - (90 + 12 + 0 + 10))
+        self.assertEqual(result["working_set_mb"], 112)
 
     def test_watchdog_fails_closed_when_effective_headroom_is_unavailable(self):
         state = {"safe_requests": 1, "threshold_mb": 256, "exceeded": False}

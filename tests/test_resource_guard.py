@@ -56,6 +56,21 @@ class ResourceGuardTests(unittest.TestCase):
         self.temp.cleanup()
         resource_guard.reset_resource_guard_state()
 
+    def _set_full_stat(self, *, anon_mb=0, active_file_mb=0, inactive_file_mb=0,
+                       file_mb=None, shmem_mb=0, kernel_mb=0, slab_reclaimable_mb=0):
+        if file_mb is None:
+            file_mb = active_file_mb + inactive_file_mb
+        (self.cgroup.root / "memory.stat").write_text(
+            f"anon {anon_mb * 1024 * 1024}\n"
+            f"file {file_mb * 1024 * 1024}\n"
+            f"active_file {active_file_mb * 1024 * 1024}\n"
+            f"inactive_file {inactive_file_mb * 1024 * 1024}\n"
+            f"shmem {shmem_mb * 1024 * 1024}\n"
+            f"kernel {kernel_mb * 1024 * 1024}\n"
+            f"slab_reclaimable {slab_reclaimable_mb * 1024 * 1024}\n",
+            encoding="utf-8",
+        )
+
     def _env(self, **overrides):
         env = {
             "HUNTER350_CGROUP_ROOT": self.temp.name,
@@ -192,8 +207,13 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertFalse(deferred, reason)
 
     def test_browser_pre_admission_still_rejects_headroom_below_hard_reserve(self):
-        self.cgroup.set_memory(current_mb=265, limit_mb=488)
-        self.cgroup.set_reclaimable(inactive_file_mb=182)
+        # Working-set heavy: the 224 MB reserve is measured above the
+        # resident working set (~380 MB), leaving only ~108 MB.
+        self.cgroup.set_memory(current_mb=420, limit_mb=488)
+        self._set_full_stat(
+            anon_mb=330, active_file_mb=30, inactive_file_mb=25,
+            shmem_mb=0, kernel_mb=20, slab_reclaimable_mb=0,
+        )
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
@@ -225,35 +245,105 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertFalse(deferred)
         self.assertEqual(reason, "")
 
-    def test_reclaimable_file_cache_never_overrides_raw_emergency_reserve(self):
-        # Even fully inactive file cache is not a safe admission guarantee:
-        # the kernel may not reclaim it quickly enough for a heavy child process.
+    def test_working_set_headroom_below_emergency_reserve_defers(self):
+        # Even with 100 MB of inactive file cache present, a ~383 MB
+        # resident working set leaves only ~105 MB above it -- below the
+        # emergency reserve a heavy stage must keep. Cache credit must
+        # never hide a working set that already fills the container.
         self.cgroup.set_memory(current_mb=488, limit_mb=488)
-        self.cgroup.set_reclaimable(inactive_file_mb=100, slab_reclaimable_mb=8)
+        self._set_full_stat(
+            anon_mb=360, active_file_mb=8, inactive_file_mb=100,
+            shmem_mb=0, kernel_mb=15, slab_reclaimable_mb=8,
+        )
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
-            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=64,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
         )):
-            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+            deferred, reason = resource_guard.heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=192,
+            )
         self.assertTrue(deferred)
-        self.assertIn("memory_available=0MB", reason)
-        self.assertIn("raw_floor=64MB", reason)
+        self.assertIn("raw_floor=192MB", reason)
 
     def test_northflank_observed_headroom_defers_heavy_work(self):
-        # Reproduce the supplied production sample: 38 MB raw headroom,
-        # despite a much larger cache-adjusted estimate.
+        # Reproduce the supplied production sample under the default
+        # thresholds: 396 MB file cache (174 MB of it active) plus the
+        # resident working set leaves the cache-adjusted headroom below
+        # the 256 MB floor, so heavy work still defers before launch.
         self.cgroup.set_memory(current_mb=450, limit_mb=488)
-        self.cgroup.set_reclaimable(inactive_file_mb=222, active_file_mb=174, file_mb=396, slab_reclaimable_mb=32)
+        self._set_full_stat(
+            anon_mb=34, active_file_mb=174, inactive_file_mb=222,
+            file_mb=396, shmem_mb=0, kernel_mb=20, slab_reclaimable_mb=32,
+        )
         with patch.dict(os.environ, self._env(
-            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
-            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
-            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=64,
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory_available=38MB", reason)
-        self.assertIn("raw_floor=64MB", reason)
+        self.assertIn("floor=256MB", reason)
+
+    def test_cache_heavy_post_scan_sample_admits_browser_recon_stage(self):
+        # Production pattern after surface discovery: raw headroom is only
+        # 133 MB because ~190 MB of inactive page cache is charged to
+        # memory.current, while the working set (anon+active+kernel) is
+        # ~145 MB and cache-adjusted headroom is ~279 MB. The kernel
+        # reclaims inactive cache on demand, so the 192 MB emergency
+        # reserve must be measured above the working set, not above raw
+        # usage -- otherwise the browser is deferred every cycle after
+        # any I/O-heavy stage and coverage can never complete.
+        self.cgroup.set_memory(current_mb=355, limit_mb=488)
+        self._set_full_stat(
+            anon_mb=120, active_file_mb=15, inactive_file_mb=190,
+            shmem_mb=0, kernel_mb=10, slab_reclaimable_mb=5,
+        )
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=192,
+            )
+        self.assertFalse(deferred, reason)
+
+    def test_working_set_heavy_sample_still_defers_heavy_stage(self):
+        # Same envelope, opposite composition: anonymous working set alone
+        # leaves almost no headroom. The reserve must still defer.
+        self.cgroup.set_memory(current_mb=450, limit_mb=488)
+        self._set_full_stat(
+            anon_mb=330, active_file_mb=60, inactive_file_mb=20,
+            shmem_mb=0, kernel_mb=64, slab_reclaimable_mb=0,
+        )
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=192,
+            )
+        self.assertTrue(deferred, reason)
+        self.assertIn("raw_floor=192MB", reason)
+
+    def test_shared_slot_admission_credits_reclaimable_cache(self):
+        # Raw headroom is 68 MB (< 96 MB shared floor) only because of
+        # inactive page cache; working-set headroom is ~300 MB. A shared
+        # stage must not stall waiting for memory that only the kernel
+        # can reclaim from cache.
+        self.cgroup.set_memory(current_mb=420, limit_mb=488)
+        self._set_full_stat(
+            anon_mb=150, active_file_mb=20, inactive_file_mb=200,
+            shmem_mb=0, kernel_mb=15, slab_reclaimable_mb=4,
+        )
+        with patch.dict(os.environ, {"HUNTER350_CGROUP_ROOT": self.temp.name}):
+            coordinator = resource_guard._StageCoordinator()
+            self.assertTrue(coordinator._shared_memory_admitted())
 
     def test_shmem_is_not_credited_as_reclaimable_file_cache(self):
         self.cgroup.set_memory(current_mb=488, limit_mb=488)
@@ -561,7 +651,9 @@ class ResourceGuardTests(unittest.TestCase):
             self.assertIn(setting, dockerfile)
 
         # Cache-heavy discovery may proceed only while both the adjusted
-        # reserve and a 160 MB raw emergency reserve remain available.
+        # reserve and the 160 MB emergency reserve above the resident
+        # working set remain available (in production units the floor is
+        # now measured above the working set, not above raw current).
         env = self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=260,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=192,
@@ -569,19 +661,19 @@ class ResourceGuardTests(unittest.TestCase):
             HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
         )
         self.cgroup.set_memory(current_mb=244, limit_mb=488)
-        self.cgroup.set_reclaimable(
-            inactive_file_mb=168, active_file_mb=22, file_mb=185,
-            slab_reclaimable_mb=2,
+        self._set_full_stat(
+            anon_mb=40, active_file_mb=22, inactive_file_mb=168,
+            shmem_mb=0, kernel_mb=12, slab_reclaimable_mb=2,
         )
         with patch.dict(os.environ, env):
             admitted, admitted_reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertFalse(admitted, admitted_reason)
 
         resource_guard.reset_resource_guard_state()
-        self.cgroup.set_memory(current_mb=329, limit_mb=488)
-        self.cgroup.set_reclaimable(
-            inactive_file_mb=200, active_file_mb=22, file_mb=222,
-            slab_reclaimable_mb=2,
+        self.cgroup.set_memory(current_mb=460, limit_mb=488)
+        self._set_full_stat(
+            anon_mb=310, active_file_mb=22, inactive_file_mb=260,
+            shmem_mb=0, kernel_mb=12, slab_reclaimable_mb=2,
         )
         with patch.dict(os.environ, env):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
