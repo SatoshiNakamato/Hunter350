@@ -22,6 +22,7 @@ _PERMISSION_ACTIVITIES = {
     "BROWSER_AUTOMATION_ALLOWED": "browser_automation",
     "SCOPE_ONLY": "scope_inventory",
     "ACCOUNT_CREATION_ALLOWED": "account_creation",
+    "ACCOUNT_CREATION_SINGLE_ALLOWED": "account_creation_single",
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}

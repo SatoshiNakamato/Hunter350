@@ -355,6 +355,47 @@ class AccountVault:
             program[account_label] = dict(row)
             self._write(value)
 
+    def put_if_absent(self, program_handle: str, account_label: str, row: dict) -> bool:
+        """Atomically claim a fresh slot; False when any row already exists.
+
+        Used before a registration submission so two racing workers cannot
+        both pass the empty-slot check and create duplicate accounts: the
+        loser observes the winner's pending row and reconciles instead.
+        """
+        if account_label not in ACCOUNT_LABELS or not isinstance(row, dict):
+            raise AccountVaultError("Invalid account vault entry; only Account A and Account B are permitted.")
+        with self._locked():
+            value = self._read()
+            program = value["programs"].get(str(program_handle), {})
+            if program.get(account_label):
+                return False
+            existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
+            if len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+                raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
+            value["programs"].setdefault(str(program_handle), {})[account_label] = dict(row)
+            self._write(value)
+            return True
+
+    def mutate(self, program_handle: str, account_label: str, changes: dict) -> dict:
+        """Merge ``changes`` into one account row under the vault lock.
+
+        Lifecycle transitions (verification pending -> verified -> created)
+        update individual fields without dropping credentials or metadata
+        recorded earlier. Returns the resulting row.
+        """
+        if account_label not in ACCOUNT_LABELS or not isinstance(changes, dict):
+            raise AccountVaultError("Invalid account vault update; only Account A and Account B are permitted.")
+        with self._locked():
+            value = self._read()
+            program = value["programs"].setdefault(str(program_handle), {})
+            row = program.get(account_label)
+            if not isinstance(row, dict):
+                row = {}
+            row.update(changes)
+            program[account_label] = row
+            self._write(value)
+            return dict(row)
+
     def import_manual_pair(self, program_handle: str, token_a: str, token_b: str) -> bool:
         """Atomically import two researcher-supplied bearer tokens once; never overwrite existing state."""
         if (not isinstance(token_a, str) or not isinstance(token_b, str)

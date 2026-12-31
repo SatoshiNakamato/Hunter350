@@ -1,7 +1,7 @@
 {
   "document": "operator_authorization",
   "authorized_by": "Repository owner and system operator (Hunter-350), directive recorded 2026-12-20",
-  "operator_directive": "The bot can create 2 test accounts itself. No permission-request emails. Autonomous operation for all in-scope targets. Recorded 2026-12-20: Hunter350 must autonomously discover registration interfaces and API endpoints (OpenAPI documents, signup-page form metadata, conventional REST paths) instead of requiring manual endpoint research from the operator. A client-side restriction must not be assumed to represent server-side enforcement: investigate with the operator's own two accounts whether controls such as email verification are actually enforced server-side.",
+  "operator_directive": "The bot can create 2 test accounts itself. No permission-request emails. Autonomous operation for all in-scope targets. Recorded 2026-12-20: Hunter350 must autonomously discover registration interfaces and API endpoints (OpenAPI documents, signup-page form metadata, conventional REST paths) instead of requiring manual endpoint research from the operator. A client-side restriction must not be assumed to represent server-side enforcement: investigate with the operator's own two accounts whether controls such as email verification are actually enforced server-side. Registration e-mail identities and mailbox credentials are supplied via deployment secrets only (HUNTER350_REGISTRATION_EMAIL_A/B, HUNTER350_MAILBOX_*), and published policy limits always bound how many accounts are created.",
   "scope": "all_in_scope_targets",
   "grants": [
     "signup",
@@ -16,7 +16,8 @@
     "Discovery probes are non-creating (OPTIONS or empty-body POST only), bounded, and restricted to origins already observed in program scope; no identity fields are sent during discovery.",
     "Discovered endpoints are re-validated by the guarded adapter against live scope, policy, consent, and idempotency before any registration submission.",
     "Maximum two researcher-owned accounts; generated credentials exist in memory only and live solely in the encrypted vault, never in email, source, research.json, logs, or report content.",
-    "Only explicitly configured or autonomously discovered REST JSON signup endpoints are used; interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
+    "Only explicitly configured or autonomously discovered signup endpoints are used (REST JSON, or a browser form only when the published policy explicitly permits automated registration and the form is in current eligible scope); interrupted submissions are held for manual reconciliation to avoid duplicate accounts, while verification-stage state resumes without re-registering.",
+    "E-mail verification is completed only through the operator's configured mailbox and the application's own verification endpoint; one-time codes are never guessed, fabricated, or bypassed, mailbox credentials live only in deployment secrets, and at most one account is created when the program permits only one (never both configured registration addresses unless multiple accounts are explicitly permitted).",
     "These are accounts on target applications only, never additional HackerOne accounts.",
     "Autonomous testing is limited to exact currently eligible in-scope assets; published prohibitions, exclusions, rate limits, and non-destructive testing restrictions always take precedence."
   ]

@@ -171,6 +171,23 @@ def activity_policy_allows(
             and status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
             and not scanner_only
         )
+    if selected == "account_creation_single":
+        # One explicitly permitted account: the published policy allows
+        # signup but caps or conditions multiple accounts. Prohibitions,
+        # automation bans, prior-approval requirements, and scanner-only
+        # clauses still win; unclear wording permits nothing.
+        from .account_access import account_creation_limit
+        status = asset_automation_policy_status(asset_instruction, program_policy)
+        normalized = (
+            re.sub(r"[*_`#]", "", str(program_policy or "").lower()) + " "
+            + re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
+        )
+        scanner_only = _has_scanner_only_restriction(normalized)
+        return (
+            account_creation_limit(program_policy, asset_instruction) >= 1
+            and status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+            and not scanner_only
+        )
 
     status = asset_automation_policy_status(asset_instruction, program_policy)
     if selected == "passive_recon":

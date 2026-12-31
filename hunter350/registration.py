@@ -1,9 +1,15 @@
-"""Policy-gated registration discovery and explicitly configured adapters.
+"""Policy-gated registration discovery and provisioning.
 
-This module deliberately separates workflow discovery from account creation.
-It never guesses a signup endpoint or submits a form discovered from page HTML.
-Only an explicitly configured REST endpoint can provision accounts, and only
-when the caller supplies current policy, scope, and consent checks.
+Discovery stays non-creating. Account creation itself is policy-driven:
+the number of accounts created is the limit the target program's current
+published policy actually permits (account_access.account_creation_limit,
+hard-capped at two), using an explicitly configured or autonomously
+discovered REST signup endpoint, or a configured browser form when policy
+explicitly permits automated registration. Verification offered by the
+application is completed through the operator mailbox / configured
+verification endpoint (account_lifecycle); CAPTCHA and other controls are
+never bypassed, and ambiguous submissions are held for reconciliation
+instead of being blindly retried.
 """
 from __future__ import annotations
 
@@ -28,6 +34,14 @@ from .safe_http import safe_https_opener, user_agent_for_url
 
 class RegistrationBlocked(RuntimeError):
     """Raised when registration cannot be performed safely."""
+
+
+class RegistrationTransportError(RegistrationBlocked):
+    """Registration POST may or may not have arrived (ambiguous outcome).
+
+    Distinct from validation blocks raised before any request is sent:
+    callers must reconcile manually instead of blindly re-submitting.
+    """
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,11 @@ class RegistrationResult:
     # the probe; never written to the vault, state, logs, or reports.
     probe_username: str = field(default="", repr=False)
     probe_password: str = field(default="", repr=False)
+    # Just-created account credentials (generated locally or resolved from
+    # operator env) for vault persistence and post-verification login.
+    # In-memory only, never logged.
+    username: str = field(default="", repr=False)
+    password: str = field(default="", repr=False)
 
 
 class Adapter(Protocol):
@@ -174,7 +193,8 @@ class OAuthDiscoveryAdapter:
 class BrowserDiscoveryAdapter(HtmlFormDiscoveryAdapter):
     name = "browser_form_discovery"
     # Browser-rendered HTML is passed in by the existing isolated browser layer.
-    # No browser signup, click automation, or verification bypass is implemented.
+    # Submission lives in browser_registration and runs only under explicit
+    # program permission plus current scope checks; never as a bypass.
 
 
 ADAPTERS: dict[str, Adapter] = {
@@ -244,17 +264,29 @@ class ExplicitRestJsonAdapter:
                   timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
-                  sibling_map: dict | None = None) -> RegistrationResult:
+                  sibling_map: dict | None = None,
+                  permitted_limit: int = 2) -> RegistrationResult:
         from .policy import activity_policy_allows
-        if (policy_status != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+        single_account = int(permitted_limit) < 2
+        required_status = ("ACCOUNT_CREATION_PERMITTED_SINGLE" if single_account
+                           else "ACCOUNT_CREATION_EXPLICITLY_ALLOWED")
+        required_activity = ("account_creation_single" if single_account
+                             else "account_creation")
+        if (policy_status != required_status
                 or not activity_policy_allows(
-                    program_policy, asset_instruction, activity="account_creation",
+                    program_policy, asset_instruction, activity=required_activity,
                 )):
             raise RegistrationBlocked("Current program policy does not explicitly allow this account-creation action.")
-        if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-            raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
-        if multiple_accounts_allowed is not True or consent is not True:
-            raise RegistrationBlocked("Explicit multiple-account authorization and researcher consent are required.")
+        if single_account:
+            if account_label != "A":
+                raise RegistrationBlocked("Single-account permission does not allow a second account.")
+            if consent is not True:
+                raise RegistrationBlocked("Researcher consent is required.")
+        else:
+            if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+                raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
+            if multiple_accounts_allowed is not True or consent is not True:
+                raise RegistrationBlocked("Explicit multiple-account authorization and researcher consent are required.")
         parsed = urlsplit(endpoint)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
@@ -294,7 +326,11 @@ class ExplicitRestJsonAdapter:
         if not shared_identity:
             raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
         distinct_identity = False
-        for identity in shared_identity:
+        if single_account:
+            # One permitted account: a unique identity field (generated
+            # username or operator-configured e-mail) is distinct by construction.
+            distinct_identity = True
+        for identity in (shared_identity if not single_account else ()):
             own_key = next(k for k in field_map if str(k).lower() == identity)
             sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
             own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
@@ -338,6 +374,12 @@ class ExplicitRestJsonAdapter:
                 payload[field_name] = value
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
+        captured_username = next(
+            (str(v) for k, v in payload.items()
+             if k.lower() in {"username", "user_name"} and isinstance(v, str)), "")
+        captured_password = next(
+            (str(v) for k, v in payload.items()
+             if k.lower() in {"password", "password_confirmation"} and isinstance(v, str)), "")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": user_agent_for_url(endpoint, "Hunter350/4.0 (authorized test-account provisioning)"),
@@ -352,7 +394,8 @@ class ExplicitRestJsonAdapter:
         except HTTPError as exc:
             status, raw = exc.code, exc.read(65537)
         except (URLError, TimeoutError, OSError) as exc:
-            raise RegistrationBlocked(f"Registration request failed: {type(exc).__name__}") from exc
+            raise RegistrationTransportError(
+                f"Registration request failed: {type(exc).__name__}") from exc
         finally:
             payload.clear()
             body = b""
@@ -361,6 +404,7 @@ class ExplicitRestJsonAdapter:
         if status in {202, 204}:
             return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
                                       verification_required=True,
+                                      username=captured_username, password=captured_password,
                                       detail="The application accepted registration asynchronously; human or application-specific verification is required.")
         if status < 200 or status >= 300:
             return RegistrationResult("REGISTRATION_REJECTED", self.name, account_label,
@@ -374,14 +418,17 @@ class ExplicitRestJsonAdapter:
         if verification:
             return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
                                       verification_required=True,
+                                      username=captured_username, password=captured_password,
                                       detail="Human verification or an application-specific verification adapter is required.")
         token = result.get("access_token") or result.get("token") or ""
         account_id = result.get("account_id") or result.get("user_id") or ""
         if not isinstance(token, str) or not token:
             return RegistrationResult("CREATED_NO_TOKEN", self.name, account_label,
+                                      username=captured_username, password=captured_password,
                                       detail="Registration response did not contain a recognized access token.")
         return RegistrationResult("CREATED_EPHEMERAL", self.name, account_label,
                                   token=token, account_id=str(account_id)[:128],
+                                  username=captured_username, password=captured_password,
                                   detail="Credential returned in memory only; not persisted.")
 
 
@@ -426,13 +473,15 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
         "workflows_discovered": len(workflows),
         "workflow_kinds": kinds,
         "automatic_registration_available": False,
-        "reason": "EXPLICIT_REST_CONFIGURATION_REQUIRED" if workflows else "NO_REGISTRATION_WORKFLOW_DISCOVERED",
+        "browser_form_submission_available": "browser_form" in kinds,
+        "reason": "EXPLICIT_CONFIGURATION_REQUIRED" if workflows else "NO_REGISTRATION_WORKFLOW_DISCOVERED",
         "verification_bypass": False,
         "discovery_submits_forms": False,
     }
 
 
-def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
+def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str,
+                                  permitted_limit: int = 2):
     from .policy import activity_policy_allows
     from .program_library import fetch_structured_scopes
     from .scope import scope_asset_from_api, url_is_in_scope
@@ -442,14 +491,17 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
         if not asset or not asset.eligible_for_submission:
             continue
 
-        if not activity_policy_allows(policy, str(asset.instruction or ""), activity="account_creation"):
+        activity = ("account_creation_single" if int(permitted_limit) < 2
+                    else "account_creation")
+        if not activity_policy_allows(policy, str(asset.instruction or ""), activity=activity):
             continue
         if url_is_in_scope(endpoint, asset):
             assets.append(asset)
     return assets
 
 
-def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
+def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str,
+                                                permitted_limit: int = 2) -> bool:
     try:
         from .policy import activity_policy_allows
         from .program_library import fetch_program_details
@@ -459,13 +511,17 @@ def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: s
         current_policy = str(current_program.get("policy") or "")
         if current_program.get("research_eligible") is not True:
             return False
-        if not activity_policy_allows(current_policy, activity="account_creation"):
+        single = int(permitted_limit) < 2
+        if not activity_policy_allows(
+                current_policy,
+                activity="account_creation_single" if single else "account_creation"):
             return False
         assets = _eligible_registration_assets(program_handle, current_policy, endpoint)
         return any(
             ScopeAuthorizationGuard(
                 current_program, asset, endpoint,
-                required_permission="ACCOUNT_CREATION_ALLOWED",
+                required_permission=("ACCOUNT_CREATION_SINGLE_ALLOWED" if single
+                                     else "ACCOUNT_CREATION_ALLOWED"),
             )(force=True)
             for asset in assets
         )
@@ -538,17 +594,57 @@ def _registration_opted_in(env_handle: str) -> bool:
     return operator_authorization() is not None
 
 
-def provision_configured_program_accounts(program: dict, *, discovered: dict | None = None) -> dict:
-    """Create explicitly authorized REST accounts once and store tokens encrypted.
+def _policy_status_label(permitted_limit: int) -> str:
+    """Adapter-facing permission label for a computed account limit."""
+    return ("ACCOUNT_CREATION_EXPLICITLY_ALLOWED" if int(permitted_limit) >= 2
+            else "ACCOUNT_CREATION_PERMITTED_SINGLE")
 
-    PENDING states are never retried automatically because a network interruption
-    may have happened after the remote application created an account.
+
+def _registration_email_inputs(env_handle: str, account_label: str) -> tuple[str, str]:
+    """Resolve the configured registration e-mail for one account label.
+
+    Per-program env (``H350_REG_{handle}_{label}_EMAIL``) wins; otherwise the
+    operator's global registration identities
+    (``HUNTER350_REGISTRATION_EMAIL_{A,B}``) apply. Values live only in
+    deployment secrets, never in the repository.
+    """
+    per_program = f"H350_REG_{env_handle}_{account_label}_EMAIL"
+    value = os.getenv(per_program, "").strip()
+    if value:
+        return value, per_program
+    global_name = f"HUNTER350_REGISTRATION_EMAIL_{account_label}"
+    value = os.getenv(global_name, "").strip()
+    if value:
+        return value, global_name
+    return "", per_program
+
+
+def _hostname_of(url: str) -> str:
+    return (urlsplit(str(url or "")).hostname or "").lower()
+
+
+def provision_configured_program_accounts(program: dict, *, discovered: dict | None = None) -> dict:
+    """Create the policy-permitted number of accounts once, tokens encrypted.
+
+    The count created follows the program's current published permission
+    (``account_creation_limit``): two when multiple accounts are explicitly
+    allowed, one (label A only) when signup is explicitly permitted but
+    multiple accounts are capped or conditioned, none when prohibited or
+    unclear. PENDING rows are never retried automatically because a network
+    interruption may have happened after the remote application created an
+    account; VERIFICATION_* rows resume verification without re-registering.
     """
     handle = str(program.get("handle") or "").strip()
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
     env_handle = _program_env_handle(handle)
-    from .account_access import credential_env_names, load_program_bearer_tokens
+    from .account_access import (
+        account_creation_limit,
+        credential_env_names,
+        load_program_bearer_tokens,
+        signup_permission_status,
+        written_authorization_required,
+    )
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
     env_b = os.getenv(token_names["account_b"], "").strip()
@@ -564,45 +660,72 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
-    from .account_access import signup_permission_status
-    from .account_vault import AccountVault, AccountVaultError
+    from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
+    if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS:
+        return {"status": "BLOCKED_ACCOUNT_CAP_CONFIGURATION_INVALID", "created": 0}
 
     attestation = os.getenv(f"H350_REG_{env_handle}_ATTESTATION", "").strip()
     if not attestation and operator_auth:
         attestation = str(operator_auth.get("attestation_text") or "").strip()
+    policy = str(program.get("policy") or "")
     if attestation and signup_permission_status(
-        str(program.get("policy") or "")
+        policy
     ) == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
         print(
             f"Operator signup attestation exists for {env_handle}, but the current "
-            "published manually supplied program policy is unclear; attestation does not grant "
-            "program permission and account creation remains blocked.",
+            "published manually supplied program policy does not unconditionally "
+            "permit account creation; attestation does not grant program "
+            "permission and account creation remains bounded by published policy.",
             flush=True,
         )
-    policy = str(program.get("policy") or "")
 
-    if signup_permission_with_attestation(
-        policy, attestation
-    ) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+    def _blocked_permission(current_policy: str) -> dict:
+        approval = written_authorization_required(current_policy)
         return {
             "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
             "hint": (
                 "current manually supplied program policy does not explicitly permit "
-                "researcher account registration and multiple accounts; keep "
-                "discovery non-creating and wait for the published policy to clarify"
+                "researcher account registration; keep discovery non-creating and "
+                "wait for the published policy to clarify"
+                + (" (written authorization appears to be required)" if approval else "")
             ),
+            "policy_status": signup_permission_status(current_policy),
+            "permitted_max_accounts": 0,
+            "approval_required": approval,
             "created": 0,
         }
+
+    permitted_limit = account_creation_limit(policy)
+    if permitted_limit < 1:
+        return _blocked_permission(policy)
+
     consent_env = os.getenv(f"H350_REG_{env_handle}_CONSENT", "").strip().lower()
     if consent_env != "true" and not (operator_auth and consent_env != "false"):
         return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
+
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
     if not endpoint and discovered:
         candidate = str(discovered.get("endpoint") or "").strip()
         if candidate.startswith("https://"):
             endpoint = candidate
-    if not endpoint:
+    form_url = os.getenv(f"H350_REG_{env_handle}_FORM_URL", "").strip()
+
+    try:
+        from .account_vault import AccountVault, AccountVaultError
+        vault = AccountVault()
+    except AccountVaultError:
+        return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
+
+    from .account_lifecycle import RESUMABLE_VERIFICATION_STATUSES
+    has_resumable = any(
+        str(vault.get(handle, label).get("status") or "") in RESUMABLE_VERIFICATION_STATUSES
+        for label in ACCOUNT_LABELS
+    )
+    if not endpoint and not form_url and not has_resumable:
         return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
+
+    # Re-fetch current program/policy before any submission, then re-derive
+    # the permitted count from the freshest published policy.
     try:
         from .program_library import fetch_program_details
         program = fetch_program_details(handle)
@@ -612,65 +735,75 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
     policy = str(program.get("policy") or "")
+    permitted_limit = account_creation_limit(policy)
+    if permitted_limit < 1:
+        return _blocked_permission(policy)
+    policy_status_label = _policy_status_label(permitted_limit)
+    labels = ACCOUNT_LABELS[:permitted_limit]
 
-    if signup_permission_with_attestation(
-        policy, attestation
-    ) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-        return {
-            "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
-            "hint": "Configure the signup endpoint only after explicit permission is published.",
-            "created": 0,
-        }
-    try:
-        vault = AccountVault()
-    except AccountVaultError:
-        return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
-    try:
-        eligible_assets = _eligible_registration_assets(handle, policy, endpoint)
-    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
-    if not eligible_assets:
-        return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
-    target_asset = max(eligible_assets, key=lambda item: len(item.identifier))
-    from .rate_policy import request_delay_seconds
-    try:
-        configured_rate = max(1, int(os.getenv(
-            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
-        )))
-    except (TypeError, ValueError):
-        configured_rate = 10
-    provision_delay = request_delay_seconds(policy, target_asset.instruction, configured_rate)
-    last_provision_request_at = 0.0
+    def _scope_allowed(candidate: str, *, limit: int) -> bool:
+        return _registration_endpoint_is_currently_allowed(
+            candidate, handle, policy, permitted_limit=limit)
 
-    from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
-    if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS or set(ACCOUNT_LABELS) != {"A", "B"}:
-        return {"status": "BLOCKED_ACCOUNT_CAP_CONFIGURATION_INVALID", "created": 0}
+    target_asset = None
+    provision_delay = 0.0
+    submission_url = endpoint or form_url
+    if submission_url:
+        try:
+            eligible_assets = _eligible_registration_assets(
+                handle, policy, submission_url, permitted_limit=permitted_limit)
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
+        if not eligible_assets:
+            return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
+        target_asset = max(eligible_assets, key=lambda item: len(item.identifier))
+        from .rate_policy import request_delay_seconds
+        try:
+            configured_rate = max(1, int(os.getenv(
+                "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+            )))
+        except (TypeError, ValueError):
+            configured_rate = 10
+        provision_delay = request_delay_seconds(policy, target_asset.instruction, configured_rate)
+
     # Auto-build field maps from the operator-supplied email addresses when
     # no explicit per-account FIELDS_JSON is configured: username is locally
     # generated, email is the operator-provided identity, password is
-    # generated. Missing email inputs fail BEFORE any vault write.
+    # generated. Missing email inputs fall through to the adapter defaults.
     computed_maps: dict[str, dict | None] = {}
+    resolved_emails: dict[str, str] = {}
     for label in ACCOUNT_LABELS:
+        email_value, email_env_name = _registration_email_inputs(env_handle, label)
+        resolved_emails[label] = email_value
         if os.getenv(f"H350_REG_{env_handle}_{label}_FIELDS_JSON", "").strip():
             computed_maps[label] = None  # explicit env config wins inside the adapter
             continue
-        email_env = f"H350_REG_{env_handle}_{label}_EMAIL"
-        email_value = os.getenv(email_env, "").strip()
         if email_value:
             computed_maps[label] = {
                 "username": "$GENERATE:USERNAME",
-                "email": "$ENV:" + email_env,
+                "email": "$ENV:" + email_env_name,
                 "password": "$GENERATE:PASSWORD",
             }
         else:
             computed_maps[label] = None
+    for label in labels:
+        email_value = resolved_emails.get(label, "")
+        if email_value and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email_value):
+            return {"status": "BLOCKED_REGISTRATION_EMAIL_INVALID", "created": 0,
+                    "permitted_max_accounts": permitted_limit,
+                    "policy_status": policy_status_label}
+
     adapter = ExplicitRestJsonAdapter()
     created = 0
-    outcomes = {}
+    outcomes: dict[str, str] = {}
     probe_credentials: dict | None = None
-    for label in ACCOUNT_LABELS:
+    last_provision_request_at = 0.0
+    checked_at = datetime.now(UTC).isoformat()
+
+    for label in labels:
         previous = vault.get(handle, label)
-        if previous.get("status") == "CREATED" and previous.get("access_token"):
+        previous_status = str(previous.get("status") or "")
+        if previous_status == "CREATED" and previous.get("access_token"):
             outcomes[label] = "ALREADY_CREATED"
             created_at = str(previous.get("created_at") or "")
             try:
@@ -680,57 +813,202 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
                 age = 0.0
             last_provision_request_at = time.monotonic() - age
             continue
+        if previous_status in RESUMABLE_VERIFICATION_STATUSES:
+            from .account_lifecycle import complete_account_verification
+            completion = complete_account_verification(
+                vault=vault, handle=handle, env_handle=env_handle, label=label,
+                scope_check=lambda candidate: _scope_allowed(
+                    candidate, limit=permitted_limit))
+            outcomes[label] = completion["status"]
+            if completion["status"] == "CREATED":
+                created += 1
+                continue
+            return {"status": completion["status"], "created": created,
+                    "accounts": outcomes,
+                    "permitted_max_accounts": permitted_limit,
+                    "policy_status": policy_status_label,
+                    "hint": f"verification state {completion['status']}"
+                            + (f" ({completion['detail']})" if completion.get("detail") else "")}
+        if previous_status == "VERIFICATION_EXPIRED":
+            outcomes[label] = "VERIFICATION_EXPIRED"
+            return {"status": "VERIFICATION_EXPIRED", "created": created,
+                    "accounts": outcomes,
+                    "permitted_max_accounts": permitted_limit,
+                    "policy_status": policy_status_label,
+                    "hint": "verification link expired; fresh registration is not "
+                            "attempted automatically to avoid duplicate accounts"}
+        if previous_status == "OPERATOR_REQUIRED":
+            outcomes[label] = "OPERATOR_REQUIRED"
+            return {"status": "OPERATOR_REQUIRED", "created": created,
+                    "accounts": outcomes,
+                    "permitted_max_accounts": permitted_limit,
+                    "policy_status": policy_status_label,
+                    "hint": "a control requiring the operator (for example CAPTCHA) "
+                            "blocked automated submission before anything was sent"}
         if previous:
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
-        idempotency_key = secrets.token_urlsafe(24)
-        vault.put(handle, label, {
-            "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": idempotency_key,
-        })
+
+        email_value = resolved_emails.get(label, "")
+        method = "rest_json" if endpoint else "browser_form"
+        request_url = endpoint or form_url
+        pending_row = {
+            "status": "PENDING", "created_at": checked_at,
+            "idempotency_key": secrets.token_urlsafe(24),
+            "policy_status": policy_status_label,
+            "policy_checked_at": checked_at,
+            "permitted_max_accounts": permitted_limit,
+            "registration_email": email_value,
+            "registration_method": method,
+            "registration_host": _hostname_of(request_url),
+        }
+        generated_username = ""
+        generated_password = ""
+        if method == "browser_form":
+            generated_username = f"h350-{label.lower()}-{secrets.token_hex(8)}"
+            generated_password = secrets.token_urlsafe(32)
+            pending_row.update({"username": generated_username,
+                                "password": generated_password})
+        if not vault.put_if_absent(handle, label, pending_row):
+            raced = vault.get(handle, label)
+            if str(raced.get("status") or "") == "CREATED" and raced.get("access_token"):
+                outcomes[label] = "ALREADY_CREATED"
+                continue
+            outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
+            return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
+                    "accounts": outcomes,
+                    "hint": "a concurrent worker claimed this account slot first"}
+
+        common_fields = {
+            "registration_email": email_value,
+            "registration_host": _hostname_of(request_url),
+            "policy_status": policy_status_label,
+            "policy_checked_at": checked_at,
+            "permitted_max_accounts": permitted_limit,
+            "registration_method": method,
+        }
         try:
-            if last_provision_request_at:
+            if last_provision_request_at and target_asset is not None:
                 wait_for = provision_delay - (time.monotonic() - last_provision_request_at)
                 if wait_for > 0:
                     time.sleep(wait_for)
-            result = adapter.provision(
-                program_handle=handle, account_label=label, endpoint=endpoint,
-                policy_status="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
-                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
-                program_policy=policy, asset_instruction=target_asset.instruction,
-                multiple_accounts_allowed=True, consent=True,
-                scope_check=lambda candidate: (
-                    candidate == endpoint
-                    and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
-                ),
-                idempotency_key=idempotency_key,
-                field_map=computed_maps.get(label),
-                sibling_map=computed_maps.get("B" if label == "A" else "A"),
-            )
+            if method == "rest_json":
+                result = adapter.provision(
+                    program_handle=handle, account_label=label, endpoint=endpoint,
+                    policy_status=policy_status_label,
+                    signup_permission=policy_status_label,
+                    program_policy=policy, asset_instruction=target_asset.instruction,
+                    multiple_accounts_allowed=permitted_limit >= 2, consent=True,
+                    scope_check=lambda candidate: (
+                        candidate == endpoint
+                        and _scope_allowed(candidate, limit=permitted_limit)
+                    ),
+                    idempotency_key=pending_row["idempotency_key"],
+                    field_map=computed_maps.get(label),
+                    sibling_map=computed_maps.get("B" if label == "A" else "A"),
+                    permitted_limit=permitted_limit,
+                )
+            else:
+                from .browser_registration import provision_browser_registration
+                result = provision_browser_registration(
+                    form_url=form_url,
+                    email=email_value,
+                    username=generated_username,
+                    password=generated_password,
+                    scope_check=lambda candidate: _scope_allowed(
+                        candidate, limit=permitted_limit),
+                )
             last_provision_request_at = time.monotonic()
+        except RegistrationTransportError as exc:
+            outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
+            return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
+                    "accounts": outcomes, "error_type": type(exc).__name__,
+                    "detail": "TRANSPORT_UNCERTAIN",
+                    "hint": "registration transport failed after sending; the account "
+                            "may exist remotely, so it is not resubmitted automatically"}
+        except RegistrationBlocked as exc:
+            # Blocked before any submission (validation/scope/policy): the
+            # configuration can be corrected and retried in a later cycle.
+            vault.mutate(handle, label, {"status": "BLOCKED_VALIDATION",
+                                         "detail": str(exc)[:300]})
+            outcomes[label] = "BLOCKED_VALIDATION"
+            return {"status": "BLOCKED_VALIDATION", "created": created,
+                    "accounts": outcomes, "error_type": type(exc).__name__}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
                     "accounts": outcomes, "error_type": type(exc).__name__}
+
         if result.probe_username and not probe_credentials:
             probe_credentials = {"username": result.probe_username,
                                  "password": result.probe_password,
                                  "label": label, "result_status": result.status}
+        credential_fields = {**common_fields}
+        if result.username:
+            credential_fields["username"] = result.username
+        if result.password:
+            credential_fields["password"] = result.password
+
         if result.status == "CREATED_EPHEMERAL" and result.token:
-            vault.put(handle, label, {
+            vault.mutate(handle, label, {
                 "status": "CREATED", "access_token": result.token,
-                "account_id": result.account_id,
-                "created_at": datetime.now(UTC).isoformat(),
-                "idempotency_key": idempotency_key,
+                "account_id": result.account_id, "created_at": checked_at,
+                **credential_fields,
             })
             outcomes[label] = "CREATED"
             created += 1
             continue
-        vault.put(handle, label, {
-            "status": result.status, "created_at": datetime.now(UTC).isoformat(),
-            "detail": result.detail[:300], "idempotency_key": idempotency_key,
+        if result.status == "VERIFICATION_REQUIRED":
+            vault.mutate(handle, label, {
+                "status": "VERIFICATION_REQUIRED", "created_at": checked_at,
+                "detail": result.detail[:300], **credential_fields,
+            })
+            from .account_lifecycle import complete_account_verification
+            completion = complete_account_verification(
+                vault=vault, handle=handle, env_handle=env_handle, label=label,
+                scope_check=lambda candidate: _scope_allowed(
+                    candidate, limit=permitted_limit))
+            outcomes[label] = completion["status"]
+            if completion["status"] == "CREATED":
+                created += 1
+                continue
+            return {"status": completion["status"], "created": created,
+                    "accounts": outcomes,
+                    "permitted_max_accounts": permitted_limit,
+                    "policy_status": policy_status_label,
+                    "hint": "registration accepted; verification "
+                            + (f"pending ({completion['detail']})"
+                               if completion["status"] not in {"VERIFICATION_EXPIRED"}
+                               else "link expired; not re-registering automatically")}
+        if result.status == "CREATED_NO_TOKEN":
+            vault.mutate(handle, label, {
+                "status": "VERIFIED", "created_at": checked_at,
+                "detail": result.detail[:300], **credential_fields,
+            })
+            from .account_lifecycle import try_login_for_row
+            login = try_login_for_row(
+                vault=vault, handle=handle, env_handle=env_handle, label=label,
+                scope_check=lambda candidate: _scope_allowed(
+                    candidate, limit=permitted_limit))
+            if login["status"] == "CREATED":
+                outcomes[label] = "CREATED"
+                created += 1
+                continue
+            outcomes[label] = "VERIFIED"
+            return {"status": "VERIFIED", "created": created, "accounts": outcomes,
+                    "permitted_max_accounts": permitted_limit,
+                    "policy_status": policy_status_label,
+                    "hint": "registered without a session token"
+                            + (f" ({login['detail']})" if login.get("detail") else "")}
+        vault.mutate(handle, label, {
+            "status": result.status, "created_at": checked_at,
+            "detail": result.detail[:300], **credential_fields,
         })
         outcomes[label] = result.status
         return {"status": result.status, "created": created, "accounts": outcomes,
+                "permitted_max_accounts": permitted_limit,
+                "policy_status": policy_status_label,
                 **({"probe": probe_credentials} if probe_credentials else {})}
-    return {"status": "ACCOUNTS_READY", "created": created, "accounts": outcomes}
+    return {"status": "ACCOUNTS_READY", "created": created, "accounts": outcomes,
+            "permitted_max_accounts": permitted_limit,
+            "policy_status": policy_status_label}
