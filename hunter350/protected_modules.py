@@ -1,14 +1,17 @@
-"""Canonical denylist for every AI-authored source-editing path.
+"""Canonical module classification for every AI-authored source-editing path.
 
 Security, scope, authorization, evidence, persistence, reporting, worker, and
-self-modification boundaries must remain maintainer-only. Existing runtime
-modules are protected by default; only maintainer-reviewed learning/utility
-modules appear in ``AI_WRITABLE_MODULES``. Integrity tests require every new
-runtime module to be classified before it lands.
+self-modification boundaries must remain maintainer-only. Both AI
+self-modification routes (``engineering_agent`` and ``self_maintenance``)
+authorize ``hunter350/*.py`` paths against ``AI_WRITABLE_MODULES`` directly:
+a module that is protected *or* not yet classified cannot be created or
+modified by either route. Integrity tests additionally require every runtime
+module on disk to be explicitly classified before it lands.
 """
 
 # The only existing runtime modules the constrained AI maintenance loop may
-# edit. Every other module in hunter350/ is protected.
+# create or edit. Every other module in hunter350/ — protected or
+# unclassified — is rejected at runtime by both self-modification routes.
 AI_WRITABLE_MODULES = frozenset({
     'application_intelligence.py',
     'branding.py',

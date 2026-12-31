@@ -6,7 +6,7 @@ import time
 import unittest
 from io import BytesIO
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from hunter350 import ai_analysis
 
@@ -335,6 +335,160 @@ class AIProviderFailoverTests(unittest.TestCase):
         for private_value in (secret, env_secret, token, "abcdef123456"):
             self.assertNotIn(private_value, detail)
         self.assertIn("[REDACTED]", detail)
+
+    def _secret_soup(self):
+        return {
+            "key": "test-freepi",
+            "env_secret": "env-token-123456",
+            "bearer": "abcdef123456",
+            "sk": "sk-1234567890abcdef123456",
+            "gh": "ghp_1234567890abcdefghij",
+            "google": "AIza1234567890abcdefghij",
+        }
+
+    def _assert_no_secrets(self, text, secrets):
+        for private_value in secrets.values():
+            self.assertNotIn(private_value, text)
+
+    def test_redact_provider_detail_covers_github_and_google_token_shapes(self):
+        secrets = self._secret_soup()
+        detail = (
+            f"failed gh={secrets['gh']} google={secrets['google']} "
+            f"sk={secrets['sk']} bearer {secrets['bearer']} end"
+        )
+        redacted = ai_analysis._redact_provider_detail(detail, key=secrets["key"])
+        self._assert_no_secrets(redacted, secrets)
+        self.assertIn("failed", redacted)
+        self.assertIn("end", redacted)
+
+    def test_analyze_surface_http_reason_is_redacted_in_errors_and_state(self):
+        secrets = self._secret_soup()
+        error = HTTPError(
+            "https://provider.test", 403,
+            f"access denied key={secrets['key']} bearer {secrets['bearer']} "
+            f"token={secrets['sk']} gh={secrets['gh']} google={secrets['google']} "
+            f"env={secrets['env_secret']}",
+            {}, BytesIO(b"denied"),
+        )
+        with patch.dict(os.environ, {"OTHER_TOKEN": secrets["env_secret"]}), patch.object(
+            ai_analysis, "_call_provider_with_retry", side_effect=error
+        ):
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        entry = result["errors"][0]
+        self.assertIn("HTTP_403", entry)
+        self.assertIn("configuration_error", entry)
+        self.assertIn("access denied", entry)
+        self._assert_no_secrets(entry, secrets)
+        persisted = ai_analysis._AI_STATE_CACHE["providers"]["freepi"]["last_error_detail"]
+        self._assert_no_secrets(persisted, secrets)
+
+    def test_analyze_surface_transport_error_reason_is_redacted(self):
+        secrets = self._secret_soup()
+        error = URLError(
+            f"dial failed key={secrets['key']} bearer {secrets['bearer']} "
+            f"token={secrets['sk']} env={secrets['env_secret']}"
+        )
+        with patch.dict(os.environ, {"OTHER_TOKEN": secrets["env_secret"]}), patch.object(
+            ai_analysis, "_call_provider_with_retry", side_effect=error
+        ):
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        entry = result["errors"][0]
+        self.assertIn("TRANSPORT_ERROR", entry)
+        self.assertIn("dial failed", entry)
+        self.assertIn("cooldown_", entry)
+        self._assert_no_secrets(entry, secrets)
+
+    def test_analyze_surface_incomplete_response_is_redacted(self):
+        secrets = self._secret_soup()
+        error = ai_analysis.IncompleteProviderResponse(
+            f"truncated output key={secrets['key']} bearer {secrets['bearer']}"
+        )
+        with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=error):
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        entry = result["errors"][0]
+        self.assertIn("INCOMPLETE_RESPONSE", entry)
+        self.assertIn("truncated output", entry)
+        self._assert_no_secrets(entry, secrets)
+
+    def test_analyze_surface_invalid_model_output_is_redacted(self):
+        secrets = self._secret_soup()
+        error = ValueError(
+            f"bad model output key={secrets['key']} token={secrets['sk']} "
+            f"env={secrets['env_secret']}"
+        )
+        with patch.dict(os.environ, {"OTHER_TOKEN": secrets["env_secret"]}), patch.object(
+            ai_analysis, "_call_provider_with_retry", side_effect=error
+        ):
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        entry = result["errors"][0]
+        self.assertIn("INVALID_MODEL_OUTPUT:ValueError:", entry)
+        self.assertIn("bad model output", entry)
+        self._assert_no_secrets(entry, secrets)
+
+    def test_provider_connections_failure_is_redacted(self):
+        secrets = self._secret_soup()
+        error = URLError(
+            f"preflight failed key={secrets['key']} bearer {secrets['bearer']} "
+            f"token={secrets['sk']}"
+        )
+        with patch.dict(os.environ, {"OTHER_TOKEN": secrets["env_secret"]}), patch.object(
+            ai_analysis, "_call_freepi", side_effect=error
+        ), self.assertRaises(RuntimeError) as caught:
+            ai_analysis.test_ai_provider_connections()
+        message = str(caught.exception)
+        self.assertIn("freepi=FAIL (URLError:", message)
+        self.assertIn("preflight failed", message)
+        self._assert_no_secrets(message, secrets)
+
+    def test_provider_runtime_status_redacts_legacy_persisted_detail(self):
+        secrets = self._secret_soup()
+        ai_analysis._AI_STATE_CACHE["providers"] = {
+            "freepi": {
+                "retry_at": 0, "configuration_blocked": False, "failures": 2,
+                "last_error": f"HTTP_500 {secrets['key']}",
+                "last_error_type": "HTTPError",
+                "last_error_detail": (
+                    f"HTTP 500 key={secrets['key']} bearer {secrets['bearer']} "
+                    f"token={secrets['sk']} env={secrets['env_secret']}"
+                ),
+            }
+        }
+        with patch.dict(os.environ, {"OTHER_TOKEN": secrets["env_secret"]}):
+            status = ai_analysis.provider_runtime_status(now=time.time())
+        row = status["providers"]["freepi"]
+        self.assertEqual(row["last_error_type"], "HTTPError")
+        self.assertIn("HTTP 500", row["last_error_detail"])
+        self._assert_no_secrets(row["last_error"], secrets)
+        self._assert_no_secrets(row["last_error_detail"], secrets)
+
+    def test_cooldown_return_detail_redacts_legacy_state(self):
+        secrets = self._secret_soup()
+        ai_analysis._AI_STATE_CACHE["providers"] = {
+            "freepi": {
+                "retry_at": time.time() + 3600, "configuration_blocked": False,
+                "last_error": f"HTTP_429 {secrets['key']}",
+                "last_error_type": "HTTPError",
+                "last_error_detail": (
+                    f"HTTP 429 key={secrets['key']} bearer {secrets['bearer']} "
+                    f"token={secrets['sk']} env={secrets['env_secret']}"
+                ),
+            }
+        }
+        with patch.dict(os.environ, {"OTHER_TOKEN": secrets["env_secret"]}), patch.object(
+            ai_analysis, "_provider_available", return_value=False
+        ):
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "ALL_PROVIDERS_COOLDOWN")
+        row = result["providers_skipped_cooldown"][0]
+        self.assertEqual(row["last_error_type"], "HTTPError")
+        self.assertGreater(row["retry_in_seconds"], 0)
+        self.assertIn("HTTP 429", row["last_error_detail"])
+        self._assert_no_secrets(row["last_error"], secrets)
+        self._assert_no_secrets(row["last_error_detail"], secrets)
 
     def test_invalid_model_output_does_not_create_provider_cooldown(self):
         with patch.object(

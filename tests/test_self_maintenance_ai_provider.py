@@ -32,6 +32,17 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
         self.assertIn("missing response field", str(caught.exception))
         self.assertNotIn(secret, str(caught.exception))
 
+    def test_provider_error_redacts_bearer_and_token_shapes(self):
+        bearer = "abcdef123456"
+        token = "sk-1234567890abcdef123456"
+        gh_token = "ghp_1234567890abcdefghij"
+        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", "provider-secret", "test-model")], "freepi")), patch("hunter350.ai_analysis._provider_available", return_value=True), patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=AttributeError(f"missing field Bearer {bearer} token {token} gh {gh_token}")), patch("hunter350.ai_analysis._record_provider_failure"), self.assertRaises(maintenance.MaintenanceError) as caught:
+            maintenance._ask_configured_ai("repository context")
+        message = str(caught.exception)
+        self.assertIn("missing field", message)
+        for private_value in (bearer, token, gh_token):
+            self.assertNotIn(private_value, message)
+
     def test_no_configured_provider_fails_without_modifying_files(self):
         with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "freepi")), self.assertRaises(maintenance.MaintenanceError):
             maintenance._ask_configured_ai("repository context")

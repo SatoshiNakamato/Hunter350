@@ -23,9 +23,11 @@ class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
             package.mkdir()
             protected = package / "worker.py"
             protected.write_text("PROTECTED = True\n", encoding="utf-8")
-            (package / "alias.py").symlink_to(protected)
+            # Use an AI-writable module name for the alias so the request
+            # passes classification and is rejected by the symlink guard.
+            (package / "lead_research.py").symlink_to(protected)
             with patch("hunter350.self_maintenance.ROOT", root), self.assertRaises(MaintenanceError):
-                allowed_change("hunter350/alias.py", "update")
+                allowed_change("hunter350/lead_research.py", "update")
 
 
 if __name__ == "__main__":

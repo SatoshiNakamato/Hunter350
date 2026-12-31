@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from . import research_memory
 from .account_access import account_request_summary, retained_auth_request_tasks
 from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
-from .ai_analysis import analyze_surface
+from .ai_analysis import _redact_provider_detail, analyze_surface
 from .alerts import send_account_setup_request
 from .approved_fixture_validators import run_approved_fixture_validators
 from .autonomous_validation import (
@@ -174,21 +174,29 @@ def _persist_research_failure_after_unwind(
         return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
 
 
+def _redact_bounded_error_entry(entry):
+    """Redact one persisted/logged provider-error entry, preserving clean text."""
+    if isinstance(entry, str):
+        return _redact_provider_detail(entry, limit=500)
+    return entry
+
+
 def _bounded_provider_errors(value, limit: int = 10):
-    """Bound provider diagnostics without assuming their container type."""
+    """Bound and redact provider diagnostics without assuming their container type."""
     if isinstance(value, dict):
         return {
-            str(provider)[:80]: (
-                list(errors[:limit]) if isinstance(errors, (list, tuple))
-                else [errors]
+            _redact_provider_detail(str(provider), limit=80): (
+                [_redact_bounded_error_entry(entry) for entry in errors[:limit]]
+                if isinstance(errors, (list, tuple))
+                else [_redact_bounded_error_entry(errors)]
             )
             for provider, errors in list(value.items())[:limit]
         }
     if isinstance(value, (list, tuple)):
-        return list(value[:limit])
+        return [_redact_bounded_error_entry(entry) for entry in value[:limit]]
     if value is None:
         return []
-    return [str(value)[:500]]
+    return [_redact_provider_detail(str(value), limit=500)]
 
 
 def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
@@ -1585,9 +1593,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 f"AI analysis for @{handle} deferred; status={ai_result.get('status')}; "
                 f"provider={ai_result.get('provider', 'none')}; "
                 f"attempts={ai_result.get('provider_attempts', {})}; "
-                f"errors={str(ai_result.get('provider_errors', ai_result.get('errors', [])))[:240]}; "
-                f"cooldown_state={str(ai_result.get('providers_skipped_cooldown', []))[:500]}; "
-                f"configuration_state={str(ai_result.get('providers_blocked_configuration', []))[:500]}; "
+                f"errors={_redact_provider_detail(str(ai_result.get('provider_errors', ai_result.get('errors', []))), limit=240)}; "
+                f"cooldown_state={_redact_provider_detail(str(ai_result.get('providers_skipped_cooldown', [])), limit=500)}; "
+                f"configuration_state={_redact_provider_detail(str(ai_result.get('providers_blocked_configuration', [])), limit=500)}; "
                 "deterministic validation continues and the AI task is queued for retry.",
                 flush=True,
             )
@@ -1978,9 +1986,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 f"AI feedback analysis for @{handle} deferred; status={feedback_ai_result.get('status')}; "
                 f"provider={feedback_ai_result.get('provider', 'none')}; "
                 f"attempts={feedback_ai_result.get('provider_attempts', {})}; "
-                f"errors={str(feedback_ai_result.get('provider_errors', feedback_ai_result.get('errors', [])))[:240]}; "
-                f"cooldown_state={str(feedback_ai_result.get('providers_skipped_cooldown', []))[:500]}; "
-                f"configuration_state={str(feedback_ai_result.get('providers_blocked_configuration', []))[:500]}; "
+                f"errors={_redact_provider_detail(str(feedback_ai_result.get('provider_errors', feedback_ai_result.get('errors', []))), limit=240)}; "
+                f"cooldown_state={_redact_provider_detail(str(feedback_ai_result.get('providers_skipped_cooldown', [])), limit=500)}; "
+                f"configuration_state={_redact_provider_detail(str(feedback_ai_result.get('providers_blocked_configuration', [])), limit=500)}; "
                 "evidence processing continues and the task remains queued.",
                 flush=True,
             )

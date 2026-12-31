@@ -67,12 +67,15 @@ def main() -> None:
 
         send_test_email()
     elif args.test_ai:
-        from .ai_analysis import test_ai_provider_connections
+        from .ai_analysis import _redact_provider_detail, test_ai_provider_connections
 
         try:
             print(test_ai_provider_connections())
         except Exception as exc:
-            raise SystemExit(f"AI provider test failed: {type(exc).__name__}: {exc}") from exc
+            raise SystemExit(
+                f"AI provider test failed: {type(exc).__name__}: "
+                f"{_redact_provider_detail(str(exc), limit=300)}"
+            ) from exc
     elif args.hunt:
         from .autonomous import run_autonomous_hunt
 

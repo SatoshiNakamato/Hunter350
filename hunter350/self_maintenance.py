@@ -17,10 +17,11 @@ import traceback
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler
 
-from .protected_modules import PROTECTED_MODULES
+from .protected_modules import AI_WRITABLE_MODULES, PROTECTED_MODULES
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = PROTECTED_MODULES
+AI_WRITABLE = AI_WRITABLE_MODULES
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
 MAX_CONTEXT_CHARS = 100_000
@@ -61,6 +62,11 @@ def allowed_change(path_text: str, action: str) -> Path:
             raise MaintenanceError("Only Python package modules may be created or updated.")
         if candidate.name in PROTECTED:
             raise MaintenanceError(f"Protected security-critical module: {candidate.name}")
+        # Fail closed on classification, not just on the denylist: a module
+        # that has not been maintainer-classified as AI-writable (including
+        # a brand-new module) cannot be created or updated here.
+        if candidate.name not in AI_WRITABLE:
+            raise MaintenanceError(f"Unclassified module is not AI-writable: {candidate.name}")
     elif parts[0] == "tests":
         raise MaintenanceError(
             "AI-generated tests are disabled; tests must be authored and reviewed by a maintainer."
@@ -100,7 +106,9 @@ def _context() -> str:
     # Send only selected public Python source; never include README contact details,
     # private plans, evidence, credentials, or local runtime files.
     for path in sorted((ROOT / "hunter350").glob("*.py")):
-        if path.name in PROTECTED:
+        # Only maintainer-classified AI-writable modules are editable
+        # context; protected and unclassified modules are never included.
+        if path.name not in AI_WRITABLE:
             continue
         files.append((path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8")[:20_000]))
     names = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "tests").glob("test_*.py"))
@@ -114,29 +122,14 @@ def _context() -> str:
 
 
 def _safe_provider_error_detail(exc: Exception) -> str:
-    """Return useful provider diagnostics without exposing configured credentials."""
-    detail = " ".join(str(exc).split())[:300]
-    secrets = sorted(
-        {
-            value for name, value in os.environ.items()
-            if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET)$", name, re.IGNORECASE)
-            and len(value) >= 6
-        },
-        key=len,
-        reverse=True,
-    )
-    for secret in secrets:
-        detail = detail.replace(secret, "[redacted]")
-    detail = re.sub(
-        r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+",
-        r"\1[redacted]",
-        detail,
-    )
-    detail = re.sub(
-        r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b",
-        "[redacted-token]",
-        detail,
-    )
+    """Return useful provider diagnostics without exposing configured credentials.
+
+    Delegates to the central provider redactor so every diagnostic surface
+    strips the same configured secrets and token shapes.
+    """
+    from .ai_analysis import _redact_provider_detail
+
+    detail = _redact_provider_detail(" ".join(str(exc).split()), limit=300)
     return detail or "no exception message"
 
 
@@ -144,7 +137,7 @@ def _ask_configured_ai(context: str) -> dict:
     """Use the same configured AI provider and failover policy as autonomous research."""
     prompt = """Audit this Python repository and propose at most one high-value, safe engineering improvement.
 Return ONLY JSON in this exact shape:
-{"summary":"short summary","changes":[{"path":"hunter350/new_module.py","action":"create","content":"complete source"}]}
+{"summary":"short summary","changes":[{"path":"hunter350/lead_research.py","action":"update","content":"complete source"}]}
 
 Rules:
 - Do not change or weaken authorization, scope checks, impact gates, report gates, rate limits, or safety restrictions.
@@ -152,8 +145,8 @@ Rules:
 - Do not add unscoped scanning, credential attacks, brute force, destructive actions, unauthorized access, or automatic external submissions.
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, or existing tests.
-- You may update only existing non-protected top-level hunter350/*.py modules.
-- You may create new hunter350/*.py modules and docs/*.md files, and resources/poc_intelligence/*.json files.
+- You may update only existing maintainer-classified AI-writable top-level hunter350/*.py modules: __AI_WRITABLE_MODULES__.
+- You may not create new hunter350/*.py modules; unclassified modules are rejected. You may create docs/*.md files and resources/poc_intelligence/*.json files.
 - Tests are read-only. Never create, modify, or execute model-generated tests.
 - Deletion, rename, move, and file-type changes are forbidden.
 - Do not include secrets, tokens, private URLs, or user data.
@@ -162,7 +155,10 @@ Rules:
 - Do not return markdown fences or shell commands.
 
 Repository context follows:
-""" + context
+"""
+    prompt = prompt.replace(
+        "__AI_WRITABLE_MODULES__", ", ".join(sorted(AI_WRITABLE_MODULES))
+    ) + context
     from .ai_analysis import (
         _call_provider_with_retry,
         _clear_provider_failure,

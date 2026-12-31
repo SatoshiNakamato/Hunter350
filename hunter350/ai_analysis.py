@@ -699,7 +699,7 @@ def test_ai_provider_connections() -> str:
                 raise TypeError("provider returned an invalid structured response type")
             passed.append(f"{name}=PASS ({model})")
         except (HTTPError, URLError, TimeoutError, ValueError, OSError, TypeError) as exc:
-            detail = str(exc).replace(key, "[REDACTED]")[:180]
+            detail = _redact_provider_detail(str(exc), key=key, limit=180)
             failures.append(f"{name}=FAIL ({type(exc).__name__}: {detail})")
     if failures:
         raise RuntimeError("AI provider preflight failed: " + "; ".join(failures))
@@ -810,9 +810,13 @@ def provider_runtime_status(now: float | None = None) -> dict:
             "configuration_blocked": bool(row.get("configuration_blocked")),
             "retry_in_seconds": max(0, int(retry_at - current)) if retry_at > current else 0,
             "consecutive_failures": max(0, int(row.get("failures", 0) or 0)),
-            "last_error": str(row.get("last_error") or "")[:80],
+            # Redact on read as well as on write: state persisted before a
+            # redaction fix (or by another writer) must never surface raw.
+            "last_error": _redact_provider_detail(str(row.get("last_error") or ""), limit=80),
             "last_error_type": str(row.get("last_error_type") or "")[:40],
-            "last_error_detail": str(row.get("last_error_detail") or "")[:160],
+            "last_error_detail": _redact_provider_detail(
+                str(row.get("last_error_detail") or ""), limit=160
+            ),
         }
     return {
         "mode": configured["mode"],
@@ -1004,7 +1008,7 @@ def _record_provider_failure(
             "configuration_fingerprint": (
                 _provider_config_fingerprint(key, model) if configuration_error else ""
             ),
-            "last_error": reason[:80],
+            "last_error": _redact_provider_detail(str(reason), key=key, limit=80),
             "last_error_type": type(exc).__name__ if exc is not None else "Unknown",
             "last_error_detail": detail,
         }
@@ -1308,9 +1312,15 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         state = _load_provider_state()["providers"].get(name, {})
         detail = {
             "provider": name,
-            "last_error": str(state.get("last_error") or "UNKNOWN")[:80],
+            # Persisted state is redacted again on read so legacy entries
+            # written before redaction cannot leak into returned diagnostics.
+            "last_error": _redact_provider_detail(
+                str(state.get("last_error") or "UNKNOWN"), key=key, limit=80
+            ),
             "last_error_type": str(state.get("last_error_type") or "Unknown")[:40],
-            "last_error_detail": str(state.get("last_error_detail") or "")[:240],
+            "last_error_detail": _redact_provider_detail(
+                str(state.get("last_error_detail") or ""), key=key, limit=240
+            ),
         }
         if state.get("configuration_blocked"):
             detail["reason"] = "PROVIDER_CONFIGURATION_ERROR"
@@ -1384,23 +1394,31 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             if delay:
                 errors.append(f"{name}:{reason}:retry_in_{delay}s")
             else:
-                safe_reason = str(exc.reason).replace(key, "[REDACTED]")[:180]
+                safe_reason = _redact_provider_detail(
+                    str(exc.reason), key=key, limit=180
+                )
                 errors.append(f"{name}:{reason}:configuration_error:{safe_reason}")
         except (URLError, TimeoutError, OSError) as exc:
-            detail = str(getattr(exc, "reason", exc))[:160]
+            detail = _redact_provider_detail(
+                str(getattr(exc, "reason", exc)), key=key, limit=160
+            )
             delay = _record_provider_failure(
                 name, "TRANSPORT_ERROR", exc, key=key, model=model_name
             )
             errors.append(f"{name}:TRANSPORT_ERROR:{detail}:cooldown_{delay}s")
         except IncompleteProviderResponse as exc:
             attempts_by_provider[name] = attempts_by_provider.get(name, 1)
-            errors.append(f"{name}:INCOMPLETE_RESPONSE:{str(exc)[:160]}")
+            errors.append(
+                f"{name}:INCOMPLETE_RESPONSE:"
+                f"{_redact_provider_detail(str(exc), key=key, limit=160)}"
+            )
         except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
             attempts_by_provider[name] = attempts_by_provider.get(name, 1)
             # A malformed or truncated model response is an output-quality failure,
             # not evidence that the provider is offline or rate-limited.
             errors.append(
-                f"{name}:INVALID_MODEL_OUTPUT:{type(exc).__name__}:{str(exc)[:120]}"
+                f"{name}:INVALID_MODEL_OUTPUT:{type(exc).__name__}:"
+                f"{_redact_provider_detail(str(exc), key=key, limit=120)}"
             )
 
     if not attempted and cooling:
