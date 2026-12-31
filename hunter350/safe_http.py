@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import http.client
 import ipaddress
+import os
 import re
 import socket
 import ssl
@@ -125,20 +126,57 @@ def transport_error_fields(exc: BaseException) -> dict[str, object]:
 _URL_TEXT_RE = re.compile(r"https?://[^\s\"'<>]+")
 _BEARER_TEXT_RE = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+")
 _TOKEN_SHAPE_RE = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b"
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}"
+    r"|(?:sk|pk|rk|whsec)_(?:live|test)_[A-Za-z0-9]{8,})\b"
 )
+_SECRET_ENV_NAME_RE = re.compile(
+    r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIAL)$", re.IGNORECASE
+)
+
+
+def configured_secret_values() -> tuple[str, ...]:
+    """Harvest configured credential values from the environment.
+
+    Mirrors the provider-redaction harvest used for AI diagnostics, but
+    lives here so failure diagnostics can be stripped of exact configured
+    secrets (including nonstandard formats such as custom endpoint keys)
+    without depending on the AI provider module. Values are stripped and
+    must be at least six characters to avoid redacting benign short text.
+    """
+    values = set()
+    for name, value in os.environ.items():
+        if _SECRET_ENV_NAME_RE.search(name):
+            stripped = value.strip()
+            if len(stripped) >= 6:
+                values.add(stripped)
+    return tuple(sorted(values, key=len, reverse=True))
+
+
+def redact_configured_secrets(text: str) -> str:
+    """Remove every configured credential value from ``text`` (exact match)."""
+    for secret in configured_secret_values():
+        text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def redact_failure_secrets(text: str) -> str:
+    """Remove credentials from failure text: exact configured secrets first
+    (covering nonstandard formats), then bearer/API-token shapes."""
+    text = redact_configured_secrets(text)
+    text = _BEARER_TEXT_RE.sub(r"\1[REDACTED]", text)
+    text = _TOKEN_SHAPE_RE.sub("[REDACTED_TOKEN]", text)
+    return text
 
 
 def sanitize_failure_detail(value: object, *, limit: int = 180) -> str:
     """Bound exception text for persistence: no URLs, tokens, or raw secrets.
 
-    Hostnames and other request-sensitive text are removed by stripping
-    URLs; bearer/API-token shapes are replaced. Callers needing exact
-    configured-secret removal apply the provider redactor on top.
+    Exact configured credentials and credential shapes are removed;
+    hostnames and other request-sensitive text are removed by stripping
+    URLs.
     """
     text = _URL_TEXT_RE.sub("<url>", str(value or ""))
-    text = _BEARER_TEXT_RE.sub(r"\1[REDACTED]", text)
-    text = _TOKEN_SHAPE_RE.sub("[REDACTED_TOKEN]", text)
+    text = redact_failure_secrets(text)
     return " ".join(text.replace("\r", " ").replace("\n", " ").split())[:limit]
 
 
