@@ -112,9 +112,9 @@ _HTML_ATTRIBUTE_RE = re.compile(
 )
 _HTML_SPECIAL_RES = (
     ("html_comment", re.compile(r"<!--.*?-->", re.DOTALL)),
-    ("script_block", re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)),
-    ("style_block", re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)),
-    ("rcdata_text", re.compile(r"<(?:textarea|title)\b[^>]*>(.*?)</(?:textarea|title)\s*>", re.IGNORECASE | re.DOTALL)),
+    ("script_block", re.compile(r"<script\b[^>]*>(.*?)</script\b[^>]*>", re.IGNORECASE | re.DOTALL)),
+    ("style_block", re.compile(r"<style\b[^>]*>(.*?)</style\b[^>]*>", re.IGNORECASE | re.DOTALL)),
+    ("rcdata_text", re.compile(r"<(?:textarea|title)\b[^>]*>(.*?)</(?:textarea|title)\b[^>]*>", re.IGNORECASE | re.DOTALL)),
 )
 _HTML_UNCLOSED_OPENERS = (
     ("script_block", re.compile(r"<script\b[^>]*>", re.IGNORECASE), ("</script",)),
