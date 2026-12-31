@@ -104,7 +104,22 @@ jobs:
       # The complete suite runs once; the old workflows repeated selected
       # subsets and then executed those same tests again in the full suite.
       - name: Run complete unit test suite
-        run: python -m unittest discover -s tests -v
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=1).run(suite)
+          # Surface each failing test as a check annotation so intermittent
+          # suite failures identify the exact test and error even when full
+          # job logs are unavailable to API consumers.
+          for test, traceback_text in [*result.failures, *result.errors]:
+              lines = [line.strip() for line in traceback_text.strip().splitlines() if line.strip()]
+              detail = (lines[-1] if lines else "test failed").replace("%", "%25")[:500]
+              print(f"::error title={test.id()}::{detail}")
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
 
   static-security:
     name: Ruff, Bandit and dependency vulnerability audit
