@@ -71,7 +71,11 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(result["ingested"], 1)
             status = next(iter(result["source_statuses"].values()))
             self.assertTrue(status.startswith("INGESTED"))
-            stored_file = next(store.glob("*.json"))
+            # The refresh also writes refresh_state.json into the same
+            # store; glob order is arbitrary, so select the tips file
+            # explicitly instead of whichever JSON enumerates first.
+            stored_file = next(path for path in store.glob("*.json")
+                                 if path.name != "refresh_state.json")
             merged = json.loads(stored_file.read_text())
             self.assertEqual(merged["tips"][0]["id"], "EXT-001-sample-technique")
             with patch("hunter350.research_tips._external_tips_dir", return_value=store):
