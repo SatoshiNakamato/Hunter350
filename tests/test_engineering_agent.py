@@ -80,6 +80,23 @@ class EngineeringAgentTests(unittest.TestCase):
                 with self.assertRaises(self_maintenance.MaintenanceError):
                     self_maintenance.allowed_change("hunter350/" + name, "update")
 
+    def test_provenance_and_log_correlation_boundaries_are_protected(self):
+        for name in ("deployment_provenance.py", "log_context.py"):
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+
+    def test_every_runtime_module_is_explicitly_classified(self):
+        from hunter350.protected_modules import AI_WRITABLE_MODULES, PROTECTED_MODULES
+
+        runtime = {path.name for path in Path("hunter350").glob("*.py")}
+        self.assertEqual(runtime & PROTECTED_MODULES & AI_WRITABLE_MODULES, set())
+        # Adding a module under hunter350/ must fail this integrity check until
+        # a maintainer explicitly classifies it as protected or AI-writable.
+        self.assertEqual(runtime - PROTECTED_MODULES, AI_WRITABLE_MODULES)
+
     def test_self_maintenance_cannot_modify_engineering_or_resource_controls(self):
         for name in ("engineering_agent.py", "resource_guard.py", "rate_policy.py",
                      "github_state_store.py", "remote_job_coordinator.py"):
