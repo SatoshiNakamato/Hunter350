@@ -181,14 +181,14 @@ class BrowserPaginationTests(unittest.TestCase):
 
         from hunter350.browser import _XSS_SANDBOX_INIT_SCRIPT, _launch_chromium
 
+        # The opt-in env is set only by the production-image CI smoke job,
+        # where the Chromium shell is installed: a launch failure there is
+        # a real failure, never a silent skip. (Without the env var this
+        # test is skipped by the decorator above.)
         playwright_cm = sync_playwright()
-        try:
-            playwright = playwright_cm.__enter__()
-            browser = _launch_chromium(
-                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
-        except Exception as exc:  # noqa: BLE001 - availability probe, not a failure
-            playwright_cm.__exit__(None, None, None)
-            self.skipTest(f"Chromium unavailable in this environment: {exc}")
+        playwright = playwright_cm.__enter__()
+        browser = _launch_chromium(
+            playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
         try:
             context = browser.new_context()
             page = context.new_page()
