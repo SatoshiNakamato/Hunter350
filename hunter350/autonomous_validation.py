@@ -106,6 +106,151 @@ def _has_auth_fixture_hint(endpoint: dict) -> bool:
     ))
 
 
+_HTML_TAG_RE = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+_HTML_ATTRIBUTE_RE = re.compile(
+    r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*(?:=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?"
+)
+_HTML_SPECIAL_RES = (
+    ("html_comment", re.compile(r"<!--.*?-->", re.DOTALL)),
+    ("script_block", re.compile(r"<script\b[^>]*>(.*?)</script\b[^>]*>", re.IGNORECASE | re.DOTALL)),
+    ("style_block", re.compile(r"<style\b[^>]*>(.*?)</style\b[^>]*>", re.IGNORECASE | re.DOTALL)),
+    ("rcdata_text", re.compile(r"<(?:textarea|title)\b[^>]*>(.*?)</(?:textarea|title)\b[^>]*>", re.IGNORECASE | re.DOTALL)),
+)
+_HTML_UNCLOSED_OPENERS = (
+    ("script_block", re.compile(r"<script\b[^>]*>", re.IGNORECASE), ("</script",)),
+    ("style_block", re.compile(r"<style\b[^>]*>", re.IGNORECASE), ("</style",)),
+    ("rcdata_text", re.compile(r"<(?:textarea|title)\b[^>]*>", re.IGNORECASE), ("</textarea", "</title")),
+)
+
+
+def _tag_context(tag_text: str, offset: int) -> str:
+    """Classify a marker offset inside one tag as an attribute context."""
+    for attr in _HTML_ATTRIBUTE_RE.finditer(tag_text):
+        value = attr.group(2)
+        if value is None:
+            continue
+        if attr.start(2) <= offset < attr.end(2):
+            if attr.group(1).lower().startswith("on"):
+                return "event_handler_attribute"
+            if value.startswith('"'):
+                return "attribute_double_quoted"
+            if value.startswith("'"):
+                return "attribute_single_quoted"
+            return "attribute_unquoted"
+    return "tag_markup"
+
+
+def _special_html_ranges(body: str) -> list[tuple[int, int, str]]:
+    """Return (start, end, context) ranges for comment/script/style/RCDATA spans.
+
+    Closed elements use their content span; unclosed openers extend to EOF,
+    matching browser parsing (script/style data and RCDATA run to EOF when
+    the closing tag is missing). Earliest-starting ranges win overlaps.
+    """
+    ranges: list[tuple[int, int, str]] = []
+    for context, pattern in _HTML_SPECIAL_RES:
+        for match in pattern.finditer(body):
+            if match.lastindex:
+                ranges.append((match.start(1), match.end(1), context))
+            else:
+                ranges.append((match.start(), match.end(), context))
+    for context, opener, closers in _HTML_UNCLOSED_OPENERS:
+        for match in opener.finditer(body):
+            tail = body[match.end():].lower()
+            if all(closer not in tail for closer in closers):
+                ranges.append((match.end(), len(body), context))
+    comment_start = body.rfind("<!--")
+    if comment_start != -1 and "-->" not in body[comment_start:]:
+        ranges.append((comment_start, len(body), "html_comment"))
+    ranges.sort()
+    return ranges
+
+
+def _reflection_contexts(body: str, marker: str) -> list[str]:
+    """Classify where an inert reflection marker landed in returned HTML.
+
+    Best-effort triage metadata computed from the already-fetched in-memory
+    body. Contexts never change the proof bar: reflection remains a signal,
+    and only isolated-browser execution can prove XSS.
+    """
+    if not marker or marker not in body:
+        return []
+    occurrences = []
+    pos = body.find(marker)
+    while pos != -1:
+        occurrences.append(pos)
+        pos = body.find(marker, pos + 1)
+    ranges = _special_html_ranges(body)
+    tags = [(m.start(), m.end(), m.group(0)) for m in _HTML_TAG_RE.finditer(body)]
+    contexts: set[str] = set()
+    for offset in occurrences:
+        special = next((ctx for start, end, ctx in ranges if start <= offset < end), None)
+        if special:
+            contexts.add(special)
+            continue
+        tag_hit = next(((start, text) for start, end, text in tags if start <= offset < end), None)
+        if tag_hit:
+            contexts.add(_tag_context(tag_hit[1], offset - tag_hit[0]))
+        else:
+            contexts.add("html_text")
+    return sorted(contexts)
+
+
+SQL_ERROR_SIGNATURES = (
+    "sql syntax", "syntax error", "mysql_", "postgresql",
+    "sqlite error", "odbc sql", "ora-",
+)
+
+
+def _sql_error_signature(body: str) -> bool:
+    """Return True when a response body carries a database error signature."""
+    lowered = body.lower()
+    return any(item in lowered for item in SQL_ERROR_SIGNATURES)
+
+
+def _conclusive_response(response: dict, had_body: bool) -> bool:
+    """True only when a response can support attribution.
+
+    A truncated body may hide an error signature beyond the captured limit
+    (e.g. in a negative control), and a missing HTTP status means transport
+    failure or an incomplete response. Neither can support a positive
+    differential signal.
+    """
+    return bool(had_body and response.get("status") is not None
+                and response.get("body_truncated") is not True)
+
+
+def _canary_query_url(url: str, param: str, value: str, param_names: list) -> str:
+    """Build a canary URL preserving sibling parameter NAMES (empty values).
+
+    Inventory retains parameter names only (values are stripped for privacy
+    and never replayed), so siblings are preserved as empty-valued
+    parameters: presence semantics stay closer to the observed request than
+    dropping them outright. Names already present in the URL's query string
+    are unioned in (names only, never values), duplicates are collapsed
+    case-sensitively preserving first-seen order, and the tested parameter
+    is guaranteed present exactly once with ``value``. Scheme, host, and
+    path of the endpoint URL are preserved; fragments are dropped.
+    """
+    parsed = urlsplit(url)
+    names: list[str] = []
+
+    def add(raw_name: object) -> None:
+        text = str(raw_name or "")
+        if text and text not in names:
+            names.append(text)
+
+    for name in param_names or []:
+        add(name)
+    for existing_name, _existing_value in parse_qsl(parsed.query, keep_blank_values=True):
+        add(existing_name)
+    target = str(param or "")
+    if target and target not in names:
+        names.append(target)
+    query = urlencode([(name, value if name == target else "") for name in names])
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -1349,27 +1494,66 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "check": "REFLECTED_INPUT_CANARY", "parameter": param,
                 "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
                     "marker_reflected": reflected,
+                    "reflection_contexts": _reflection_contexts(body, marker),
                 "body_sha256": __import__("hashlib").sha256(body.encode()).hexdigest(),
                 "status": "REFLECTION_ONLY" if reflected else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN",
-                "note": "No browser execution was attempted; reflection is not XSS proof.",
+                "note": "No browser execution was attempted; reflection is not XSS proof. reflection_contexts is triage metadata describing where the inert marker landed in the returned HTML.",
             })
         if rate_limited:
             break
 
-        # 2b. SQL syntax-error canary: one inert quote perturbation per
-        # discovered query parameter. No boolean extraction, time delay, stacked
-        # query, write, or data retrieval is attempted. Server errors are signals,
-        # never proof.
+        # 2b. SQL syntax-error differential with negative controls. For each
+        # of the first two observed query parameters, the same inert marker
+        # is sent without the quote (control) and with one appended quote.
+        # A database-error signature counts as a signal only when it appears
+        # in the quote response but NOT in the control response, so errors
+        # that any malformed input triggers (parameter validation, generic
+        # framework pages) are not misattributed to the quote. A detected
+        # signal is repeated once with a fresh marker pair and must reproduce.
+        # Sibling parameters are preserved by name (empty values; observed
+        # values are never retained or replayed). No boolean extraction,
+        # time delay, stacked query, write, or data retrieval is attempted.
+        # Server errors are signals, never proof.
         if active_allowed and can_get and endpoint["query_parameter_names"] and budget_available():
-            param = endpoint["query_parameter_names"][0]
-            if permitted(endpoint):
-                parsed = urlsplit(url)
+            all_param_names = list(endpoint["query_parameter_names"])
+            for param in all_param_names[:2]:
+                if rate_limited or request_budget_hit:
+                    break
+                if not budget_available() or not permitted(endpoint):
+                    break
                 marker = safe_payload_marker("sql-input-error-observation", "H350-SQL-CANARY") + "-" + secrets.token_hex(6)
-                test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
-                                       urlencode({param: marker + "'"}), ""))
-                observed = paced_request(test_url)
+                control = paced_request(_canary_query_url(url, param, marker, all_param_names))
                 adapters_run.add("sql_syntax_error_canary")
+                requests += 1
+                retry_after_seconds = _retry_after_seconds(control)
+                if retry_after_seconds:
+                    rate_limited = True
+                    results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                    "status": "RATE_LIMITED_STOP", "http_status": control.get("status"),
+                                    "retry_after_seconds": retry_after_seconds})
+                    break
+                control_had_body = "body" in control
+                control_body = control.pop("body", "")
+                control_signal = _sql_error_signature(control_body)
+                control_conclusive = _conclusive_response(control, control_had_body)
+                control_truncated = control.get("body_truncated") is True
+                truncated_any = control_truncated
+                if requests >= request_limit:
+                    request_budget_hit = True
+                    results.append({
+                        "url": url, "scope_reference": endpoint["scope_reference"],
+                        "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
+                        "status": "SKIPPED_REQUEST_BUDGET",
+                        "control_http_status": control.get("status"),
+                        "control_database_error_signal": control_signal,
+                        "control_body_bytes": len(control_body),
+                        "response_truncated": truncated_any,
+                        "proof_status": "NOT_PROVEN", "data_extracted": False,
+                        "note": "Negative control sent; request budget exhausted before the quote perturbation.",
+                    })
+                    break
+                observed = paced_request(_canary_query_url(url, param, marker + "'", all_param_names))
                 requests += 1
                 retry_after_seconds = _retry_after_seconds(observed)
                 if retry_after_seconds:
@@ -1378,19 +1562,125 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                     "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
                                     "retry_after_seconds": retry_after_seconds})
                     break
+                quote_had_body = "body" in observed
                 body = observed.pop("body", "")
-                lowered = body.lower()
-                signatures = ("sql syntax", "syntax error", "mysql_", "postgresql", "sqlite error",
-                              "odbc sql", "ora-")
-                signal = any(item in lowered for item in signatures)
+                quote_truncated = observed.get("body_truncated") is True
+                truncated_any = truncated_any or quote_truncated
+                quote_conclusive = _conclusive_response(observed, quote_had_body)
+                # A truncated or status-less response cannot support
+                # attribution: a truncated control may hide a signature past
+                # the captured limit, fabricating a differential.
+                raw_differential = bool(_sql_error_signature(body) and not control_signal)
+                signature_pattern = raw_differential
+                attribution_conclusive = control_conclusive and quote_conclusive
+                differential = bool(raw_differential and attribution_conclusive)
+                repetitions = 1
+                confirmed = differential
+                repeat_control_truncated = None
+                repeat_quote_truncated = None
+                repeat_control_status = None
+                repeat_quote_status = None
+                if differential:
+                    if requests + 2 > request_limit:
+                        request_budget_hit = True
+                        results.append({
+                            "url": url, "scope_reference": endpoint["scope_reference"],
+                            "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
+                            "status": "SKIPPED_REQUEST_BUDGET",
+                            "control_http_status": control.get("status"),
+                            "control_database_error_signal": control_signal,
+                            "control_body_bytes": len(control_body),
+                            "quote_body_bytes": len(body),
+                            "response_truncated": truncated_any,
+                            "proof_status": "NOT_PROVEN", "data_extracted": False,
+                            "note": "Differential detected but request budget exhausted before the confirmation repetition.",
+                        })
+                        break
+                    repeat_marker = safe_payload_marker("sql-input-error-observation", "H350-SQL-CANARY") + "-" + secrets.token_hex(6)
+                    repeat_control = paced_request(_canary_query_url(url, param, repeat_marker, all_param_names))
+                    requests += 1
+                    retry_after_seconds = _retry_after_seconds(repeat_control)
+                    if retry_after_seconds:
+                        rate_limited = True
+                        results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                        "status": "RATE_LIMITED_STOP", "http_status": repeat_control.get("status"),
+                                        "retry_after_seconds": retry_after_seconds})
+                        break
+                    repeat_control_had_body = "body" in repeat_control
+                    repeat_control_body = repeat_control.pop("body", "")
+                    repeat_control_truncated = repeat_control.get("body_truncated") is True
+                    truncated_any = truncated_any or repeat_control_truncated
+                    repeat_control_conclusive = _conclusive_response(
+                        repeat_control, repeat_control_had_body)
+                    repeat_control_status = repeat_control.get("status")
+                    if requests >= request_limit:
+                        request_budget_hit = True
+                        results.append({
+                            "url": url, "scope_reference": endpoint["scope_reference"],
+                            "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
+                            "status": "SKIPPED_REQUEST_BUDGET",
+                            "control_http_status": control.get("status"),
+                            "control_database_error_signal": control_signal,
+                            "control_body_bytes": len(control_body),
+                            "quote_body_bytes": len(body),
+                            "response_truncated": truncated_any,
+                            "proof_status": "NOT_PROVEN", "data_extracted": False,
+                            "note": "Confirmation repetition control sent; request budget exhausted before its quote perturbation.",
+                        })
+                        break
+                    repeat_observed = paced_request(_canary_query_url(url, param, repeat_marker + "'", all_param_names))
+                    requests += 1
+                    retry_after_seconds = _retry_after_seconds(repeat_observed)
+                    if retry_after_seconds:
+                        rate_limited = True
+                        results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                        "status": "RATE_LIMITED_STOP", "http_status": repeat_observed.get("status"),
+                                        "retry_after_seconds": retry_after_seconds})
+                        break
+                    repeat_quote_had_body = "body" in repeat_observed
+                    repeat_body = repeat_observed.pop("body", "")
+                    repeat_quote_truncated = repeat_observed.get("body_truncated") is True
+                    truncated_any = truncated_any or repeat_quote_truncated
+                    repeat_quote_conclusive = _conclusive_response(
+                        repeat_observed, repeat_quote_had_body)
+                    repeat_quote_status = repeat_observed.get("status")
+                    repetitions = 2
+                    signature_pattern = bool(
+                        differential and _sql_error_signature(repeat_body)
+                        and not _sql_error_signature(repeat_control_body))
+                    attribution_conclusive = bool(
+                        attribution_conclusive and repeat_control_conclusive
+                        and repeat_quote_conclusive)
+                    confirmed = bool(signature_pattern and attribution_conclusive)
+                if confirmed:
+                    row_status = "ERROR_SIGNAL_ONLY"
+                elif truncated_any or not attribution_conclusive:
+                    # Any incomplete response needed for attribution makes the
+                    # differential inconclusive, whether or not a signature
+                    # appeared in the captured portion. A truncated/status-less
+                    # pair is never a completed negative test.
+                    row_status = "INCONCLUSIVE_TRUNCATED" if truncated_any else "INCONCLUSIVE_RESPONSE"
+                else:
+                    row_status = "NOT_OBSERVED"
                 results.append({
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
-                    "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
-                    "database_error_signal": signal,
-                    "status": "ERROR_SIGNAL_ONLY" if signal else "NOT_OBSERVED",
+                    "http_status": observed.get("status"), "response_truncated": truncated_any,
+                    "control_http_status": control.get("status"),
+                    "control_database_error_signal": control_signal,
+                    "control_response_truncated": control_truncated,
+                    "quote_response_truncated": quote_truncated,
+                    "confirmation_control_response_truncated": repeat_control_truncated,
+                    "confirmation_quote_response_truncated": repeat_quote_truncated,
+                    "confirmation_control_http_status": repeat_control_status,
+                    "confirmation_quote_http_status": repeat_quote_status,
+                    "control_body_bytes": len(control_body),
+                    "quote_body_bytes": len(body),
+                    "database_error_signal": confirmed,
+                    "repetitions": repetitions,
+                    "status": row_status,
                     "proof_status": "NOT_PROVEN", "data_extracted": False,
-                    "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
+                    "note": "Quote perturbation compared against an identical no-quote negative control (siblings preserved by name); a detected signature must reproduce with a fresh marker pair. Truncated or status-less responses make attribution inconclusive and never produce a signal. No boolean/time-based extraction or mutation.",
                 })
             if rate_limited:
                 break
@@ -1403,9 +1693,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             if permitted(endpoint):
                 expression = safe_payload_marker("ssti-arithmetic-marker", "{{7*7}}")
                 expected = _expected_inert_expression_result(expression)
-                parsed = urlsplit(url)
-                test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
-                                       urlencode({param: expression}), ""))
+                test_url = _canary_query_url(
+                    url, param, expression, list(endpoint["query_parameter_names"]))
                 observed = paced_request(test_url)
                 adapters_run.add("template_expression_canary")
                 requests += 1
@@ -1592,6 +1881,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     response_incomplete = any(
         row.get("response_truncated") is True or row.get("body_truncated") is True
         or ("http_status" in row and row.get("http_status") is None)
+        or ("control_http_status" in row and row.get("control_http_status") is None)
+        or ("confirmation_control_http_status" in row
+            and row.get("confirmation_control_http_status") is None
+            and row.get("confirmation_control_response_truncated") is not None)
+        or ("confirmation_quote_http_status" in row
+            and row.get("confirmation_quote_http_status") is None
+            and row.get("confirmation_quote_response_truncated") is not None)
+        or str(row.get("status") or "").upper().startswith("INCONCLUSIVE")
         for row in results if isinstance(row, dict)
     )
     coverage_complete = (

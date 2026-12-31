@@ -293,6 +293,19 @@ jobs:
               raise SystemExit(1)
           '
 
+          # Real-Chromium verification that the page-scoped XSS sandbox does
+          # not leak into later pages in the shared context (data URLs only;
+          # makes no target or external network requests).
+          docker run --rm --init \
+            --memory=488m --memory-swap=488m --cpus=0.2 \
+            --security-opt seccomp=.github/seccomp/chromium-userns.json \
+            --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001 \
+            --volume "$PWD:/src:ro" \
+            --workdir /src \
+            -e HUNTER350_REAL_CHROMIUM_TEST=1 \
+            hunter350:ci \
+            python -m unittest -v tests.test_browser_pagination.BrowserPaginationTests.test_xss_sandbox_page_scope_real_chromium
+
   fixture-docker-build:
     name: Cached approved fixture Docker build
     needs: changed-files

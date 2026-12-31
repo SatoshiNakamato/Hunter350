@@ -187,16 +187,52 @@ def _browser_memory_pressure(memory_state: dict):
 _HOST_CACHE: dict[str, bool] = {}
 _BROWSER_TEMP_DIR: str | None = None
 
+# Free-text/input-style parameter names commonly reflected into pages.
+# Deliberately excludes credential/session/verification names (token, key,
+# password, auth, code, otp, session) and redirect-style names (next, url,
+# return, callback, target): those are tested (if at all) by their own
+# class-specific adapters, not by the XSS execution canary. Selection also
+# requires GET + https + non-stateful path, and execution is confined to an
+# isolated anonymous browser with a single guarded document navigation.
 _XSS_SAFE_PARAMETER_NAMES = {
-    "q", "query", "search", "term", "keyword", "message",
+    "q", "s", "query", "search", "term", "keyword", "message",
     "title", "text", "content", "lang", "locale", "theme",
-    "color", "format",
+    "color", "format", "input", "value", "val", "str", "name",
+    "desc", "description", "comment", "feedback", "note", "data",
+    "email", "tag",
 }
 _XSS_STATEFUL_PATH_TERMS = (
     "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",
     "/checkout", "/transfer", "/activate", "/deactivate", "/revoke",
     "/reset", "/confirm", "/submit",
 )
+
+# Strict per-page sandbox for the isolated XSS canary page ONLY. Installed
+# via page.add_init_script on the disposable canary page; it must never be
+# registered on the shared browser context, where it would leak into later
+# recon pages and disable their fetch/XHR/storage.
+_XSS_SANDBOX_INIT_SCRIPT = """
+    (() => {
+      try { Object.defineProperty(Document.prototype, 'cookie', {
+        configurable: false, get: () => '', set: () => {}
+      }); } catch (_) {}
+      for (const name of ['localStorage', 'sessionStorage']) {
+        try { Object.defineProperty(window, name, {
+          configurable: false, get: () => { throw new Error('storage disabled'); }
+        }); } catch (_) {}
+      }
+      window.fetch = () => Promise.reject(new Error('network disabled'));
+      window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
+      window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
+      window.EventSource = class { constructor() { throw new Error('network disabled'); } };
+      if (navigator.sendBeacon) navigator.sendBeacon = () => false;
+      window.open = () => null;
+      window.alert = () => {};
+      window.confirm = () => false;
+      window.prompt = () => null;
+      document.addEventListener('submit', event => event.preventDefault(), true);
+    })();
+"""
 
 
 def _xss_candidates(endpoints: list[dict]) -> list[dict]:
@@ -1264,34 +1300,16 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                                     ))
                                     if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
-                                    # Reuse the sole anonymous context and sole page. Clear
-                                    # cookies and install the stricter proof sandbox before the
-                                    # next navigation; never fan out another Chromium renderer.
+                                    # Reuse this seed's page (discarded after the seed).
+                                    # The stricter proof sandbox is installed on the PAGE,
+                                    # never the shared browser context: context init scripts
+                                    # persist for the context lifetime and would leak into
+                                    # later seeds' recon, disabling fetch/XHR there and
+                                    # silently degrading discovery. Page-scoped scripts die
+                                    # with the page; no second context/renderer is created.
                                     context.clear_cookies()
                                     page.unroute("**/*", route_request)
-                                    xss_context = context
-                                    xss_context.add_init_script("""
-                                        (() => {
-                                          try { Object.defineProperty(Document.prototype, 'cookie', {
-                                            configurable: false, get: () => '', set: () => {}
-                                          }); } catch (_) {}
-                                          for (const name of ['localStorage', 'sessionStorage']) {
-                                            try { Object.defineProperty(window, name, {
-                                              configurable: false, get: () => { throw new Error('storage disabled'); }
-                                            }); } catch (_) {}
-                                          }
-                                          window.fetch = () => Promise.reject(new Error('network disabled'));
-                                          window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
-                                          window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
-                                          window.EventSource = class { constructor() { throw new Error('network disabled'); } };
-                                          if (navigator.sendBeacon) navigator.sendBeacon = () => false;
-                                          window.open = () => null;
-                                          window.alert = () => {};
-                                          window.confirm = () => false;
-                                          window.prompt = () => null;
-                                          document.addEventListener('submit', event => event.preventDefault(), true);
-                                        })();
-                                    """)
+                                    page.add_init_script(_XSS_SANDBOX_INIT_SCRIPT)
                                     xss_page = page
                                     xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                                     xss_requests = {"document": 0, "blocked": 0}

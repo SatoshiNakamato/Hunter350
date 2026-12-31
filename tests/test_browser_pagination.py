@@ -1,4 +1,5 @@
 """Regression tests for browser research coverage metadata."""
+import os
 import tempfile
 import unittest
 from types import ModuleType
@@ -110,6 +111,130 @@ class BrowserPaginationTests(unittest.TestCase):
                         source.index("observations = scan_result.get"))
         self.assertLess(source.index("rate_limited = False"),
                         source.index('"rate_limited": rate_limited'))
+
+    def test_xss_candidate_selection_boundaries(self):
+        from hunter350.browser import _xss_candidates
+
+        def row(path, param, methods):
+            return {"url": f"https://example.com{path}",
+                    "query_parameter_names": [param], "declared_methods": methods}
+
+        selected = {r["url"] for r in _xss_candidates([
+            row("/search?q=1", "q", ["GET"]),
+            row("/search?s=1", "s", ["GET"]),
+            row("/find?input=1", "input", ["GET"]),
+            row("/profile?name=1", "name", ["GET"]),
+            row("/login?email=1", "email", ["GET"]),
+            row("/search?token=1", "token", ["GET"]),
+            row("/go?next=1", "next", ["GET"]),
+            row("/search?q=1", "q", ["POST"]),
+            row("/reset?q=1", "q", ["GET"]),
+            {"url": "http://example.com/search?q=1",
+             "query_parameter_names": ["q"], "declared_methods": ["GET"]},
+        ])}
+        # Allowlisted free-text params on GET https endpoints are selected.
+        for url in ("https://example.com/search?q=1", "https://example.com/search?s=1",
+                    "https://example.com/find?input=1", "https://example.com/profile?name=1",
+                    "https://example.com/login?email=1"):
+            self.assertIn(url, selected)
+        # Credential/redirect-style names, POST-only, http, and stateful
+        # paths are never selected.
+        for url in ("https://example.com/search?token=1", "https://example.com/go?next=1",
+                    "https://example.com/reset?q=1", "http://example.com/search?q=1"):
+            self.assertNotIn(url, selected)
+        # The POST-only /search?q=1 row shares its URL with the GET row; the
+        # URL set alone cannot distinguish them, so assert on row identity.
+        post_rows = _xss_candidates([row("/only-post?q=1", "q", ["POST"])])
+        self.assertEqual(post_rows, [])
+
+    def test_xss_canary_sandbox_is_page_scoped_not_context_scoped(self):
+        # The strict canary sandbox (storage/fetch/XHR disabled) must be
+        # installed on the disposable per-seed page, never on the shared
+        # browser context: context init scripts persist for the context
+        # lifetime and would leak into later seeds' recon, disabling
+        # fetch/XHR there and silently degrading discovery.
+        import inspect
+
+        import hunter350.browser as browser_module
+
+        source = inspect.getsource(_run_browser_recon_locked)
+        self.assertIn("page.add_init_script(_XSS_SANDBOX_INIT_SCRIPT)", source)
+        self.assertNotIn("storage disabled", source)
+        # The strict script lives in exactly one module constant, installed
+        # only on the page; the shared-context recon script must not grow
+        # storage/fetch/XHR disabling.
+        module_source = inspect.getsource(browser_module)
+        self.assertEqual(module_source.count("storage disabled"), 1)
+        self.assertIn("_XSS_SANDBOX_INIT_SCRIPT", module_source)
+        self.assertNotIn("xss_context", source)
+        # Still exactly one browser context (no second-context fanout).
+        self.assertEqual(source.count(".new_context("), 1)
+
+    @unittest.skipUnless(os.getenv("HUNTER350_REAL_CHROMIUM_TEST") == "1",
+                         "real-Chromium sandbox test runs only in the production-image CI smoke job")
+    def test_xss_sandbox_page_scope_real_chromium(self):
+        # Real-browser verification that the strict canary sandbox installed
+        # on one page does not leak into a later page in the same context.
+        # Locally and on the test runner this skips (no browser binary);
+        # the production-image smoke job sets the opt-in env var.
+        from playwright.sync_api import sync_playwright
+
+        from hunter350.browser import _XSS_SANDBOX_INIT_SCRIPT, _launch_chromium
+
+        # The opt-in env is set only by the production-image CI smoke job,
+        # where the Chromium shell is installed: a launch failure there is
+        # a real failure, never a silent skip. (Without the env var this
+        # test is skipped by the decorator above.)
+        playwright_cm = sync_playwright()
+        playwright = playwright_cm.__enter__()
+        browser = _launch_chromium(
+            playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+            page.add_init_script(_XSS_SANDBOX_INIT_SCRIPT)
+            page.goto("data:text/html,<title>sandbox</title>", wait_until="domcontentloaded")
+            disabled = page.evaluate("""async () => {
+                const out = {};
+                out.fetch = await fetch('data:,x')
+                    .then(() => 'allowed', (e) => String(e && e.message || e));
+                try { new WebSocket('wss://127.0.0.1:9'); out.ws = 'allowed'; }
+                catch (e) { out.ws = String(e && e.message || e); }
+                try { new XMLHttpRequest().open('GET', 'data:,x'); out.xhr = 'allowed'; }
+                catch (e) { out.xhr = String(e && e.message || e); }
+                try { out.storage = String(window.localStorage); }
+                catch (e) { out.storage = String(e && e.message || e); }
+                document.cookie = 'h350=1';
+                out.cookie = document.cookie;
+                return out;
+            }""")
+            self.assertIn("network disabled", disabled["fetch"])
+            self.assertIn("network disabled", disabled["ws"])
+            self.assertIn("network disabled", disabled["xhr"])
+            self.assertIn("storage disabled", disabled["storage"])
+            self.assertEqual(disabled["cookie"], "")
+            page.close()
+            # A fresh page in the SAME context must be unaffected.
+            recon = context.new_page()
+            recon.goto("data:text/html,<title>recon</title>", wait_until="domcontentloaded")
+            allowed = recon.evaluate("""async () => {
+                const out = {};
+                out.fetch = await fetch('data:,hello')
+                    .then((r) => r.text(), (e) => 'ERR:' + String(e && e.message || e));
+                try { new WebSocket('wss://127.0.0.1:9'); out.ws = 'constructed'; }
+                catch (e) { out.ws = 'ERR:' + String(e && e.message || e); }
+                try { new XMLHttpRequest().open('GET', 'data:,hello'); out.xhr = 'opened'; }
+                catch (e) { out.xhr = 'ERR:' + String(e && e.message || e); }
+                return out;
+            }""")
+            self.assertEqual(allowed["fetch"], "hello")
+            self.assertEqual(allowed["ws"], "constructed")
+            self.assertEqual(allowed["xhr"], "opened")
+            recon.close()
+            context.close()
+        finally:
+            browser.close()
+            playwright_cm.__exit__(None, None, None)
 
     def test_unresolved_dns_advances_browser_queue_without_claiming_coverage(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",

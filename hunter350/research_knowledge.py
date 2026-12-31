@@ -86,16 +86,24 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
             "marker_reflected", "database_error_signal", "arithmetic_result_observed",
             "external_location", "typename_returned", "callback_observed",
         ))
-        if is_fixture:
+        if status.startswith("INCONCLUSIVE"):
+            # Attribution unsafe (e.g. truncated/status-less response): the
+            # test did not complete and must not count as tested, in either
+            # channel. Checked before the fixture branch so a fixture
+            # inconclusive row cannot ledger as a mere hypothesis.
+            outcome = "blocked"
+        elif is_fixture:
             outcome = "hypothesis"
         elif status.startswith("SKIPPED"):
             outcome = "not_tested"
-        elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
-            outcome = "blocked"
         elif proof == "EVIDENCE_CAPTURED":
             outcome = "evidence_captured"
         elif signal:
+            # Before the generic ERROR branch: ERROR_SIGNAL_ONLY is a
+            # defined signal status, not a validator failure.
             outcome = "signal"
+        elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
+            outcome = "blocked"
         elif status.startswith(("PENDING", "HYPOTHESIS", "LEAD")):
             outcome = "hypothesis"
         else:
@@ -441,6 +449,147 @@ class KnowledgeStore:
             raise KnowledgeStoreError("Tested endpoint fingerprints could not be read.") from exc
         finally:
             connection.close()
+
+    # Consolidated per-(endpoint, class) test status derived from the ledger.
+    # Fixture-channel rows never imply live execution; skipped/blocked rows
+    # never count as completed tests.
+    @staticmethod
+    def _endpoint_status(outcome: str, row_status: str, proof_status: str,
+                         channel: str) -> str:
+        """Refine a ledger outcome into the phase-5 status vocabulary.
+
+        Fixture rows keep their recorded execution result: a captured
+        fixture proof is EXECUTED (in the fixture channel), never QUEUED
+        and never CONFIRMED-as-live. Live inconclusive attributions need
+        validation; budget/policy deferrals stay distinct from skips and
+        failures.
+
+        Fixture validators genuinely emit non-completion statuses
+        (FIXTURE_RATE_LIMITED, FIXTURE_HTTP_STATUS_NOT_SUCCESS,
+        FIXTURE_RESPONSE_INVALID_JSON, FIXTURE_MAPPING_MISSING,
+        NO_APPROVED_FIXTURES_CONFIGURED, BLOCKED_AUTHORIZATION, ...), and
+        prepare_validation_events can ledger INCONCLUSIVE_*/DEFERRED in
+        the fixture channel, so every non-completion shape is classified
+        explicitly below. The fail-safe default for an unrecognized
+        fixture status is VALIDATION_REQUIRED, never EXECUTED.
+        """
+        status = str(row_status or "").upper()
+        proof = str(proof_status or "").upper()
+        if channel == "fixture":
+            if status.startswith("INCONCLUSIVE"):
+                return "VALIDATION_REQUIRED"
+            if proof == "EVIDENCE_CAPTURED" or "PROOF_CAPTURED" in status \
+                    or "EVIDENCE_CAPTURED" in status or "_PROVEN" in status \
+                    or status.startswith("COMPLETED"):
+                return "EXECUTED"
+            if "DEFERRED" in status or "RATE_LIMITED" in status \
+                    or status.startswith("SKIPPED_REQUEST_BUDGET") \
+                    or status == "SKIPPED_SCOPE_OR_REQUEST_BUDGET" \
+                    or (status.startswith("BLOCKED")
+                        and ("SCOPE" in status or "POLICY" in status)):
+                return "DEFERRED"
+            # SKIPPED only when the row itself says it was skipped (or was
+            # never runnable for lack of fixture configuration). An executed
+            # fixture test whose proof contract is APPROVED_FIXTURE_ONLY
+            # still executed (handled by the COMPLETED check above); the
+            # proof-origin label must not relabel it SKIPPED.
+            if status.startswith("SKIPPED") or "MAPPING_MISSING" in status \
+                    or "MAPPING_INVALID" in status \
+                    or status in {"NO_APPROVED_FIXTURES_CONFIGURED",
+                                  "NO_RELEVANT_FIXTURE_CLASSES"}:
+                return "SKIPPED"
+            if "FAILED" in status or "ERROR" in status \
+                    or status.startswith("BLOCKED") \
+                    or any(token in status for token in (
+                        "NOT_SUCCESS", "INVALID_JSON", "TOO_LARGE",
+                        "EVIDENCE_MISSING", "PROOF_MISSING", "MISMATCH",
+                        "NOT_PUBLIC", "INCOMPLETE", "REJECTED")):
+                return "FAILED"
+            if status.startswith(("PENDING", "HYPOTHESIS", "QUEUED", "LEAD")):
+                return "QUEUED"
+            return "VALIDATION_REQUIRED"
+        if outcome == "evidence_captured":
+            return "CONFIRMED"
+        if status.startswith("INCONCLUSIVE"):
+            return "VALIDATION_REQUIRED"
+        if outcome == "signal":
+            return "SIGNAL_DETECTED"
+        if "DEFERRED" in status or status.startswith("SKIPPED_REQUEST_BUDGET") \
+                or status == "SKIPPED_SCOPE_OR_REQUEST_BUDGET" \
+                or status == "RATE_LIMITED_STOP" \
+                or (status.startswith("BLOCKED") and ("SCOPE" in status or "POLICY" in status)):
+            return "DEFERRED"
+        if outcome == "not_tested":
+            return "SKIPPED"
+        if outcome == "blocked":
+            return "FAILED"
+        if outcome == "no_signal":
+            return "EXECUTED"
+        if outcome == "hypothesis":
+            return "QUEUED"
+        return "NOT_ATTEMPTED"
+
+    def endpoint_class_test_status(
+        self, program: str, *, channel: str = "live", limit: int = 500,
+    ) -> dict[tuple[str, str], dict]:
+        """Latest status per (endpoint_fingerprint, class) for one program.
+
+        Returns ``{(fingerprint, vulnerability_class): {"status", ...}}``
+        using the phase-5 status vocabulary. Only live-channel rows count
+        toward live completion; fixture rows are reported under their own
+        channel and never merged into live status.
+
+        Latest-row selection is deterministic (``occurred_at`` then
+        insertion ``rowid``) and performed per group in SQL, so ``limit``
+        bounds the number of distinct (endpoint, class) pairs returned —
+        ordered by most recent activity — never raw ledger rows. A raw-row
+        limit could silently hide quieter pairs behind noisy ones.
+        """
+        if not str(program or "").strip():
+            return {}
+        if channel not in CHANNELS:
+            raise ValueError("Unsupported research channel.")
+        self.initialize()
+        connection = self._connect()
+        try:
+            rows = connection.execute("""
+                SELECT endpoint_fingerprint,vulnerability_class,outcome,status,
+                       proof_status,technique,occurred_at
+                FROM (
+                    SELECT endpoint_fingerprint,vulnerability_class,outcome,status,
+                           proof_status,technique,occurred_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY endpoint_fingerprint, vulnerability_class
+                               ORDER BY occurred_at DESC, rowid DESC
+                           ) AS rn
+                    FROM test_ledger
+                    WHERE program=? AND channel=? AND endpoint_fingerprint<>''
+                )
+                WHERE rn=1
+                ORDER BY occurred_at DESC, rowid DESC
+                LIMIT ?
+            """, (_clean(program, 160), channel,
+                  max(1, min(int(limit), 5000)))).fetchall()
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Endpoint test status could not be read.") from exc
+        finally:
+            connection.close()
+        latest: dict[tuple[str, str], dict] = {}
+        for row in rows:
+            key = (str(row["endpoint_fingerprint"]),
+                   str(row["vulnerability_class"]).lower())
+            latest[key] = {
+                "status": self._endpoint_status(
+                    str(row["outcome"]), str(row["status"] or ""),
+                    str(row["proof_status"] or ""), channel),
+                "outcome": str(row["outcome"]),
+                "row_status": str(row["status"] or "")[:100],
+                "proof_status": str(row["proof_status"] or "")[:80],
+                "technique": str(row["technique"] or "")[:160],
+                "occurred_at": str(row["occurred_at"] or ""),
+                "channel": channel,
+            }
+        return latest
 
     def record_false_positive(self, vulnerability_class: str, pattern: str,
                               explanation: str, *, program: str = "",

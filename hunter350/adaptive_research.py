@@ -35,7 +35,12 @@ def sanitize_validation_feedback(results: list[dict] | None, limit: int = 60) ->
             "proof_status": str(item.get("proof_status") or "NOT_PROVEN")[:40],
             "signal_count": min(20, len(signals)),
             "marker_reflected": item.get("marker_reflected") is True,
+            "reflection_contexts": [
+                str(c)[:40] for c in (item.get("reflection_contexts") or [])
+            ][:6] if isinstance(item.get("reflection_contexts"), list) else [],
             "database_error_signal": item.get("database_error_signal") is True,
+            # Retained for attribution quality only; never a signal by itself.
+            "control_database_error_signal": item.get("control_database_error_signal") is True,
             "arithmetic_result_observed": item.get("arithmetic_result_observed") is True,
             "external_location": item.get("external_location") is True,
             "callback_observed": item.get("callback_observed") is True,

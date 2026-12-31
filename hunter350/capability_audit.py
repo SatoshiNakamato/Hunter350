@@ -17,6 +17,22 @@ from .live_proof_registry import live_adapter_catalog, live_chain_edge_adapter_c
 from .nuclei_runner import _nuclei_enabled, owned_interactsh_url
 from .research_resources import count_wordlist_entries
 
+# Genuine live-target signal checks executed by
+# autonomous_validation.run_autonomous_live_checks, per class. A class listed
+# here has live SIGNAL execution (category B in the phase-4 audit) even when
+# its report-grade proof remains fixture-only; this never upgrades proof.
+_LIVE_SIGNAL_CHECKS = {
+    "cors": ("CORS_PREFLIGHT",),
+    "http_host_header": ("HOST_HEADER_ORIGIN_CANARY",),
+    "cache_deception": ("CACHE_DECEPTION_SUFFIX_CANARY",),
+    "xss": ("REFLECTED_INPUT_CANARY",),
+    "sql_injection": ("SQL_SYNTAX_ERROR_CANARY",),
+    "open_redirect": ("OPEN_REDIRECT_CANARY",),
+    "graphql": ("GRAPHQL_TYPENAME_READ_ONLY",),
+    "template_injection": ("TEMPLATE_EXPRESSION_CANARY",),
+    "information_disclosure": ("PASSIVE_HTTP_SECURITY_POSTURE",),
+}
+
 
 def _safe_int_env(name: str, default: int, minimum: int = 0, maximum: int | None = None) -> int:
     try:
@@ -58,6 +74,10 @@ def build_capability_snapshot() -> dict[str, Any]:
             "runtime_ready": runtime.get("runtime_ready") is True,
             "runtime_status": runtime.get("runtime_status", "UNKNOWN"),
             "proof_status": proof,
+            # Live signal execution exists independently of proof mode; e.g.
+            # sql_injection executes a live differential canary while its
+            # report-grade proof remains approved-fixture only.
+            "live_signal_checks": list(_LIVE_SIGNAL_CHECKS.get(name, ())),
             "required_evidence": list(spec.evidence),
             "prohibited_methods": list(spec.forbidden),
         }

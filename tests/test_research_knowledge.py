@@ -198,6 +198,264 @@ class ResearchKnowledgeTests(unittest.TestCase):
         )
         self.assertGreater(anomaly_id, 0)
 
+    def test_endpoint_class_test_status_distinguishes_live_and_fixture(self):
+        from hunter350.research_memory import ResearchMemory
+
+        state_path = self.root / "research.json"
+        db_path = self.root / "memory.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            memory.record_validation_outcomes("program-a", [
+                {"url": "https://example.com/search", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "ERROR_SIGNAL_ONLY",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": True},
+                {"url": "https://example.com/search", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "NOT_OBSERVED",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": False},
+                {"url": "https://example.com/profile", "class": "idor",
+                 "check": "approved-fixture", "status": "FIXTURE_PROVEN",
+                 "proof_status": "FIXTURE_PROVEN", "fixture_only": True},
+                {"url": "https://example.com/submit", "class": "xss",
+                 "check": "isolated_browser_xss_canary", "status": "SKIPPED_POLICY",
+                 "proof_status": "NOT_PROVEN"},
+            ])
+            store = KnowledgeStore(db_path)
+            status = store.endpoint_class_test_status("program-a")
+            from hunter350.research_knowledge import _endpoint_fingerprint
+            search_fp = _endpoint_fingerprint("https://example.com/search")
+            profile_fp = _endpoint_fingerprint("https://example.com/profile")
+            # Latest live row for the pair wins (EXECUTED after NOT_OBSERVED).
+            self.assertEqual(status[(search_fp, "sql_injection")]["status"], "EXECUTED")
+            self.assertEqual(status[(search_fp, "sql_injection")]["outcome"], "no_signal")
+            # Fixture-channel proof never appears as live completion.
+            self.assertNotIn((profile_fp, "idor"), status)
+            fixture_status = store.endpoint_class_test_status("program-a", channel="fixture")
+            # Fixture execution is EXECUTED in its own channel, never QUEUED
+            # and never presented as live CONFIRMED.
+            self.assertEqual(fixture_status[(profile_fp, "idor")]["status"], "EXECUTED")
+            self.assertEqual(fixture_status[(profile_fp, "idor")]["channel"], "fixture")
+            # Skipped rows are recorded but never count as executed.
+            submit_fp = _endpoint_fingerprint("https://example.com/submit")
+            self.assertEqual(status[(submit_fp, "xss")]["status"], "SKIPPED")
+
+    def test_endpoint_status_vocabulary_and_limit_semantics(self):
+        from hunter350.research_knowledge import _endpoint_fingerprint
+        from hunter350.research_memory import ResearchMemory
+
+        state_path = self.root / "research2.json"
+        db_path = self.root / "memory2.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            base = "https://example.com"
+            memory.record_validation_outcomes("program-a", [
+                {"url": f"{base}/deferred", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "SKIPPED_REQUEST_BUDGET",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": f"{base}/skipped", "class": "xss",
+                 "check": "isolated_browser_xss_canary", "status": "SKIPPED_POLICY",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": f"{base}/failed", "class": "cors",
+                 "check": "CORS_PREFLIGHT", "status": "VALIDATOR_ERROR",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": f"{base}/inconclusive", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "INCONCLUSIVE_TRUNCATED",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": False},
+                {"url": f"{base}/signal", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "ERROR_SIGNAL_ONLY",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": True},
+                {"url": f"{base}/executed", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "NOT_OBSERVED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": f"{base}/confirmed", "class": "xss",
+                 "check": "isolated_browser_xss_canary", "status": "COMPLETED",
+                 "proof_status": "EVIDENCE_CAPTURED"},
+                {"url": f"{base}/fixture", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "FIXTURE_PROOF_CAPTURED",
+                 "proof_status": "EVIDENCE_CAPTURED"},
+                # Executed fixture test whose proof contract is
+                # APPROVED_FIXTURE_ONLY: executed in the fixture channel,
+                # never relabelled SKIPPED by the proof-origin label.
+                {"url": f"{base}/fixture-executed", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "COMPLETED",
+                 "proof_status": "APPROVED_FIXTURE_ONLY"},
+                {"url": f"{base}/fixture-skipped", "class": "xss",
+                 "check": "approved_fixture_xss", "status": "SKIPPED_POLICY",
+                 "proof_status": "NOT_PROVEN"},
+                # Inconclusive with no captured signature: still not EXECUTED.
+                {"url": f"{base}/inconclusive-nosig", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "INCONCLUSIVE_RESPONSE",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": False},
+            ])
+            store = KnowledgeStore(db_path)
+            status = store.endpoint_class_test_status("program-a")
+
+            def fp(path):
+                return _endpoint_fingerprint(f"{base}/{path}")
+
+            self.assertEqual(status[(fp("deferred"), "sql_injection")]["status"], "DEFERRED")
+            self.assertEqual(status[(fp("skipped"), "xss")]["status"], "SKIPPED")
+            self.assertEqual(status[(fp("failed"), "cors")]["status"], "FAILED")
+            self.assertEqual(status[(fp("inconclusive"), "sql_injection")]["status"],
+                             "VALIDATION_REQUIRED")
+            self.assertEqual(status[(fp("signal"), "sql_injection")]["status"],
+                             "SIGNAL_DETECTED")
+            self.assertEqual(status[(fp("executed"), "sql_injection")]["status"], "EXECUTED")
+            self.assertEqual(status[(fp("confirmed"), "xss")]["status"], "CONFIRMED")
+            # Fixture proof never appears in the live view, and is EXECUTED
+            # (not QUEUED) in the fixture channel.
+            self.assertNotIn((fp("fixture"), "idor"), status)
+            fixture_status = store.endpoint_class_test_status("program-a", channel="fixture")
+            self.assertEqual(fixture_status[(fp("fixture"), "idor")]["status"], "EXECUTED")
+            self.assertEqual(fixture_status[(fp("fixture-executed"), "idor")]["status"],
+                             "EXECUTED")
+            self.assertEqual(fixture_status[(fp("fixture-skipped"), "xss")]["status"],
+                             "SKIPPED")
+            self.assertNotIn((fp("fixture-executed"), "idor"), status)
+            self.assertEqual(status[(fp("inconclusive-nosig"), "sql_injection")]["status"],
+                             "VALIDATION_REQUIRED")
+            self.assertNotIn(fp("inconclusive-nosig"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
+            # Inconclusive rows do not count as tested live endpoints.
+            self.assertNotIn(fp("inconclusive"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
+            self.assertIn(fp("executed"),
+                          store.tested_endpoint_fingerprints("program-a", channel="live"))
+
+    def test_fixture_channel_noncompletion_statuses_are_not_executed(self):
+        # Direct mapping table: every non-completion shape a fixture row can
+        # carry must classify distinctly; EXECUTED only for genuine fixture
+        # execution; unrecognized statuses fail safe to VALIDATION_REQUIRED.
+        cases = {
+            "INCONCLUSIVE_TRUNCATED": "VALIDATION_REQUIRED",
+            "INCONCLUSIVE_RESPONSE": "VALIDATION_REQUIRED",
+            "DEFERRED_REQUEST_BUDGET": "DEFERRED",
+            "DEFERRED_ENDPOINT_BUDGET": "DEFERRED",
+            "SKIPPED_REQUEST_BUDGET": "DEFERRED",
+            "RATE_LIMITED_STOP": "DEFERRED",
+            "FIXTURE_RATE_LIMITED": "DEFERRED",
+            "EDGE_FIXTURE_RATE_LIMITED": "DEFERRED",
+            "BLOCKED_POLICY": "DEFERRED",
+            "BLOCKED_AUTHORIZATION": "FAILED",
+            "SKIPPED_POLICY": "SKIPPED",
+            "NO_APPROVED_FIXTURES_CONFIGURED": "SKIPPED",
+            "FIXTURE_MAPPING_MISSING": "SKIPPED",
+            "NO_RELEVANT_FIXTURE_CLASSES": "SKIPPED",
+            "FIXTURE_REQUEST_FAILED": "FAILED",
+            "FIXTURE_VALIDATOR_ERROR": "FAILED",
+            "FIXTURE_HTTP_STATUS_NOT_SUCCESS": "FAILED",
+            "FIXTURE_RESPONSE_INVALID_JSON": "FAILED",
+            "FIXTURE_RESPONSE_TOO_LARGE": "FAILED",
+            "FIXTURE_EVIDENCE_MISSING": "FAILED",
+            "FIXTURE_BINDING_MISMATCH": "FAILED",
+            "FIXTURE_HOST_NOT_PUBLIC": "FAILED",
+            "CLASS_PROOF_INCOMPLETE": "FAILED",
+            "QUEUED_NOT_EXECUTED": "QUEUED",
+            "FIXTURE_PROOF_CAPTURED": "EXECUTED",
+            "FIXTURE_PROVEN": "EXECUTED",
+            "COMPLETED": "EXECUTED",
+            "UNRECOGNIZED_FIXTURE_STATUS": "VALIDATION_REQUIRED",
+        }
+        for row_status, expected in cases.items():
+            with self.subTest(row_status=row_status):
+                self.assertEqual(
+                    KnowledgeStore._endpoint_status(
+                        "hypothesis", row_status, "NOT_PROVEN", "fixture"),
+                    expected)
+        # Executed fixture test under the APPROVED_FIXTURE_ONLY contract.
+        self.assertEqual(
+            KnowledgeStore._endpoint_status(
+                "hypothesis", "COMPLETED", "APPROVED_FIXTURE_ONLY", "fixture"),
+            "EXECUTED")
+        self.assertEqual(
+            KnowledgeStore._endpoint_status(
+                "hypothesis", "FIXTURE_PROOF_CAPTURED", "EVIDENCE_CAPTURED", "fixture"),
+            "EXECUTED")
+
+    def test_fixture_noncompletion_rows_never_become_live_or_tested(self):
+        from hunter350.research_knowledge import _endpoint_fingerprint
+        from hunter350.research_memory import ResearchMemory
+
+        state_path = self.root / "research4.json"
+        db_path = self.root / "memory4.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            memory.record_validation_outcomes("program-a", [
+                {"url": "https://example.com/fx-inconclusive", "class": "sql_injection",
+                 "check": "approved_fixture_sql", "status": "INCONCLUSIVE_TRUNCATED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": "https://example.com/fx-ratelimited", "class": "xss",
+                 "check": "approved_fixture_xss", "status": "FIXTURE_RATE_LIMITED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": "https://example.com/fx-failed", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "FIXTURE_REQUEST_FAILED",
+                 "proof_status": "NOT_PROVEN"},
+                {"url": "https://example.com/fx-executed", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "FIXTURE_PROOF_CAPTURED",
+                 "proof_status": "EVIDENCE_CAPTURED"},
+            ])
+            store = KnowledgeStore(db_path)
+            fixture_status = store.endpoint_class_test_status("program-a", channel="fixture")
+            live_status = store.endpoint_class_test_status("program-a", channel="live")
+
+            def fp(path):
+                return _endpoint_fingerprint(f"https://example.com/{path}")
+
+            self.assertEqual(fixture_status[(fp("fx-inconclusive"), "sql_injection")]["status"],
+                             "VALIDATION_REQUIRED")
+            self.assertEqual(fixture_status[(fp("fx-ratelimited"), "xss")]["status"], "DEFERRED")
+            self.assertEqual(fixture_status[(fp("fx-failed"), "idor")]["status"], "FAILED")
+            self.assertEqual(fixture_status[(fp("fx-executed"), "idor")]["status"], "EXECUTED")
+            # Strict channel separation: no fixture row appears live, and the
+            # inconclusive fixture row does not count as a tested endpoint
+            # in either channel.
+            for path, klass in (("fx-inconclusive", "sql_injection"), ("fx-ratelimited", "xss"),
+                                ("fx-failed", "idor"), ("fx-executed", "idor")):
+                self.assertNotIn((fp(path), klass), live_status)
+            self.assertNotIn(fp("fx-inconclusive"),
+                             store.tested_endpoint_fingerprints("program-a", channel="fixture"))
+            self.assertNotIn(fp("fx-inconclusive"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
+            self.assertNotIn(fp("fx-executed"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
+
+    def test_endpoint_status_limit_bounds_pairs_not_raw_rows(self):
+        from hunter350.research_knowledge import _endpoint_fingerprint
+        from hunter350.research_memory import ResearchMemory
+
+        state_path = self.root / "research3.json"
+        db_path = self.root / "memory3.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            # Noisy pair: many distinct-technique rows for one endpoint.
+            noisy = [
+                {"url": "https://example.com/noisy", "class": "sql_injection",
+                 "check": f"adapter_{index}", "status": "NOT_OBSERVED",
+                 "proof_status": "NOT_PROVEN"}
+                for index in range(12)
+            ]
+            memory.record_validation_outcomes("program-a", noisy)
+            memory.record_validation_outcomes("program-a", [
+                {"url": "https://example.com/quiet", "class": "cors",
+                 "check": "CORS_PREFLIGHT", "status": "COMPLETED",
+                 "proof_status": "NOT_PROVEN"},
+            ])
+            # Deterministic latest-wins for the noisy pair at equal timestamps:
+            # a later signal row must win on every repeated read.
+            memory.record_validation_outcomes("program-a", [
+                {"url": "https://example.com/noisy", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "ERROR_SIGNAL_ONLY",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": True},
+            ])
+            store = KnowledgeStore(db_path)
+            # A raw-row LIMIT of 5 would hide the quiet pair entirely.
+            status = store.endpoint_class_test_status("program-a", limit=5)
+            noisy_fp = _endpoint_fingerprint("https://example.com/noisy")
+            quiet_fp = _endpoint_fingerprint("https://example.com/quiet")
+            self.assertIn((quiet_fp, "cors"), status)
+            self.assertEqual(status[(noisy_fp, "sql_injection")]["status"], "SIGNAL_DETECTED")
+            again = store.endpoint_class_test_status("program-a", limit=5)
+            self.assertEqual(again[(noisy_fp, "sql_injection")]["status"], "SIGNAL_DETECTED")
+
     def test_memory_syncs_all_outcomes_and_preserves_pending_on_store_failure(self):
         state_path = self.root / "research.json"
         db_path = self.root / "memory.sqlite3"

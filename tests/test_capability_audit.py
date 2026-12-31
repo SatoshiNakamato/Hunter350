@@ -29,6 +29,17 @@ class CapabilityAuditTests(unittest.TestCase):
                 self.assertEqual(row["proof_status"], "FIXTURE_EVIDENCE_ONLY"
                                  if row["category"] != "NOT_AUTOMATED" else "NOT_PROVEN")
 
+    def test_live_signal_checks_do_not_upgrade_fixture_proof(self):
+        snapshot = build_capability_snapshot()
+        sql = snapshot["classes"]["sql_injection"]
+        self.assertIn("SQL_SYNTAX_ERROR_CANARY", sql["live_signal_checks"])
+        # Live signal execution never upgrades the proof classification.
+        self.assertEqual(sql["proof_status"], "FIXTURE_EVIDENCE_ONLY")
+        self.assertFalse(sql["runtime_ready"])
+        # Classes with no production live path report no live signal checks.
+        self.assertEqual(snapshot["classes"]["command_injection"]["live_signal_checks"], [])
+        self.assertEqual(snapshot["classes"]["nosql_injection"]["live_signal_checks"], [])
+
     def test_browser_xss_is_classified_as_live_proof_path_not_reflection_only(self):
         snapshot = build_capability_snapshot()
         xss = snapshot["classes"]["xss"]
