@@ -57,39 +57,53 @@ def _connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         connection = sqlite3.connect(str(target), timeout=20)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout=20000")
-        connection.execute("""
-                CREATE TABLE IF NOT EXISTS report_emails (
-                    idempotency_key TEXT PRIMARY KEY,
-                    subject TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    next_attempt_at REAL NOT NULL DEFAULT 0,
-                    lease_until REAL NOT NULL DEFAULT 0,
-                    last_error_type TEXT NOT NULL DEFAULT ''
+        # Schema creation and any dedupe backfill run inside one explicit
+        # transaction owned here: the migration is atomic, concurrent
+        # migrators serialize on the write lock, and the returned
+        # connection has no open transaction, so callers can own their
+        # BEGIN IMMEDIATE (enqueue_report, deliver_pending) -- pysqlite's
+        # implicit transaction from the backfill INSERTs would otherwise
+        # make their BEGIN fail and could leave the migration uncommitted
+        # on connections that never pass through _connection's commit.
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute("""
+                    CREATE TABLE IF NOT EXISTS report_emails (
+                        idempotency_key TEXT PRIMARY KEY,
+                        subject TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        state TEXT NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        next_attempt_at REAL NOT NULL DEFAULT 0,
+                        lease_until REAL NOT NULL DEFAULT 0,
+                        last_error_type TEXT NOT NULL DEFAULT ''
+                    )
+                """)
+            dedupe_existed = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table'"
+                " AND name='report_finding_dedupe'"
+            ).fetchone() is not None
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS report_finding_dedupe (
+                    finding_key TEXT PRIMARY KEY,
+                    report_key TEXT NOT NULL
                 )
             """)
-        dedupe_existed = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table'"
-            " AND name='report_finding_dedupe'"
-        ).fetchone() is not None
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS report_finding_dedupe (
-                finding_key TEXT PRIMARY KEY,
-                report_key TEXT NOT NULL
-            )
-        """)
-        if not dedupe_existed:
-            _backfill_finding_dedupe(connection)
-        elif connection.execute(
-            "SELECT 1 FROM report_finding_dedupe LIMIT 1"
-        ).fetchone() is None:
-            # Intermediate deploys may have created the (still empty) table
-            # before any finding was indexed; rows queued earlier must
-            # still gain their index entries on the next connect.
-            _backfill_finding_dedupe(connection)
+            if not dedupe_existed:
+                _backfill_finding_dedupe(connection)
+            elif connection.execute(
+                "SELECT 1 FROM report_finding_dedupe LIMIT 1"
+            ).fetchone() is None:
+                # Intermediate deploys may have created the (still empty)
+                # table before any finding was indexed; rows queued
+                # earlier must still gain their index entries here.
+                _backfill_finding_dedupe(connection)
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
         try:
             os.chmod(target, 0o600)
         except OSError:

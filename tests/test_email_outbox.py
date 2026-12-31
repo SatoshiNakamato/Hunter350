@@ -175,6 +175,130 @@ class EmailOutboxTests(unittest.TestCase):
                            idempotency_key="new-key-2", finding_keys=[event_hash])
         self.assertEqual(outbox_summary(path=db_path)["sent"], 1)
 
+    def _legacy_database(self, name, *, create_dedupe_table, state="SENT"):
+        """Build a pre-index outbox database with one row citing a finding."""
+        import sqlite3
+
+        db_path = Path(self.temp.name) / name
+        connection = sqlite3.connect(str(db_path))
+        connection.execute(
+            """CREATE TABLE report_emails (
+                   idempotency_key TEXT PRIMARY KEY,
+                   subject TEXT NOT NULL,
+                   body TEXT NOT NULL,
+                   state TEXT NOT NULL,
+                   attempts INTEGER NOT NULL DEFAULT 0,
+                   created_at REAL NOT NULL,
+                   updated_at REAL NOT NULL,
+                   next_attempt_at REAL NOT NULL DEFAULT 0,
+                   lease_until REAL NOT NULL DEFAULT 0,
+                   last_error_type TEXT NOT NULL DEFAULT ''
+               )""")
+        if create_dedupe_table:
+            connection.execute(
+                """CREATE TABLE report_finding_dedupe (
+                       finding_key TEXT PRIMARY KEY,
+                       report_key TEXT NOT NULL
+                   )""")
+        event_hash = "e" * 64
+        connection.execute(
+            "INSERT INTO report_emails VALUES (?, ?, ?, ?, 1, 0, 0, 0, 0, '')",
+            ("legacy-key", "Legacy subject",
+             f"Evidence record: x/y.json\nProvenance event SHA-256: {event_hash}\n",
+             state),
+        )
+        connection.commit()
+        connection.close()
+        return db_path, event_hash
+
+    def test_migration_first_enqueue_on_pre_dedupe_database(self):
+        # Regression: the very first operation on a legacy database is
+        # enqueue_report. The connect-time backfill must not leave an
+        # implicit transaction open (BEGIN IMMEDIATE inside a transaction
+        # fails), the legacy finding must conflict transactionally, and
+        # a genuinely new finding must still enqueue afterwards.
+        db_path, event_hash = self._legacy_database(
+            "legacy-first-enqueue.sqlite3", create_dedupe_table=False)
+        with self.assertRaises(FindingConflictError) as caught:
+            enqueue_report("New subject", "new body", path=db_path,
+                           idempotency_key="new-key",
+                           finding_keys=[event_hash])
+        self.assertEqual(caught.exception.states[event_hash]["state"], "SENT")
+        new_key = enqueue_report("Other subject", "other body", path=db_path,
+                                 idempotency_key="other-key",
+                                 finding_keys=["f" * 64])
+        self.assertEqual(report_status(new_key, path=db_path)["state"], "PENDING")
+        summary = outbox_summary(path=db_path)
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(summary["pending"], 1)
+        self.assertEqual(summary["total"], 2)
+
+    def test_migration_first_enqueue_with_empty_existing_dedupe_table(self):
+        # Same first-operation regression when an intermediate deploy
+        # already created the (empty) dedupe table; the legacy row is
+        # UNCERTAIN and must stay quarantined through the migration.
+        db_path, event_hash = self._legacy_database(
+            "legacy-first-enqueue-empty.sqlite3",
+            create_dedupe_table=True, state="UNCERTAIN")
+        with self.assertRaises(FindingConflictError) as caught:
+            enqueue_report("New subject", "new body", path=db_path,
+                           idempotency_key="new-key",
+                           finding_keys=[event_hash])
+        self.assertEqual(
+            caught.exception.states[event_hash]["state"], "UNCERTAIN")
+        new_key = enqueue_report("Other subject", "other body", path=db_path,
+                                 idempotency_key="other-key",
+                                 finding_keys=["f" * 64])
+        self.assertEqual(report_status(new_key, path=db_path)["state"], "PENDING")
+        summary = outbox_summary(path=db_path)
+        self.assertEqual(summary["uncertain"], 1)
+        self.assertEqual(summary["pending"], 1)
+        self.assertEqual(summary["total"], 2)
+
+    def test_concurrent_first_connect_migration_is_safe(self):
+        # Two workers first-touch a legacy database simultaneously: the
+        # migrations must serialize atomically (no transaction errors),
+        # the legacy finding conflicts, and the new finding queues once.
+        import threading
+
+        db_path, event_hash = self._legacy_database(
+            "legacy-concurrent.sqlite3", create_dedupe_table=False)
+        barrier = threading.Barrier(2)
+        outcomes = {}
+
+        def attempt(name, key, finding):
+            barrier.wait(timeout=10)
+            try:
+                outcomes[name] = ("ok", enqueue_report(
+                    "Subject " + name, "body " + name, path=db_path,
+                    idempotency_key=key, finding_keys=[finding]))
+            except FindingConflictError as exc:
+                outcomes[name] = ("conflict", exc)
+
+        threads = [
+            threading.Thread(
+                target=attempt, args=("legacy", "k-legacy", event_hash)),
+            threading.Thread(
+                target=attempt, args=("new", "k-new", "f" * 64)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(outcomes["legacy"][0], "conflict")
+        self.assertEqual(
+            outcomes["legacy"][1].states[event_hash]["state"], "SENT")
+        self.assertEqual(outcomes["new"][0], "ok")
+        self.assertEqual(
+            report_status(outcomes["new"][1], path=db_path)["state"], "PENDING")
+        summary = outbox_summary(path=db_path)
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(summary["pending"], 1)
+        self.assertEqual(summary["total"], 2)
+        self.assertEqual(
+            report_finding_status(event_hash, path=db_path)["state"], "SENT")
+
     def test_transient_pre_send_failure_is_retried_after_backoff(self):
         key = enqueue_report("Finding", "body", path=self.database)
 
