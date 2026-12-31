@@ -166,6 +166,162 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
             return "", ""
     return "", ""
 
+_PROHIBITED_RES = (
+    r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
+    r"no account (?:creation|registration|sign.?up)",
+    r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
+    r"not (?:a )?permission to (?:create|register|sign.?up for) (?:an? |multiple |test |dummy )*accounts?",
+    r"does not (?:authorize|permit|allow) (?:the )?(?:creation|registration|sign.?up for) (?:multiple |test |dummy )*accounts?",
+    r"(?:account )?(?:creation|registration|sign.?up) is not authorized",
+)
+_MULTIPLE_PROHIBITION_RES = (
+    r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden|not permitted)",
+    r"one account per (?:person|researcher|user)",
+    r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
+    r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
+    r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
+    r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
+    r"(?:maximum|max)(?:imum)?(?: of)?\s*(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
+    r"(?:up to|no more than|limited to)\s+(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
+)
+# A permission conditioned on written program authorization is not an
+# unconditional allowance: no evidence of that authorization is checked
+# here, so fail closed as UNCLEAR for every equivalent phrasing, not only
+# the exact hCaptcha wording ("allowed only with written authorization",
+# "may create ... only after obtaining written approval", "permitted with
+# prior written consent", "if the program approves in writing"). The
+# negative lookbehinds keep explicit "does not require written
+# authorization" allowances open.
+_WRITTEN_AUTHORIZATION_CONDITIONAL_RES = (
+    r"(?:only|provided that|subject to|conditionally on|if|after|upon|once|when)[^.]{0,80}?\bwritten (?:authorization|authorisation|approval|consent|permission)\b",
+    r"(?:only|provided that|subject to|if|after|upon|once|when)[^.]{0,80}?\bapproves? in writing\b",
+    r"(?:permitted|allowed|may|can)[^.]{0,60}?\bwith [^.]{0,30}?written (?:authorization|authorisation|approval|consent|permission)\b",
+    # Requirement statements in their own sentence ("Written authorization
+    # is required before ...", "must obtain written authorization first",
+    # "must be obtained before creating them") condition any allowance
+    # elsewhere in the policy just as much.
+    r"\bwritten (?:authorization|authorisation|approval|consent|permission) (?:is )?(?:required|necessary|needed|mandatory|must be obtained)\b",
+    r"(?:must|shall|need to|required to) (?:obtain|have|receive|get) (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+    r"(?<!not )(?<!never )(?<!no )\brequires? (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+    r"(?<!not )(?<!never )(?<!no )\brequiring (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+    r"register for more than one account[^.]{0,80}?without written authorization",
+)
+_SIGNUP_PERMITTED_RE = (
+    r"(?:account )?(?:registration|sign.?up|creation) (?:is |are |)(?:explicitly |)(?:permitted|allowed|enabled)"
+)
+_MULTIPLE_PERMITTED_RE = (
+    r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts? (?:are |is |)(?:permitted|allowed|supported)"
+)
+_COMBINED_MULTIPLE_RES = (
+    r"(?:may|can|are allowed to|are permitted to|feel free to) (?:create|register|sign.?up(?: for)?) (?:an? |the |)(?:test |dummy |separate |distinct |multiple |two |2 |several )+accounts?",
+    r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts? (?:may|can) be (?:created|registered|used)",
+    r"(?:creating|registering) (?:multiple|two|2|several|test|dummy|separate|distinct) accounts? (?:is |are |)(?:permitted|allowed|fine|ok|okay|supported|encouraged)",
+    r"(?:you|researchers?|testers?) (?:may|can) (?:create|register|use|have) (?:multiple|two|2|several|separate|distinct|test|dummy) accounts?",
+)
+# Conservative explicit single-account permission phrasings. The trailing
+# word boundary keeps plural "accounts" (a multiple-account statement)
+# from matching, and every pattern requires an explicit permission verb.
+_SINGLE_PERMITTED_RES = (
+    r"(?:you|researchers?|testers?) (?:may|can) (?:create|register|sign ?up for) (?:up to |at most )?(?:one|1|an|a) (?:test |dummy |researcher-owned |separate |distinct )*account\b",
+    r"(?:creating|registering|signing ?up for) (?:a|an|one) (?:test |dummy )*account (?:is )?(?:permitted|allowed|fine|ok|okay|supported|encouraged)\b",
+    r"(?:a|an|one) (?:test |dummy )?account (?:may|can) be (?:created|registered)\b",
+)
+_MULTIPLE_MARKER_RE = r"\b(?:multiple|more than one|two|2|several|duplicate)\b"
+
+
+def _normalized_policy_text(program_policy: str, asset_instruction: str = "") -> str:
+    text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
+    return re.sub(r"\s+", " ", text)
+
+
+def _explicit_multiple_permission(text: str) -> bool:
+    signup = re.search(_SIGNUP_PERMITTED_RE, text)
+    multiple = re.search(_MULTIPLE_PERMITTED_RE, text)
+    combined = any(re.search(pattern, text) for pattern in _COMBINED_MULTIPLE_RES)
+    return bool((signup and multiple) or combined)
+
+
+def _explicit_single_permission(text: str) -> bool:
+    if re.search(_SIGNUP_PERMITTED_RE, text):
+        return True
+    return any(re.search(pattern, text) for pattern in _SINGLE_PERMITTED_RES)
+
+
+def _written_authorization_scope(text: str) -> tuple[bool, bool]:
+    """Return (conditions_single_signup, conditions_multiple_accounts).
+
+    A written-authorization clause scoped to multiple accounts (the
+    hCaptcha pattern) must not misclassify an explicitly permitted single
+    account, while a clause conditioning signup itself permits nothing.
+    """
+    conditions_single = False
+    conditions_multiple = False
+    sentences = text.split(".")
+    for pattern in _WRITTEN_AUTHORIZATION_CONDITIONAL_RES:
+        for match in re.finditer(pattern, text):
+            sentence = ""
+            position = 0
+            for candidate in sentences:
+                if position <= match.start() < position + len(candidate) + 1:
+                    sentence = candidate
+                    break
+                position += len(candidate) + 1
+            if re.search(_MULTIPLE_MARKER_RE, sentence):
+                conditions_multiple = True
+            else:
+                conditions_single = True
+    return conditions_single, conditions_multiple
+
+
+def operator_account_cap() -> int:
+    """Operator-controlled per-program account ceiling, hard-capped at 2.
+
+    The cap may only lower the number of accounts (explicit operator
+    setting); it can never raise it above two, and program permission
+    remains the binding constraint regardless of this setting.
+    """
+    raw = os.getenv("HUNTER350_MAX_ACCOUNTS_PER_PROGRAM", "").strip()
+    if not raw:
+        return 2
+    try:
+        value = int(raw)
+    except ValueError:
+        return 1  # malformed operator input fails to the conservative bound
+    return max(0, min(2, value))
+
+
+def account_creation_limit(program_policy: str, asset_instruction: str = "") -> int:
+    """How many researcher accounts the published policy permits creating.
+
+    2 when multiple accounts are explicitly allowed, 1 when signup is
+    explicitly permitted but multiple accounts are capped or conditioned
+    on written authorization, 0 when signup is prohibited, conditioned on
+    written authorization, or not explicitly permitted at all. The result
+    is additionally bounded by the operator cap (hard maximum 2).
+    Prohibitions always win; unclear wording permits nothing.
+    """
+    text = _normalized_policy_text(program_policy, asset_instruction)
+    if any(re.search(pattern, text) for pattern in _PROHIBITED_RES):
+        return 0
+    conditions_single, conditions_multiple = _written_authorization_scope(text)
+    if conditions_single:
+        return 0
+    if _explicit_multiple_permission(text) and not conditions_multiple:
+        program_limit = 2
+    elif _explicit_single_permission(text):
+        program_limit = 1
+    else:
+        return 0
+    return min(program_limit, operator_account_cap())
+
+
+def written_authorization_required(program_policy: str, asset_instruction: str = "") -> bool:
+    """True when any written-authorization condition appears in the policy."""
+    conditions_single, conditions_multiple = _written_authorization_scope(
+        _normalized_policy_text(program_policy, asset_instruction))
+    return conditions_single or conditions_multiple
+
+
 def signup_permission_status(
     program_policy: str,
     asset_instruction: str = "",
@@ -173,33 +329,14 @@ def signup_permission_status(
     requires_multiple_accounts: bool = False,
 ) -> str:
     """Fail closed, distinguishing single-account signup from multi-account permission."""
-    text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
-    text = re.sub(r"\s+", " ", text)
-    prohibited = (
-        r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
-        r"no account (?:creation|registration|sign.?up)",
-        r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
-        r"not (?:a )?permission to (?:create|register|sign.?up for) (?:an? |multiple |test |dummy )*accounts?",
-        r"does not (?:authorize|permit|allow) (?:the )?(?:creation|registration|sign.?up for) (?:multiple |test |dummy )*accounts?",
-        r"(?:account )?(?:creation|registration|sign.?up) is not authorized",
-    )
-    multiple_account_prohibitions = (
-        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden|not permitted)",
-        r"one account per (?:person|researcher|user)",
-        r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
-        r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
-        r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
-        r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
-        r"(?:maximum|max)(?:imum)?(?: of)?\s*(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
-        r"(?:up to|no more than|limited to)\s+(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
-    )
-    if any(re.search(p, text) for p in prohibited):
+    text = _normalized_policy_text(program_policy, asset_instruction)
+    if any(re.search(p, text) for p in _PROHIBITED_RES):
         return "ACCOUNT_CREATION_PROHIBITED"
     # These general multi-account limits apply whenever the policy text contains
     # them. The hCaptcha written-authorization clause is narrower: it blocks a
     # workflow that needs multiple accounts, without misclassifying a single
     # account as prohibited.
-    if any(re.search(p, text) for p in multiple_account_prohibitions):
+    if any(re.search(p, text) for p in _MULTIPLE_PROHIBITION_RES):
         return "ACCOUNT_CREATION_PROHIBITED"
     if requires_multiple_accounts and re.search(
         r"register for more than one account.{0,80}without written authorization",
@@ -207,59 +344,10 @@ def signup_permission_status(
     ):
         return "ACCOUNT_CREATION_PROHIBITED"
 
-    # A permission conditioned on written program authorization is not an
-    # unconditional allowance: no evidence of that authorization is checked
-    # here, so fail closed as UNCLEAR for every equivalent phrasing, not only
-    # the exact hCaptcha wording above ("allowed only with written
-    # authorization", "may create ... only after obtaining written approval",
-    # "permitted with prior written consent", "if the program approves in
-    # writing"). Prohibitions already returned above; the patterns cannot
-    # cross a period, so unconditional allowances that merely mention
-    # writing in another sentence are unaffected.
-    conditional_on_written_authorization = (
-        r"(?:only|provided that|subject to|conditionally on|if|after|upon|once|when)[^.]{0,80}?\bwritten (?:authorization|authorisation|approval|consent|permission)\b",
-        r"(?:only|provided that|subject to|if|after|upon|once|when)[^.]{0,80}?\bapproves? in writing\b",
-        r"(?:permitted|allowed|may|can)[^.]{0,60}?\bwith [^.]{0,30}?written (?:authorization|authorisation|approval|consent|permission)\b",
-        # Requirement statements in their own sentence ("Written authorization
-        # is required before ...", "must obtain written authorization first",
-        # "must be obtained before creating them") condition any allowance
-        # elsewhere in the policy just as much. The negative lookbehinds keep
-        # explicit "does not require written authorization" allowances open.
-        r"\bwritten (?:authorization|authorisation|approval|consent|permission) (?:is )?(?:required|necessary|needed|mandatory|must be obtained)\b",
-        r"(?:must|shall|need to|required to) (?:obtain|have|receive|get) (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
-        r"(?<!not )(?<!never )(?<!no )\brequires? (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
-        r"(?<!not )(?<!never )(?<!no )\brequiring (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
-    )
-    if any(re.search(pattern, text) for pattern in conditional_on_written_authorization):
+    if any(re.search(pattern, text) for pattern in _WRITTEN_AUTHORIZATION_CONDITIONAL_RES):
         return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 
-    signup = re.search(
-        r"(?:account )?(?:registration|sign.?up|creation) (?:is |are |)(?:explicitly |)(?:permitted|allowed|enabled)",
-        text,
-    )
-    multiple = re.search(
-        r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts? (?:are |is |)(?:permitted|allowed|supported)",
-        text,
-    )
-    combined = (
-        re.search(
-            r"(?:may|can|are allowed to|are permitted to|feel free to) (?:create|register|sign.?up(?: for)?) (?:an? |the |)(?:test |dummy |separate |distinct |multiple |two |2 |several )+accounts?",
-            text,
-        )
-        or re.search(
-            r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts? (?:may|can) be (?:created|registered|used)",
-            text,
-        )
-        or re.search(
-            r"(?:creating|registering) (?:multiple|two|2|several|test|dummy|separate|distinct) accounts? (?:is |are |)(?:permitted|allowed|fine|ok|okay|supported|encouraged)",
-            text,
-        )
-        or re.search(
-            r"(?:you|researchers?|testers?) (?:may|can) (?:create|register|use|have) (?:multiple|two|2|several|separate|distinct|test|dummy) accounts?",
-            text,
-        )
-    )
-    if (signup and multiple) or combined:
+    if _explicit_multiple_permission(text):
         return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 

@@ -1869,9 +1869,13 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 _run_verification_enforcement_probe(handle, registration_result, memory, account_request)
                 if registration_result.get("status") != "REGISTRATION_NOT_ENABLED":
                     hint = str(registration_result.get("hint") or "")
+                    limit_note = ""
+                    if "permitted_max_accounts" in registration_result:
+                        limit_note = (f"; permitted_max_accounts="
+                                      f"{registration_result.get('permitted_max_accounts')}")
                     print(
                         f"Target test-account provisioning @{handle}: "
-                        f"{registration_result.get('status')}; created={registration_result.get('created', 0)}."
+                        f"{registration_result.get('status')}; created={registration_result.get('created', 0)}{limit_note}."
                         + (f" {hint}" if hint else ""),
                         flush=True,
                     )
