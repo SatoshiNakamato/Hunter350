@@ -86,6 +86,9 @@ def test_only_registered_adapter_class_pairs_can_be_report_proof_ready():
         name for name, row in catalog.items()
         if row["report_proof_ready"]
     }
-    assert ready == {"authorization", "idor", "api_exposure", "ssrf", "xss"}
+    assert ready == {
+        "authorization", "idor", "api_exposure", "ssrf", "xss",
+        "ssrf_open_redirect_chain",
+    }
     assert catalog["open_redirect"]["capability_gap"] == "SIGNAL_ONLY_NOT_REPORT_PROOF"
     assert catalog["graphql"]["capability_gap"] == "SIGNAL_ONLY_NOT_REPORT_PROOF"
