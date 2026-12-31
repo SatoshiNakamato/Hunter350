@@ -64,3 +64,127 @@ class NucleiStageGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NucleiDispatchGateTests(unittest.TestCase):
+    """Dispatch-path regression tests for the remote Nuclei kill switch.
+
+    Remote GitHub Actions dispatch must occur only when executor readiness
+    explicitly identifies REMOTE_GITHUB_ACTIONS_READY. Credential presence
+    alone must never dispatch: a locally-ready stage takes the local batch
+    path, and an explicit HUNTER350_NUCLEI_REMOTE_ENABLED=false prevents
+    remote dispatch regardless of credentials.
+    """
+
+    def _memory(self):
+        class Memory:
+            def __init__(self):
+                self.saved = None
+
+            def work_cursor_for(self, handle, phase):
+                return {}
+
+            def set_work_cursor(self, *args, **kwargs):
+                self.saved = (args, kwargs)
+
+        return Memory()
+
+    def _run_case(self, env, which):
+        from hunter350.autonomous import _run_resumable_nuclei
+
+        program = {
+            "handle": "sample-program", "policy": "",
+            "research_eligible": True, "url": "https://example.com",
+        }
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
+        }]}
+        local_outcome = {
+            "status": "LOCAL_COMPLETED", "results": [], "checks_run": 1,
+            "candidate_endpoints": 1, "processed_endpoints": 1,
+            "next_offset": 0, "cycle_complete": True, "coverage_complete": True,
+        }
+        memory = self._memory()
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.autonomous.shutil.which", return_value=which), \
+             patch("hunter350.autonomous.nuclei_template_fingerprint",
+                   return_value={"status": "READY", "digest": "tpl"}), \
+             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+                   return_value={"digest": "scope", "eligible_assets": 1}), \
+             patch("hunter350.nuclei_runner.owned_interactsh_url",
+                   return_value=""), \
+             patch("hunter350.autonomous.run_nuclei_batch",
+                   return_value=local_outcome) as run_batch, \
+             patch("hunter350.heavy_executor.dispatch_nuclei_job",
+                   return_value="request-1") as dispatch:
+            outcome = _run_resumable_nuclei(memory, program, scan, max_targets=1)
+        return outcome, run_batch, dispatch
+
+    def test_local_readiness_never_dispatches_remote(self):
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
+            "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-key",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.autonomous.shutil.which",
+                   return_value="/usr/bin/nuclei"):
+            self.assertEqual(
+                _nuclei_executor_readiness(), (True, "LOCAL_NUCLEI_READY"))
+        outcome, run_batch, dispatch = self._run_case(env, "/usr/bin/nuclei")
+        dispatch.assert_not_called()
+        run_batch.assert_called_once()
+        self.assertEqual(outcome["status"], "LOCAL_COMPLETED")
+
+    def test_remote_ready_dispatches_remote(self):
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-key",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.autonomous.shutil.which", return_value=None):
+            self.assertEqual(
+                _nuclei_executor_readiness(),
+                (True, "REMOTE_GITHUB_ACTIONS_READY"))
+        outcome, run_batch, dispatch = self._run_case(env, None)
+        dispatch.assert_called_once()
+        run_batch.assert_not_called()
+        self.assertEqual(outcome["status"], "GITHUB_JOB_DISPATCHED")
+
+    def test_explicit_remote_disable_prevents_dispatch_despite_credentials(self):
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "false",
+            "HUNTER350_NUCLEI_LOCAL_ENABLED": "false",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-key",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.autonomous.shutil.which",
+                   return_value="/usr/bin/nuclei"):
+            self.assertEqual(
+                _nuclei_executor_readiness(),
+                (False, "BLOCKED_REMOTE_EXECUTOR_EXPLICITLY_DISABLED"))
+        outcome, run_batch, dispatch = self._run_case(env, "/usr/bin/nuclei")
+        dispatch.assert_not_called()
+        run_batch.assert_called_once()
+        self.assertEqual(outcome["status"], "LOCAL_COMPLETED")
+
+    def test_stale_master_disable_still_allows_ready_remote_dispatch(self):
+        # Adjacent boundary: the documented legacy behavior is preserved —
+        # with the remote switch unset and both credentials present,
+        # readiness identifies the remote executor and dispatch proceeds
+        # even when the legacy master switch is false.
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "false",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-key",
+        }
+        outcome, run_batch, dispatch = self._run_case(env, None)
+        dispatch.assert_called_once()
+        run_batch.assert_not_called()
+        self.assertEqual(outcome["status"], "GITHUB_JOB_DISPATCHED")

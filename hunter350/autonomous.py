@@ -1231,8 +1231,12 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
 
     # Offload heavy Nuclei work to GitHub Actions. Northflank only dispatches,
     # polls and commits verified results into its existing durable cursor.
-    if (os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
-            and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()):
+    # Remote dispatch requires executor readiness to identify the remote
+    # executor explicitly; credential presence alone never dispatches, so an
+    # explicit HUNTER350_NUCLEI_REMOTE_ENABLED=false kill switch cannot be
+    # bypassed by a locally ready stage (LOCAL_NUCLEI_READY takes the local
+    # batch path below).
+    if _nuclei_executor_readiness()[1] == "REMOTE_GITHUB_ACTIONS_READY":
         from .heavy_executor import (
             HeavyExecutorError,
             dispatch_nuclei_job,
