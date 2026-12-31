@@ -272,6 +272,19 @@ class ResearchKnowledgeTests(unittest.TestCase):
                 {"url": f"{base}/fixture", "class": "idor",
                  "check": "approved_fixture_idor", "status": "FIXTURE_PROOF_CAPTURED",
                  "proof_status": "EVIDENCE_CAPTURED"},
+                # Executed fixture test whose proof contract is
+                # APPROVED_FIXTURE_ONLY: executed in the fixture channel,
+                # never relabelled SKIPPED by the proof-origin label.
+                {"url": f"{base}/fixture-executed", "class": "idor",
+                 "check": "approved_fixture_idor", "status": "COMPLETED",
+                 "proof_status": "APPROVED_FIXTURE_ONLY"},
+                {"url": f"{base}/fixture-skipped", "class": "xss",
+                 "check": "approved_fixture_xss", "status": "SKIPPED_POLICY",
+                 "proof_status": "NOT_PROVEN"},
+                # Inconclusive with no captured signature: still not EXECUTED.
+                {"url": f"{base}/inconclusive-nosig", "class": "sql_injection",
+                 "check": "SQL_SYNTAX_ERROR_CANARY", "status": "INCONCLUSIVE_RESPONSE",
+                 "proof_status": "NOT_PROVEN", "database_error_signal": False},
             ])
             store = KnowledgeStore(db_path)
             status = store.endpoint_class_test_status("program-a")
@@ -293,6 +306,15 @@ class ResearchKnowledgeTests(unittest.TestCase):
             self.assertNotIn((fp("fixture"), "idor"), status)
             fixture_status = store.endpoint_class_test_status("program-a", channel="fixture")
             self.assertEqual(fixture_status[(fp("fixture"), "idor")]["status"], "EXECUTED")
+            self.assertEqual(fixture_status[(fp("fixture-executed"), "idor")]["status"],
+                             "EXECUTED")
+            self.assertEqual(fixture_status[(fp("fixture-skipped"), "xss")]["status"],
+                             "SKIPPED")
+            self.assertNotIn((fp("fixture-executed"), "idor"), status)
+            self.assertEqual(status[(fp("inconclusive-nosig"), "sql_injection")]["status"],
+                             "VALIDATION_REQUIRED")
+            self.assertNotIn(fp("inconclusive-nosig"),
+                             store.tested_endpoint_fingerprints("program-a", channel="live"))
             # Inconclusive rows do not count as tested live endpoints.
             self.assertNotIn(fp("inconclusive"),
                              store.tested_endpoint_fingerprints("program-a", channel="live"))

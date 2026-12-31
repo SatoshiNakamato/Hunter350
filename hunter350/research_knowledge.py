@@ -468,7 +468,11 @@ class KnowledgeStore:
             if proof == "EVIDENCE_CAPTURED" or "PROOF_CAPTURED" in status \
                     or "EVIDENCE_CAPTURED" in status or "_PROVEN" in status:
                 return "EXECUTED"
-            if status.startswith("SKIPPED") or proof == "APPROVED_FIXTURE_ONLY":
+            # SKIPPED only when the row itself says it was skipped. An
+            # executed fixture test whose proof contract is
+            # APPROVED_FIXTURE_ONLY still executed (in the fixture channel);
+            # the proof-origin label must not relabel it SKIPPED.
+            if status.startswith("SKIPPED"):
                 return "SKIPPED"
             if "FAILED" in status or "ERROR" in status or status.startswith("BLOCKED"):
                 return "FAILED"

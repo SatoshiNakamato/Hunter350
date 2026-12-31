@@ -1578,6 +1578,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 confirmed = differential
                 repeat_control_truncated = None
                 repeat_quote_truncated = None
+                repeat_control_status = None
+                repeat_quote_status = None
                 if differential:
                     if requests + 2 > request_limit:
                         request_budget_hit = True
@@ -1610,6 +1612,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     truncated_any = truncated_any or repeat_control_truncated
                     repeat_control_conclusive = _conclusive_response(
                         repeat_control, repeat_control_had_body)
+                    repeat_control_status = repeat_control.get("status")
                     if requests >= request_limit:
                         request_budget_hit = True
                         results.append({
@@ -1640,6 +1643,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     truncated_any = truncated_any or repeat_quote_truncated
                     repeat_quote_conclusive = _conclusive_response(
                         repeat_observed, repeat_quote_had_body)
+                    repeat_quote_status = repeat_observed.get("status")
                     repetitions = 2
                     signature_pattern = bool(
                         differential and _sql_error_signature(repeat_body)
@@ -1650,9 +1654,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     confirmed = bool(signature_pattern and attribution_conclusive)
                 if confirmed:
                     row_status = "ERROR_SIGNAL_ONLY"
-                elif signature_pattern and (truncated_any or not attribution_conclusive):
-                    # The signature pattern appeared but attribution is unsafe
-                    # (truncated/status-less response): never a positive signal.
+                elif truncated_any or not attribution_conclusive:
+                    # Any incomplete response needed for attribution makes the
+                    # differential inconclusive, whether or not a signature
+                    # appeared in the captured portion. A truncated/status-less
+                    # pair is never a completed negative test.
                     row_status = "INCONCLUSIVE_TRUNCATED" if truncated_any else "INCONCLUSIVE_RESPONSE"
                 else:
                     row_status = "NOT_OBSERVED"
@@ -1666,6 +1672,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "quote_response_truncated": quote_truncated,
                     "confirmation_control_response_truncated": repeat_control_truncated,
                     "confirmation_quote_response_truncated": repeat_quote_truncated,
+                    "confirmation_control_http_status": repeat_control_status,
+                    "confirmation_quote_http_status": repeat_quote_status,
                     "control_body_bytes": len(control_body),
                     "quote_body_bytes": len(body),
                     "database_error_signal": confirmed,
@@ -1874,6 +1882,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         row.get("response_truncated") is True or row.get("body_truncated") is True
         or ("http_status" in row and row.get("http_status") is None)
         or ("control_http_status" in row and row.get("control_http_status") is None)
+        or ("confirmation_control_http_status" in row
+            and row.get("confirmation_control_http_status") is None
+            and row.get("confirmation_control_response_truncated") is not None)
+        or ("confirmation_quote_http_status" in row
+            and row.get("confirmation_quote_http_status") is None
+            and row.get("confirmation_quote_response_truncated") is not None)
+        or str(row.get("status") or "").upper().startswith("INCONCLUSIVE")
         for row in results if isinstance(row, dict)
     )
     coverage_complete = (

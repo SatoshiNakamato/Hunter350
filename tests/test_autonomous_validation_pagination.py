@@ -552,16 +552,26 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 calls["search"] += 1
                 sequence = calls["search"]
                 quoted = value.endswith("'")
-                resp = {"status": 500 if quoted and "error in your SQL" in signature else 200,
+                truncated_at = {"control_truncated": 1, "quote_truncated": 2,
+                                "confirm_control_truncated": 3, "confirm_quote_truncated": 4,
+                                "control_truncated_nosig": 1, "quote_truncated_nosig": 2,
+                                "confirm_control_truncated_nosig": 3}
+                statusless_at = {"quote_missing_status": 2, "confirm_quote_missing_status": 4,
+                                 "quote_missing_status_nosig": 2,
+                                 "confirm_quote_missing_status_nosig": 4}
+                # Modes ending in _nosig omit the signature at the targeted
+                # response: incompleteness must be inconclusive even when no
+                # signature appears in the captured portion.
+                omit_signature = mode.endswith("_nosig") and (
+                    truncated_at.get(mode) == sequence or statusless_at.get(mode) == sequence)
+                show_signature = quoted and not omit_signature and mode != "clean_negative"
+                resp = {"status": 500 if show_signature else 200,
                         "headers": {}, "has_set_cookie": False}
                 # Clean differential by default: quote -> signature, control -> clean.
-                resp["body"] = signature if quoted else "results for " + value
+                resp["body"] = signature if show_signature else "results for " + value
                 resp["body_truncated"] = False
-                truncated_at = {"control_truncated": 1, "quote_truncated": 2,
-                                "confirm_control_truncated": 3, "confirm_quote_truncated": 4}
                 if truncated_at.get(mode) == sequence:
                     resp["body_truncated"] = True
-                statusless_at = {"quote_missing_status": 2, "confirm_quote_missing_status": 4}
                 if statusless_at.get(mode) == sequence:
                     resp["status"] = None
                 return resp
@@ -577,7 +587,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
             rows = [row for row in result["results"] if row.get("check") == "SQL_SYNTAX_ERROR_CANARY"]
             self.assertEqual(len(rows), 1, mode)
-            return rows[0], calls["search"]
+            return rows[0], calls["search"], result["coverage_complete"]
 
         for mode, expected_status, expected_repetitions in (
             ("control_truncated", "INCONCLUSIVE_TRUNCATED", 1),
@@ -586,23 +596,42 @@ class LiveValidationPaginationTests(unittest.TestCase):
             ("confirm_quote_truncated", "INCONCLUSIVE_TRUNCATED", 2),
             ("quote_missing_status", "INCONCLUSIVE_RESPONSE", 1),
             ("confirm_quote_missing_status", "INCONCLUSIVE_RESPONSE", 2),
+            # No signature captured, but attribution is still incomplete:
+            # inconclusive, never a completed negative test.
+            ("control_truncated_nosig", "INCONCLUSIVE_TRUNCATED", 1),
+            ("quote_truncated_nosig", "INCONCLUSIVE_TRUNCATED", 1),
+            ("confirm_control_truncated_nosig", "INCONCLUSIVE_TRUNCATED", 2),
+            ("quote_missing_status_nosig", "INCONCLUSIVE_RESPONSE", 1),
+            ("confirm_quote_missing_status_nosig", "INCONCLUSIVE_RESPONSE", 2),
         ):
             with self.subTest(mode=mode):
-                row, search_calls = run_mode(mode)
+                row, search_calls, coverage_complete = run_mode(mode)
                 self.assertIs(row["database_error_signal"], False)
                 self.assertEqual(row["status"], expected_status)
                 self.assertNotEqual(row["status"], "ERROR_SIGNAL_ONLY")
+                self.assertNotEqual(row["status"], "NOT_OBSERVED")
                 self.assertEqual(row["repetitions"], expected_repetitions)
                 self.assertIs(row["response_truncated"], expected_status == "INCONCLUSIVE_TRUNCATED")
+                # Coverage must agree: an inconclusive differential is incomplete.
+                self.assertIs(coverage_complete, False)
                 if expected_repetitions == 1:
                     # Blocked before confirmation: no budget spent on repeats.
                     self.assertEqual(search_calls, 2, mode)
 
+        # A complete, conclusive pair with no differential remains a
+        # completed negative observation (NOT_OBSERVED -> EXECUTED downstream).
+        row, search_calls, _coverage = run_mode("clean_negative")
+        self.assertEqual(row["status"], "NOT_OBSERVED")
+        self.assertIs(row["database_error_signal"], False)
+        self.assertIs(row["response_truncated"], False)
+        self.assertEqual(row["repetitions"], 1)
+        self.assertEqual(search_calls, 2)
+
         # Control-truncated row records WHICH response was truncated.
-        row, _ = run_mode("control_truncated")
+        row, _, _ = run_mode("control_truncated")
         self.assertIs(row["control_response_truncated"], True)
         self.assertIs(row["quote_response_truncated"], False)
-        row, _ = run_mode("confirm_quote_truncated")
+        row, _, _ = run_mode("confirm_quote_truncated")
         self.assertIs(row["confirmation_quote_response_truncated"], True)
         self.assertIs(row["confirmation_control_response_truncated"], False)
 
