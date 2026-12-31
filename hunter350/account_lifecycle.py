@@ -268,6 +268,17 @@ def complete_account_verification(*, vault, handle: str, env_handle: str, label:
         vault.mutate(handle, label, changes)
         return {"status": status_name, "created": status_name == "CREATED", "detail": detail}
 
+    if str(row.get("status") or "") == "VERIFIED":
+        # Verification already completed in an earlier cycle; resume at the
+        # login step instead of re-polling the mailbox, which would
+        # downgrade the row to pending-operator and never retry login.
+        login = try_login_for_row(vault=vault, handle=handle, env_handle=env_handle,
+                                  label=label, scope_check=scope_check)
+        if login["status"] == "CREATED":
+            return {"status": "CREATED", "created": True, "detail": ""}
+        return {"status": "VERIFIED", "created": False,
+                "detail": login.get("detail", "")}
+
     if not email:
         return _persist("VERIFICATION_PENDING_OPERATOR", "NO_REGISTRATION_EMAIL_RECORDED")
     if not mailbox.mailbox_configured(email):
