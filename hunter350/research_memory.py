@@ -10,6 +10,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -36,6 +37,35 @@ STATE_COLLECTION_LIMITS = {
     "ai_pending": 500,
 }
 MAX_RUNS = 50
+_FAILURE_DIAGNOSTIC_STRING_KEYS = {
+    "stage", "error_class", "exception_type", "cause_type", "os_error",
+    "os_error_detail", "tls_reason", "detail", "error_at",
+}
+_FAILURE_DIAGNOSTIC_INT_KEYS = {"errno", "http_status", "returncode"}
+_FAILURE_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+MAX_FAILURE_JOURNAL_LINES = 512
+FAILURE_JOURNAL_TAIL_BYTES = 1024 * 1024
+
+
+def _sanitize_failure_diagnostic(value: object) -> dict:
+    """Keep only bounded, whitelisted failure fields; strip URLs and newlines."""
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict = {}
+    for key in sorted(_FAILURE_DIAGNOSTIC_STRING_KEYS):
+        raw = value.get(key)
+        if not isinstance(raw, str):
+            continue
+        text = _FAILURE_URL_RE.sub("<url>", raw)
+        text = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+        if not text:
+            continue
+        sanitized[key] = text[:200] if key == "detail" else text[:80]
+    for key in sorted(_FAILURE_DIAGNOSTIC_INT_KEYS):
+        raw = value.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            sanitized[key] = raw
+    return sanitized
 _REMOTE_SYNC_LAST_MONOTONIC = 0.0
 _REMOTE_SYNC_LAST_DIGEST = ""
 _RUN_DETAIL_DROP_KEYS = {
@@ -263,12 +293,17 @@ class ResearchMemory:
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
+        self._failure_journal_path = Path(str(self.path) + ".failure-journal.jsonl")
         self._remote_state_store = None
         # Remove only abandoned atomic-write .tmp files older than one day.
         # Durable .json knowledge batches and primary/backup snapshots are never pruned.
         _prune_stale_research_temp_files(self.path, self._knowledge_spool)
         self._restore_remote_if_local_missing()
         self.state = self._load()
+        # Replay durable failure markers journaled by record_failure. The
+        # journal survives cycles and restarts even when a full state save
+        # was deferred or failed under memory pressure.
+        self._replay_failure_journal()
         # A brand-new volume still needs a durable initial snapshot before the
         # required remote backup can be published. save() writes it atomically
         # to Northflank first, then performs the verified remote read-back.
@@ -835,8 +870,103 @@ class ResearchMemory:
             self.save()
         return tasks
 
+    def _append_failure_journal(self, entry: dict) -> None:
+        """Append one bounded failure marker and fsync it (best-effort).
+
+        A single small append remains durable when a full snapshot save is
+        deferred under memory pressure or fails outright, so the retry
+        marker survives the next cycle and worker restart.
+        """
+        try:
+            line = json.dumps(entry, separators=(",", ":"), sort_keys=True)
+            with self._failure_journal_path.open("a", encoding="utf-8") as stream:
+                stream.write(line + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def _replay_failure_journal(self) -> None:
+        """Apply journaled failure markers over loaded state, latest per handle wins."""
+        path = getattr(self, "_failure_journal_path", None)
+        if path is None or not path.is_file():
+            return
+        try:
+            size = path.stat().st_size
+            with path.open("rb") as stream:
+                if size > FAILURE_JOURNAL_TAIL_BYTES:
+                    stream.seek(size - FAILURE_JOURNAL_TAIL_BYTES)
+                raw = stream.read(FAILURE_JOURNAL_TAIL_BYTES)
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            return
+        programs = self.state.setdefault("programs", {})
+        if not isinstance(programs, dict):
+            return
+        latest: dict[str, dict] = {}
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            handle = str(entry.get("handle") or "").strip()[:120]
+            if not handle:
+                continue
+            latest[handle] = entry
+            row = programs.setdefault(handle, {})
+            if not isinstance(row, dict):
+                row = programs[handle] = {}
+            if entry.get("cleared") is True:
+                row["retry_at"] = ""
+                row["failure_attempts"] = 0
+                row.pop("last_failure", None)
+                continue
+            attempts = entry.get("failure_attempts")
+            if isinstance(attempts, int) and not isinstance(attempts, bool):
+                row["failure_attempts"] = max(0, attempts)
+            retry_at = entry.get("retry_at")
+            if isinstance(retry_at, str):
+                row["retry_at"] = retry_at[:80]
+            last_status = entry.get("last_status")
+            if isinstance(last_status, str) and last_status:
+                row["last_status"] = last_status[:80]
+            if "last_failure" in entry:
+                diagnostic = _sanitize_failure_diagnostic(entry.get("last_failure"))
+                if diagnostic:
+                    row["last_failure"] = diagnostic
+                else:
+                    row.pop("last_failure", None)
+        if len(lines) > MAX_FAILURE_JOURNAL_LINES and latest:
+            self._prune_failure_journal(latest)
+
+    def _prune_failure_journal(self, latest_by_handle: dict[str, dict]) -> None:
+        """Rewrite the journal with only the newest entry per handle (best-effort)."""
+        temporary = None
+        try:
+            fd, temporary = tempfile.mkstemp(
+                prefix="failure-journal-", suffix=".tmp",
+                dir=str(self._failure_journal_path.parent),
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                for entry in latest_by_handle.values():
+                    stream.write(json.dumps(entry, separators=(",", ":"), sort_keys=True) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._failure_journal_path)
+            temporary = None
+        except (OSError, TypeError, ValueError):
+            pass
+        finally:
+            if temporary and os.path.exists(temporary):
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+
     def record_failure(self, program: dict, error_type: str, *, base_delay_minutes: int = 5,
-                       max_delay_minutes: int = 360) -> dict:
+                       max_delay_minutes: int = 360, diagnostic: dict | None = None) -> dict:
         """Schedule a transient research retry without applying the normal program cooldown."""
         handle = str(program.get("handle") or "")
         if not handle:
@@ -846,18 +976,33 @@ class ResearchMemory:
         delay = min(max_delay_minutes, base_delay_minutes * (2 ** min(attempts - 1, 10)))
         retry_at = (datetime.now(UTC).timestamp() + delay * 60)
         retry_iso = datetime.fromtimestamp(retry_at, UTC).isoformat()
-        self.state["programs"][handle] = {
+        sanitized = _sanitize_failure_diagnostic(diagnostic)
+        last_status = f"RESEARCH_ERROR_{str(error_type)[:60]}"
+        row = {
             "name": str(program.get("name") or handle)[:160],
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
             "last_attempted": str(previous.get("last_attempted") or ""),
             "rate_limit_until": str(previous.get("rate_limit_until") or ""),
             "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
-            "last_status": f"RESEARCH_ERROR_{str(error_type)[:60]}",
+            "last_status": last_status,
             "scope_count": max(0, int(previous.get("scope_count", 0))),
             "failure_attempts": attempts,
             "retry_at": retry_iso,
         }
+        if sanitized:
+            row["last_failure"] = sanitized
+        self.state["programs"][handle] = row
+        # Journal the marker durably (small fsynced append) so the retry
+        # survives even if the following full snapshot save is deferred or
+        # fails; selection replays it on every load.
+        self._append_failure_journal({
+            "handle": handle,
+            "failure_attempts": attempts,
+            "retry_at": retry_iso,
+            "last_status": last_status,
+            "last_failure": sanitized,
+        })
         return {"failure_attempts": attempts, "retry_after_minutes": delay, "retry_at": retry_iso}
 
     def record_program(
@@ -868,7 +1013,7 @@ class ResearchMemory:
         if not handle:
             raise MemoryError("Program handle is required.")
         previous = self.state["programs"].get(handle, {})
-        self.state["programs"][handle] = {
+        row = {
             "name": str(program.get("name") or handle)[:160],
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
@@ -877,11 +1022,18 @@ class ResearchMemory:
             "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
-            **({
-                "failure_attempts": max(0, int(previous.get("failure_attempts", 0) or 0)),
-                "retry_at": str(previous.get("retry_at") or ""),
-            } if preserve_failure_backoff else {}),
         }
+        if preserve_failure_backoff:
+            row["failure_attempts"] = max(0, int(previous.get("failure_attempts", 0) or 0))
+            row["retry_at"] = str(previous.get("retry_at") or "")
+            diagnostic = _sanitize_failure_diagnostic(previous.get("last_failure"))
+            if diagnostic:
+                row["last_failure"] = diagnostic
+        else:
+            # Clearing the backoff in state must also clear the journal, or
+            # replay on the next load would resurrect the stale retry.
+            self._append_failure_journal({"handle": handle, "cleared": True})
+        self.state["programs"][handle] = row
 
     def set_program_rate_limit(self, program: str, retry_after_seconds: int,
                                reason: str = "HTTP_RATE_LIMIT") -> dict:

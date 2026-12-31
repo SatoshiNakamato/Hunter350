@@ -48,6 +48,7 @@ from .resource_guard import (
     raw_memory_floor_mb,
     serialized_memory_stage,
 )
+from .safe_http import failure_diagnostic_fields, sanitize_failure_detail
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
 
@@ -93,22 +94,104 @@ def _release_exception_frames(error: BaseException) -> tuple[str, str]:
     return error_type, error_at
 
 
+_FAILURE_STAGE_BY_FILE = {
+    "engine.py": "surface_discovery",
+    "surface.py": "surface_discovery",
+    "resource_guard.py": "surface_discovery",
+    "browser.py": "browser_recon",
+    "ai_analysis.py": "ai_analysis",
+    "evidence_pipeline.py": "validation_or_evidence",
+    "autonomous_validation.py": "validation_or_evidence",
+    "validation_engine.py": "validation_or_evidence",
+    "validation.py": "validation_or_evidence",
+    "validators.py": "validation_or_evidence",
+    "chain_executor.py": "validation_or_evidence",
+    "chain_planner.py": "validation_or_evidence",
+    "upstream_tools.py": "subprocess_tool",
+    "terminal.py": "subprocess_tool",
+    "nuclei_runner.py": "subprocess_tool",
+    "research_memory.py": "state_persistence",
+    "safe_http.py": "transport",
+    "request.py": "transport",
+    "connection.py": "transport",
+    "http_client.py": "transport",
+    "socket.py": "transport",
+    "ssl.py": "transport",
+    "scope_guard.py": "scope_or_policy",
+    "program_library.py": "scope_or_policy",
+    "policy.py": "scope_or_policy",
+    "scope.py": "scope_or_policy",
+}
+
+
+def _capture_failure_diagnostic(error: BaseException) -> dict:
+    """Capture bounded stage/category/detail from an exception before frame release.
+
+    Runs while tracebacks and the cause chain are intact. The result is
+    small and sanitized (no URLs, hostnames, or credentials) so callers can
+    persist it in research memory and replay it after restarts.
+    """
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    filename = (
+        trace.tb_frame.f_code.co_filename.rsplit("/", 1)[-1]
+        if trace is not None else "unknown"
+    )
+    del trace
+    try:
+        fields = failure_diagnostic_fields(error)
+    except Exception:  # noqa: BLE001 - diagnostics must never mask the failure
+        fields = {"error_class": "other", "exception_type": type(error).__name__}
+    fields["exception_type"] = type(error).__name__
+    stage = _FAILURE_STAGE_BY_FILE.get(filename, "research_orchestration")
+    fields["stage"] = stage
+    if type(error).__name__ == "MemoryError" and stage != "state_persistence":
+        fields["error_class"] = "memory_pressure"
+    detail = fields.get("detail")
+    if isinstance(detail, str) and detail:
+        # safe_http sanitizer (not the provider redactor) keeps this commit
+        # independent of provider-diagnostic helpers; detail was already
+        # sanitized by failure_diagnostic_fields, this is a second pass.
+        fields["detail"] = sanitize_failure_detail(detail, limit=200)
+    return fields
+
+
+def _failure_print_suffix(diagnostic: object) -> str:
+    """Render bounded stage/category/detail for operator logs."""
+    if not isinstance(diagnostic, dict):
+        return ""
+    parts = []
+    for key in ("stage", "error_class"):
+        value = diagnostic.get(key)
+        if isinstance(value, str) and value:
+            parts.append(f"{key}={value[:80]}")
+    detail = diagnostic.get("detail")
+    if isinstance(detail, str) and detail:
+        parts.append(f"detail={detail[:200]}")
+    return ("; " + "; ".join(parts)) if parts else ""
+
+
 def _schedule_memory_pressure_retry(
-    memory, selected: dict, error_type: str, error_at: str
+    memory, selected: dict, error_type: str, error_at: str,
+    diagnostic: dict | None = None,
 ) -> dict:
     """Schedule a retry without recursively serializing state under pressure.
 
-    The last completed checkpoint is already durable. Attempt one normal atomic
-    state save only when measured cgroup headroom exceeds the configured reserve;
-    otherwise retain the retry marker in memory and leave the durable snapshot
-    untouched.
+    The last completed checkpoint is already durable. ``record_failure``
+    journals the retry marker with a small fsynced append, so it survives
+    cycles and restarts even when the full snapshot save below is gated by
+    measured cgroup headroom. Attempt one normal atomic state save only
+    when headroom exceeds the configured reserve; otherwise leave the
+    durable snapshot untouched.
     """
     fallback = {
         "failure_attempts": 0, "retry_after_minutes": 60, "error_at": error_at,
     }
     try:
         retry = memory.record_failure(
-            selected, error_type, base_delay_minutes=60, max_delay_minutes=360
+            selected, error_type, base_delay_minutes=60, max_delay_minutes=360,
+            diagnostic=diagnostic,
         )
     except Exception as exc:  # noqa: BLE001 - even the small in-memory marker may fail
         _LOG.error("Research retry marker could not be recorded: error_type=%s", type(exc).__name__)
@@ -126,52 +209,80 @@ def _schedule_memory_pressure_retry(
             and raw_available >= raw_memory_floor_mb()
         ):
             memory.save()
-    except Exception as exc:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
-        _LOG.warning("Research retry remains memory-only; durable save failed: error_type=%s", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - journaled retry remains durable; never overwrite last valid snapshot
+        _LOG.warning("Full state save deferred; journaled retry marker remains durable: error_type=%s", type(exc).__name__)
     return {**retry, "error_at": error_at}
 
 
 def _persist_research_failure_after_unwind(
     memory, selected: dict, outcome: dict, sequence_number: int
 ) -> dict:
-    """Persist a small retry after the research frame has released large locals."""
+    """Persist a small retry after the research frame has released large locals.
+
+    ``record_failure`` journals the retry marker (with sanitized stage /
+    category diagnostics) via a small fsynced append before any full
+    snapshot save, so the marker and its diagnostics survive deferred or
+    failed saves, later cycles, and worker restarts. A failed full save
+    never re-records the failure (no double backoff increment) and never
+    propagates out of this boundary.
+    """
     gc.collect()
     handle = str(selected.get("handle") or "")
     error_type = str(outcome.get("error_type") or "ResearchError")
     error_at = str(outcome.get("error_at") or "unknown")
+    raw_diagnostic = outcome.get("failure")
+    diagnostic = (
+        {**raw_diagnostic, "error_at": error_at}
+        if isinstance(raw_diagnostic, dict) else {"error_at": error_at}
+    )
+    suffix = _failure_print_suffix(diagnostic)
     if outcome.get("status") == "MEMORY_PRESSURE_PENDING":
         retry = _schedule_memory_pressure_retry(
-            memory, selected, error_type, error_at
+            memory, selected, error_type, error_at, diagnostic=diagnostic
         )
         print(
-            f"Research memory pressure for @{handle}: {error_type}; error_at={error_at}; "
+            f"Research memory pressure for @{handle}: {error_type}; error_at={error_at}{suffix}; "
             f"retry_in_minutes={retry['retry_after_minutes']}; "
-            "last durable checkpoint preserved; retry persistence gated by measured cgroup headroom.",
+            "last durable checkpoint preserved; retry marker journaled durably.",
             flush=True,
         )
         return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
     try:
-        retry = memory.record_failure(selected, error_type)
-        memory.save()
-        print(
-            f"Research failed for @{handle} (sequence {sequence_number}): "
-            f"{error_type}; error_at={error_at}; "
-            f"retry_in_minutes={retry['retry_after_minutes']}.",
-            flush=True,
+        retry = memory.record_failure(selected, error_type, diagnostic=diagnostic)
+    except Exception as exc:  # noqa: BLE001 - fall back to the pressure scheduler
+        _LOG.error(
+            "Research failure marker could not be recorded directly: error_type=%s",
+            type(exc).__name__,
         )
-        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
-    except (MemoryError, research_memory.MemoryError):
         retry = _schedule_memory_pressure_retry(
-            memory, selected, error_type, error_at
+            memory, selected, error_type, error_at, diagnostic=diagnostic
         )
         print(
             f"Research recovery bookkeeping hit memory pressure for @{handle}; "
-            f"original_error={error_type}; error_at={error_at}; "
+            f"original_error={error_type}; error_at={error_at}{suffix}; "
             f"retry_in_minutes={retry['retry_after_minutes']}; "
             "last durable checkpoint preserved.",
             flush=True,
         )
         return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
+    try:
+        memory.save()
+    except (MemoryError, research_memory.MemoryError, OSError) as exc:
+        print(
+            f"Research failed for @{handle} (sequence {sequence_number}): "
+            f"{error_type}; error_at={error_at}{suffix}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            f"full state save deferred ({type(exc).__name__}); retry marker journaled durably.",
+            flush=True,
+        )
+        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+    print(
+        f"Research failed for @{handle} (sequence {sequence_number}): "
+        f"{error_type}; error_at={error_at}{suffix}; "
+        f"retry_in_minutes={retry['retry_after_minutes']}.",
+        flush=True,
+    )
+    return {"status": "RETRY_SCHEDULED", "target_requests": 0}
 
 
 def _bounded_provider_errors(value, limit: int = 10):
@@ -2347,18 +2458,21 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             })
             retained_lead_count += 1
     except (MemoryError, research_memory.MemoryError) as exc:
+        # Capture sanitized diagnostics while the cause chain is intact,
+        # then release frames. Return only small metadata; the caller
+        # persists retry state after this function unwinds.
+        diagnostic = _capture_failure_diagnostic(exc)
         error_type, error_at = _release_exception_frames(exc)
-        # Return only small metadata. The caller persists retry state after this
-        # function unwinds and releases the large research-stage local variables.
         return {
             "status": "MEMORY_PRESSURE_PENDING", "error_type": error_type,
-            "error_at": error_at, "target_requests": 0,
+            "error_at": error_at, "failure": diagnostic, "target_requests": 0,
         }
     except Exception as exc:  # noqa: BLE001 - caller persists after this frame unwinds
+        diagnostic = _capture_failure_diagnostic(exc)
         error_type, error_at = _release_exception_frames(exc)
         return {
             "status": "RESEARCH_ERROR_PENDING", "error_type": error_type,
-            "error_at": error_at, "target_requests": 0,
+            "error_at": error_at, "failure": diagnostic, "target_requests": 0,
         }
 
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
@@ -3407,6 +3521,15 @@ def run_autonomous_hunt() -> int:
             retry = memory.record_failure(
                 selected, "IncompleteResearchCycle", base_delay_minutes=1,
                 max_delay_minutes=15,
+                diagnostic={
+                    "stage": "research_cycle",
+                    "error_class": "incomplete_research",
+                    "exception_type": "IncompleteResearchCycle",
+                    "detail": str(
+                        outcome.get("coverage_status") or outcome.get("disposition") or ""
+                    ),
+                    "error_at": str(outcome.get("error_at") or "unknown"),
+                },
             )
             try:
                 memory.save()
@@ -3449,9 +3572,11 @@ def run_autonomous_hunt() -> int:
             else "SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary,
         )
     except (MemoryError, research_memory.MemoryError) as exc:
+        diagnostic = _capture_failure_diagnostic(exc)
         error_type, error_at = _release_exception_frames(exc)
         print(
-            f"Cycle summary persistence deferred after {error_type}; error_at={error_at}; "
+            f"Cycle summary persistence deferred after {error_type}; error_at={error_at}"
+            f"{_failure_print_suffix(diagnostic)}; "
             "last durable research checkpoint remains intact; worker continues.",
             flush=True,
         )
