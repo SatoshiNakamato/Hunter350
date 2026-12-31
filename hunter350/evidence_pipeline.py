@@ -134,6 +134,44 @@ def _delivery_idempotency_key(subject: str, event_hashes) -> str:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+_DELIVERY_STATE_PRIORITY = ("UNCERTAIN", "FAILED", "PENDING", "SENDING", "UNKNOWN", "SENT")
+
+
+def _worst_delivery_state(states) -> str:
+    """Most conservative overall state across per-finding delivery rows."""
+    present = {str(state or "UNKNOWN").upper() for state in states if str(state or "")}
+    for candidate in _DELIVERY_STATE_PRIORITY:
+        if candidate in present:
+            return candidate
+    return "UNKNOWN"
+
+
+def _already_queued_finding_states(event_hashes) -> dict[str, tuple[str, str]]:
+    """Map provenance event hash -> (state, last_error_type) for queued findings.
+
+    A finding already present in the durable outbox — in any state,
+    including SENT or quarantined UNCERTAIN — must never be emailed again
+    merely because a later batch changed composition around it. Lookup
+    failures fail open for dedup only: enqueueing re-checks the outbox and
+    fails closed before any send.
+    """
+    from .email_outbox import report_finding_status
+
+    states: dict[str, tuple[str, str]] = {}
+    for event_hash in dict.fromkeys(
+            str(item or "") for item in event_hashes if str(item or "")):
+        try:
+            row = report_finding_status(event_hash)
+        except Exception:  # noqa: BLE001, S112 - dedup lookup only; enqueue revalidates
+            continue
+        if row is not None:
+            states[event_hash] = (
+                str(row.get("state") or "UNKNOWN"),
+                str(row.get("last_error_type") or ""),
+            )
+    return states
+
+
 def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     """Persist a normalized, redacted evidence record and hash it into the ledger.
 
@@ -412,7 +450,14 @@ def process_evidence_package(path: str) -> int:
     })
 
     # Do not email weak or unauthorized leads. Only current, trusted, validated packages are sent.
-    if validated:
+    # Findings already queued in the durable outbox (including SENT and
+    # quarantined UNCERTAIN) are excluded so a changed batch composition
+    # cannot re-email them alongside genuinely new findings.
+    queued_states = _already_queued_finding_states(
+        [row["provenance"]["event_hash"] for row in validated]) if validated else {}
+    new_rows = [row for row in validated
+                if row["provenance"]["event_hash"] not in queued_states]
+    if new_rows:
         lines = [
             "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
             "Manual review only. No report was submitted to any external platform.",
@@ -420,7 +465,7 @@ def process_evidence_package(path: str) -> int:
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
             f"Evidence-backed chains: {len(chains)}", "",
         ]
-        for row in validated:
+        for row in new_rows:
             item, result, dup = row["package"], row["result"], row["duplicate"]
             try:
                 program_url = str(fetch_program_details(str(item.get("program") or "")).get("url") or "")
@@ -456,7 +501,8 @@ def process_evidence_package(path: str) -> int:
             "\n".join(lines),
             idempotency_key=_delivery_idempotency_key(
                 "[Hunter-350] Validated vulnerability report — manual review",
-                [row["provenance"]["event_hash"] for row in validated]),
+                [row["provenance"]["event_hash"] for row in new_rows]),
+            finding_keys=[row["provenance"]["event_hash"] for row in new_rows],
         )
     return len(validated)
 
@@ -613,7 +659,19 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             validated = []
             email_status = "WITHHELD_PROVENANCE_" + provenance_status
             error_type = provenance_status
+    # Exclude findings already in the durable outbox (any state): a later
+    # batch must not re-email them merely because composition changed, and
+    # an UNCERTAIN finding stays quarantined. Only genuinely new findings
+    # are composed/sent below; the batch key is derived from that subset.
+    queued_states: dict[str, tuple[str, str]] = {}
+    new_validated = validated
     if validated:
+        queued_states = _already_queued_finding_states(
+            [item[3]["event_hash"] for item in validated])
+        if queued_states:
+            new_validated = [item for item in validated
+                             if item[3]["event_hash"] not in queued_states]
+    if new_validated:
         lines = [
             "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
             "",
@@ -623,7 +681,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             f"Incomplete or unbound packages withheld: {pending}",
             "",
         ]
-        for package, result, duplicate, provenance in validated:
+        for package, result, duplicate, provenance in new_validated:
             try:
                 program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
             except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
@@ -641,12 +699,13 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
             "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
         )
-        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
+        subject = f"[Hunter350] {len(new_validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
         try:
             delivery = send_detailed_report(
                 "\n".join(lines), subject=subject,
                 idempotency_key=_delivery_idempotency_key(
-                    subject, [item[3]["event_hash"] for item in validated]))
+                    subject, [item[3]["event_hash"] for item in new_validated]),
+                finding_keys=[item[3]["event_hash"] for item in new_validated])
             print(
                 "Evidence report email outbox: "
                 + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
@@ -661,6 +720,25 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             error_type = type(exc).__name__
             email_status = "OUTBOX_ERROR"
+        if queued_states:
+            overall = _worst_delivery_state(
+                [state for state, _error in queued_states.values()] + [email_status])
+            if overall != email_status:
+                email_status = overall
+                email_sent = overall == "SENT"
+                if not error_type:
+                    error_type = next(
+                        (err for state, err in queued_states.values()
+                         if state == overall and err), "")
+    elif queued_states:
+        email_status = _worst_delivery_state(
+            [state for state, _error in queued_states.values()])
+        email_sent = email_status == "SENT"
+        error_type = next(
+            (err for state, err in queued_states.values()
+             if state == email_status and err), "")
+        print(f"Evidence report email outbox: {email_status} "
+              "(all validated findings already queued; not resent).")
     elif error_type:
         print(f"Evidence report email: {email_status} (validated evidence retained; repair provenance to deliver).")
     else:

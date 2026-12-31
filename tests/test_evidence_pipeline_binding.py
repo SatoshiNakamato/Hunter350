@@ -854,6 +854,9 @@ class EvidencePipelineBindingTests(unittest.TestCase):
             def save(self):
                 return None
 
+            def record_run(self, _event, _details):
+                return None
+
         return StableMemory()
 
     def _replay_harness(self, directory, sender):
@@ -991,6 +994,149 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(result["email_status"], "WITHHELD_PROVENANCE_LEDGER_EVENT_MISSING")
         self.assertFalse(result["email_sent"])
         self.assertEqual(sent, [])
+
+
+    def test_batch_composition_change_does_not_resend_already_sent_finding(self):
+        # A alone reaches SENT; A again is not resent; A+B emails only B
+        # (A must not ride along merely because the batch key changed);
+        # reversed/mixed repeats send nothing further.
+        sent = []
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(
+                directory, lambda body, subject: sent.append((subject, body)))
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+
+                def row(title, target):
+                    return self._genuine_ssrf_row(
+                        self._genuine_ssrf_package(title=title, target=target))
+
+                a = lambda: row("Finding A proof", "https://app.example/api/a")
+                b = lambda: row("Finding B proof", "https://app.example/api/b")
+                first = process_live_evidence_results([a()], "sample-program", program=program)
+                self.assertEqual(first["email_status"], "SENT")
+                self.assertEqual(len(sent), 1)
+                again = process_live_evidence_results([a()], "sample-program", program=program)
+                self.assertEqual(again["email_status"], "SENT")
+                self.assertEqual(len(sent), 1)
+                combined = process_live_evidence_results(
+                    [a(), b()], "sample-program", program=program)
+                self.assertEqual(combined["validated"], 2)
+                self.assertEqual(combined["email_status"], "SENT")
+                self.assertEqual(len(sent), 2)
+                self.assertIn("Finding B proof", sent[1][1])
+                self.assertNotIn("Finding A proof", sent[1][1])
+                reversed_batch = process_live_evidence_results(
+                    [b(), a()], "sample-program", program=program)
+                self.assertEqual(reversed_batch["email_status"], "SENT")
+                self.assertEqual(len(sent), 2)
+                mixed = process_live_evidence_results(
+                    [a(), b(), a()], "sample-program", program=program)
+                self.assertEqual(mixed["email_status"], "SENT")
+                self.assertEqual(len(sent), 2)
+            finally:
+                for started in patches:
+                    started.stop()
+
+    def test_batch_composition_uncertain_finding_stays_quarantined(self):
+        # A hits SMTP UNCERTAIN; when B later arrives alongside A, only B is
+        # emailed and the overall state remains UNCERTAIN. A alone never
+        # resends.
+        from hunter350.alerts import SMTPDeliveryUncertain
+
+        calls = []
+        state = {"uncertain": True}
+
+        def sender(body, subject):
+            calls.append((subject, body))
+            if state["uncertain"]:
+                raise SMTPDeliveryUncertain("disconnected mid-send")
+
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(directory, sender)
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+
+                def row(title, target):
+                    return self._genuine_ssrf_row(
+                        self._genuine_ssrf_package(title=title, target=target))
+
+                a = lambda: row("Finding A proof", "https://app.example/api/a")
+                b = lambda: row("Finding B proof", "https://app.example/api/b")
+                first = process_live_evidence_results([a()], "sample-program", program=program)
+                self.assertEqual(first["email_status"], "UNCERTAIN")
+                self.assertFalse(first["email_sent"])
+                self.assertEqual(len(calls), 1)
+                state["uncertain"] = False
+                combined = process_live_evidence_results(
+                    [a(), b()], "sample-program", program=program)
+                self.assertEqual(combined["validated"], 2)
+                self.assertEqual(combined["email_status"], "UNCERTAIN")
+                self.assertFalse(combined["email_sent"])
+                self.assertEqual(len(calls), 2)
+                self.assertIn("Finding B proof", calls[1][1])
+                self.assertNotIn("Finding A proof", calls[1][1])
+                alone = process_live_evidence_results([a()], "sample-program", program=program)
+                self.assertEqual(alone["email_status"], "UNCERTAIN")
+                self.assertEqual(len(calls), 2)
+            finally:
+                for started in patches:
+                    started.stop()
+
+    def test_manual_batch_composition_change_does_not_resend_finding(self):
+        sent = []
+        scope = {"id": "scope-a", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "max_severity": "critical", "reference": "scope-a"}}
+        good = {"handle": "sample-program", "policy": "Automated security testing is permitted.",
+                "research_eligible": True, "url": "https://example.test/program"}
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            package_path = base / "package.json"
+            env = {"HUNTER350_RESEARCH_STATE": str(base / "research.json"),
+                   "HUNTER350_EMAIL_OUTBOX_PATH": str(base / "outbox.sqlite3")}
+            patches = [
+                patch.dict(os.environ, env),
+                patch("hunter350.evidence_pipeline.ResearchMemory",
+                      return_value=self._stable_memory()),
+                patch("hunter350.evidence_pipeline.fetch_program_details", return_value=good),
+                patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]),
+                patch("hunter350.alerts._send_detailed_report_now",
+                      side_effect=lambda body, subject: sent.append((subject, body))),
+            ]
+            for started in patches:
+                started.start()
+            try:
+                def write(packages):
+                    package_path.write_text(
+                        json.dumps({"packages": packages}), encoding="utf-8")
+
+                pkg_a = self._genuine_ssrf_package(
+                    title="Manual A proof", target="https://app.example/api/a")
+                pkg_b = self._genuine_ssrf_package(
+                    title="Manual B proof", target="https://app.example/api/b")
+                write([pkg_a])
+                self.assertEqual(process_evidence_package(str(package_path)), 1)
+                self.assertEqual(len(sent), 1)
+                write([pkg_a])
+                self.assertEqual(process_evidence_package(str(package_path)), 1)
+                self.assertEqual(len(sent), 1)
+                write([pkg_a, pkg_b])
+                self.assertEqual(process_evidence_package(str(package_path)), 2)
+                self.assertEqual(len(sent), 2)
+                self.assertIn("Manual B proof", sent[1][1])
+                self.assertNotIn("Manual A proof", sent[1][1])
+                write([pkg_b, pkg_a])
+                self.assertEqual(process_evidence_package(str(package_path)), 2)
+                self.assertEqual(len(sent), 2)
+            finally:
+                for started in patches:
+                    started.stop()
 
 
 if __name__ == "__main__":

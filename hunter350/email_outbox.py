@@ -41,17 +41,23 @@ def _connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout=20000")
         connection.execute("""
-            CREATE TABLE IF NOT EXISTS report_emails (
-                idempotency_key TEXT PRIMARY KEY,
-                subject TEXT NOT NULL,
-                body TEXT NOT NULL,
-                state TEXT NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                next_attempt_at REAL NOT NULL DEFAULT 0,
-                lease_until REAL NOT NULL DEFAULT 0,
-                last_error_type TEXT NOT NULL DEFAULT ''
+                CREATE TABLE IF NOT EXISTS report_emails (
+                    idempotency_key TEXT PRIMARY KEY,
+                    subject TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    next_attempt_at REAL NOT NULL DEFAULT 0,
+                    lease_until REAL NOT NULL DEFAULT 0,
+                    last_error_type TEXT NOT NULL DEFAULT ''
+                )
+            """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS report_finding_dedupe (
+                finding_key TEXT PRIMARY KEY,
+                report_key TEXT NOT NULL
             )
         """)
         try:
@@ -84,6 +90,7 @@ def enqueue_report(
     *,
     path: str | os.PathLike[str] | None = None,
     idempotency_key: str | None = None,
+    finding_keys=(),
 ) -> str:
     """Persist one sanitized report; identical content is inserted only once.
 
@@ -113,9 +120,46 @@ def enqueue_report(
                    VALUES (?, ?, ?, 'PENDING', 0, ?, ?)""",
                 (key, subject_text, body_text, now, now),
             )
+            # Index each finding in this report so a later batch containing
+            # an already-queued finding plus a new one cannot re-email the
+            # already-queued finding merely because the batch key changed.
+            for finding_key in finding_keys or ():
+                cleaned = str(finding_key or "").strip()[:256]
+                if cleaned:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO report_finding_dedupe"
+                        " (finding_key, report_key) VALUES (?, ?)",
+                        (cleaned, key),
+                    )
     except sqlite3.Error as exc:
         raise EmailOutboxError("Report email could not be queued safely.") from exc
     return key
+
+
+def report_finding_status(
+    finding_key: str,
+    *,
+    path: str | os.PathLike[str] | None = None,
+) -> dict | None:
+    """Return the durable state of the report containing one finding, if any."""
+    try:
+        with _connection(path) as connection:
+            row = connection.execute(
+                """SELECT r.state, r.last_error_type, d.report_key
+                   FROM report_finding_dedupe d
+                   JOIN report_emails r ON r.idempotency_key = d.report_key
+                   WHERE d.finding_key = ?""",
+                (str(finding_key or "")[:256],),
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise EmailOutboxError("Email outbox finding status could not be read.") from exc
+    if row is None:
+        return None
+    return {
+        "state": str(row["state"]),
+        "last_error_type": str(row["last_error_type"] or ""),
+        "idempotency_key": str(row["report_key"]),
+    }
 
 
 def report_status(
@@ -332,8 +376,10 @@ def queue_and_deliver(
     *,
     path: str | os.PathLike[str] | None = None,
     idempotency_key: str | None = None,
+    finding_keys=(),
 ) -> dict:
     """Persist before sending, then return the durable state for this exact report."""
-    key = enqueue_report(subject, body, path=path, idempotency_key=idempotency_key)
+    key = enqueue_report(subject, body, path=path, idempotency_key=idempotency_key,
+                         finding_keys=finding_keys)
     deliver_pending(path=path)
     return report_status(key, path=path)
