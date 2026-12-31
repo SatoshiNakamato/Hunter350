@@ -30,6 +30,8 @@ from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .lead_research import followup_scan_result, lead_chain_tasks
+from .log_context import emit as emit_log
+from .log_context import set_fields as set_log_fields
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import activity_policy_allows, automation_policy_status
 from .program_library import (
@@ -2798,7 +2800,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             cycle_complete=bool(page_done and coverage.get("cycle_complete") is True),
         )
     memory.record_program(
-        selected, research_disposition, len(scan_result.get("scanned", []))
+        selected, research_disposition, len(scan_result.get("scanned", [])),
+        preserve_failure_backoff=coverage_status != "IN_SCOPE_COVERAGE_COMPLETE",
     )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
@@ -2811,38 +2814,43 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         "approved_chain_edges_proven": len(chain_edge_assessment.get("proven_edges", [])),
         "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
     })
-    memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
-        "scan_status": final_status,
-        "target_requests": recon_requests + browser_requests + live_requests
-            + int(ssrf_chain_validation.get("checks_run", 0) or 0),
-        "scope_coverage": scan_result.get("scope_coverage", {}),
-        "validated_reports": validated_report_count,
-        "chains_candidate_count": len(chain_plans),
-        "research_disposition": research_disposition,
-        "coverage_status": coverage_status,
-        "scope_cycle_complete": scope_cycle_complete,
-        "ai_triage_complete": ai_triage_complete,
-        "chain_research_complete": chain_research_complete,
-        "live_validation_complete": live_validation_complete,
-        "surface_inventory_complete": surface_inventory_complete,
-        "surface_work_cycle_complete": surface_work_cycle_complete,
-        "browser_inventory_complete": browser_inventory_complete,
-        "browser_work_cycle_complete": browser_work_cycle_complete,
-        "ai_work_cycle_complete": ai_work_cycle_complete,
-        "adaptive_browser_complete": adaptive_browser_complete,
-        "candidate_class_count": len(candidate_classes),
-        "fixture_only_candidate_classes": fixture_only_candidate_classes,
-        "class_coverage_complete": class_coverage_complete,
-        "fixture_validation_complete": fixture_validation_complete,
-        "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
-        "chain_hypotheses_processed": int((chain_queue or {}).get("hypotheses_processed", 0) or 0),
-        "chain_hypotheses_total": int((chain_queue or {}).get("total_hypotheses", 0) or 0),
-        "chain_component_cursor_complete": chain_execution.get("cycle_complete") is True,
-        "chain_component_inventory_count": int(chain_execution.get("candidate_components", 0) or 0),
-        "chain_edge_fixture_complete": chain_edge_fixture_complete,
-        "ssrf_chain_validation_complete": ssrf_chain_validation.get("coverage_complete") is True,
-        "ssrf_fetcher_candidates": int(ssrf_chain_validation.get("candidate_fetchers", 0) or 0),
-    })
+    memory.record_checkpoint(
+        handle,
+        "PROGRAM_COMPLETED" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
+        else "PROGRAM_CYCLE_INCOMPLETE",
+        {
+            "scan_status": final_status,
+            "target_requests": recon_requests + browser_requests + live_requests
+                + int(ssrf_chain_validation.get("checks_run", 0) or 0),
+            "scope_coverage": scan_result.get("scope_coverage", {}),
+            "validated_reports": validated_report_count,
+            "chains_candidate_count": len(chain_plans),
+            "research_disposition": research_disposition,
+            "coverage_status": coverage_status,
+            "scope_cycle_complete": scope_cycle_complete,
+            "ai_triage_complete": ai_triage_complete,
+            "chain_research_complete": chain_research_complete,
+            "live_validation_complete": live_validation_complete,
+            "surface_inventory_complete": surface_inventory_complete,
+            "surface_work_cycle_complete": surface_work_cycle_complete,
+            "browser_inventory_complete": browser_inventory_complete,
+            "browser_work_cycle_complete": browser_work_cycle_complete,
+            "ai_work_cycle_complete": ai_work_cycle_complete,
+            "adaptive_browser_complete": adaptive_browser_complete,
+            "candidate_class_count": len(candidate_classes),
+            "fixture_only_candidate_classes": fixture_only_candidate_classes,
+            "class_coverage_complete": class_coverage_complete,
+            "fixture_validation_complete": fixture_validation_complete,
+            "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
+            "chain_hypotheses_processed": int((chain_queue or {}).get("hypotheses_processed", 0) or 0),
+            "chain_hypotheses_total": int((chain_queue or {}).get("total_hypotheses", 0) or 0),
+            "chain_component_cursor_complete": chain_execution.get("cycle_complete") is True,
+            "chain_component_inventory_count": int(chain_execution.get("candidate_components", 0) or 0),
+            "chain_edge_fixture_complete": chain_edge_fixture_complete,
+            "ssrf_chain_validation_complete": ssrf_chain_validation.get("coverage_complete") is True,
+            "ssrf_fetcher_candidates": int(ssrf_chain_validation.get("candidate_fetchers", 0) or 0),
+        },
+    )
     if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE" and coverage.get("scope_digest"):
         eligible_targets = int(coverage.get("total_eligible_targets", 0) or 0)
         no_findings = research_disposition == "NO_REPORTABLE_FINDING" and eligible_targets > 0
@@ -3197,6 +3205,16 @@ MAX_PROGRAMS_PER_CYCLE = 1
 MAX_SCOPE_ASSETS_PER_CYCLE = 5
 
 
+def _program_outcome_failed(outcome: dict) -> bool:
+    """A research operation is successful only after complete or explicit no-finding coverage."""
+    coverage = outcome.get("coverage_status")
+    return (
+        outcome.get("status") != "PROCESSED"
+        or (coverage is not None and coverage != "IN_SCOPE_COVERAGE_COMPLETE")
+        or outcome.get("disposition") == "RESEARCH_INCOMPLETE_NO_CONCLUSION"
+    )
+
+
 def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
     """Select one due program per cycle in persisted rotating order.
 
@@ -3211,9 +3229,16 @@ def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[
         str(row.get("handle") or "") for row in rotated
         if memory.program_rate_limited(str(row.get("handle") or ""))
     ]
+    retry_info = getattr(memory, "program_retry_info", None)
+    retry_waiting = {
+        str(row.get("handle") or "") for row in rotated
+        if callable(retry_info)
+        and retry_info(str(row.get("handle") or "")).get("retry_pending") is True
+    }
     due = [
         row for row in rotated
         if not memory.program_rate_limited(str(row.get("handle") or ""))
+        and str(row.get("handle") or "") not in retry_waiting
     ]
     return due[:MAX_PROGRAMS_PER_CYCLE], due, rate_limited
 
@@ -3293,13 +3318,18 @@ def run_autonomous_hunt() -> int:
         memory, active_programs,
     )
     selection_reason = "FAIR_ROTATING_DUE_QUEUE"
+    retry_waiting_count = max(0, len(active_programs) - len(due) - len(rate_limited_handles))
     if not due:
         if not active_programs and completed_program_count and not completion_recheck_deferred:
             waiting_status = "ALL_CONFIGURED_PROGRAMS_COMPLETED"
         elif not active_programs and completion_recheck_deferred:
             waiting_status = "COMPLETED_PROGRAM_SCOPE_RECHECK_DEFERRED"
+        elif rate_limited_handles:
+            waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT"
+        elif retry_waiting_count:
+            waiting_status = "WAITING_FOR_RESEARCH_RETRY"
         else:
-            waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_DUE_RESEARCH_PROGRAMS"
+            waiting_status = "NO_DUE_RESEARCH_PROGRAMS"
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
@@ -3307,6 +3337,7 @@ def run_autonomous_hunt() -> int:
             "completed_programs": completed_program_count,
             "completion_scope_rechecks_deferred": completion_recheck_deferred,
             "rate_limited_programs": len(rate_limited_handles),
+            "research_retry_programs": retry_waiting_count,
             "target_requests": 0, "external_submissions": 0,
         })
         if waiting_status == "ALL_CONFIGURED_PROGRAMS_COMPLETED":
@@ -3320,9 +3351,18 @@ def run_autonomous_hunt() -> int:
             print("Completed program scope could not be refreshed; target scans remain paused until a safe recheck succeeds.", flush=True)
         elif rate_limited_handles:
             print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
+        elif retry_waiting_count:
+            emit_log("program_retries_waiting", program_count=retry_waiting_count)
         else:
             print("No due research programs; no targets contacted.")
-        return 0
+        deferred = bool(rate_limited_handles or retry_waiting_count)
+        emit_log(
+            "research_cycle_deferred" if deferred else "research_cycle_idle",
+            cycle_status="DEFERRED" if deferred else "IDLE",
+            retry_waiting_programs=retry_waiting_count,
+            server_rate_limited_programs=len(rate_limited_handles),
+        )
+        return 2 if deferred else 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
@@ -3349,6 +3389,8 @@ def run_autonomous_hunt() -> int:
         # Persist before processing: an interrupted attempt advances
         # the queue, so the same first batch cannot starve every later program.
         selected_handle = str(selected.get("handle") or "")
+        set_log_fields(program_handle=selected_handle or "unknown")
+        emit_log("program_research_started", sequence_number=programs.index(selected) + 1)
         memory.mark_program_attempted(selected_handle)
         memory.set_program_queue_cursor(selected_handle)
         sequence_number = programs.index(selected) + 1
@@ -3361,7 +3403,24 @@ def run_autonomous_hunt() -> int:
             outcome = _persist_research_failure_after_unwind(
                 memory, selected, outcome, sequence_number
             )
+        elif outcome.get("status") == "PROCESSED" and _program_outcome_failed(outcome):
+            retry = memory.record_failure(
+                selected, "IncompleteResearchCycle", base_delay_minutes=1,
+                max_delay_minutes=15,
+            )
+            try:
+                memory.save()
+            except Exception as exc:  # noqa: BLE001 - durable checkpoint remains authoritative
+                emit_log("program_retry_persistence_failed", exception_type=type(exc).__name__)
+            outcome = {**outcome, "status": "RETRY_SCHEDULED",
+                       "retry_after_minutes": retry["retry_after_minutes"]}
         outcomes.append(outcome)
+        emit_log(
+            "program_research_finished", status=outcome.get("status", "unknown"),
+            disposition=outcome.get("disposition", "unavailable"),
+            retry_after_minutes=outcome.get("retry_after_minutes", 0),
+        )
+        set_log_fields(program_handle="none")
 
     summary = {
         "discovered_programs": len(programs),
@@ -3373,13 +3432,22 @@ def run_autonomous_hunt() -> int:
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
         "program_batch_limit": MAX_PROGRAMS_PER_CYCLE,
         "scope_asset_batch_limit": MAX_SCOPE_ASSETS_PER_CYCLE,
-        "outcomes": [row["status"] for row in outcomes],
+        "outcomes": [
+            {"program_handle": str(program.get("handle") or "unknown"),
+             "status": row.get("status", "unknown"),
+             "disposition": row.get("disposition", "unavailable")}
+            for program, row in zip(selected_batch, outcomes, strict=True)
+        ],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "external_submissions": 0,
     }
+    cycle_failed = any(_program_outcome_failed(row) for row in outcomes)
     try:
-        memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
+        memory.record_run(
+            "SEQUENTIAL_PROGRAM_BATCH_FAILED" if cycle_failed
+            else "SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary,
+        )
     except (MemoryError, research_memory.MemoryError) as exc:
         error_type, error_at = _release_exception_frames(exc)
         print(
@@ -3387,8 +3455,11 @@ def run_autonomous_hunt() -> int:
             "last durable research checkpoint remains intact; worker continues.",
             flush=True,
         )
-    print(
-        f"Single-program queue cycle complete: {len(selected_batch)}/{len(due)} due programs processed; "
-        f"{summary['remaining_due']} remain for the next cycle."
+    emit_log(
+        "research_cycle_summary", cycle_status="FAILED" if cycle_failed else "SUCCEEDED",
+        selected_program_count=len(selected_batch),
+        failed_program_count=sum(_program_outcome_failed(row) for row in outcomes),
+        program_outcomes=summary["outcomes"],
+        remaining_due=summary["remaining_due"],
     )
-    return 0
+    return 1 if cycle_failed else 0

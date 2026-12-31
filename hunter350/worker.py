@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,9 @@ from .branding import AGENT_NAME
 from .browser import browser_runtime_preflight
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
+from .deployment_provenance import deployment_identity
+from .log_context import emit as emit_log
+from .log_context import set_fields as set_log_fields
 from .program_library import ProgramLibraryError
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .research_memory import MemoryError as ResearchMemoryError
@@ -62,11 +66,8 @@ def _acquire_worker_lock():
 
 
 def _runtime_build_identity() -> dict:
-    """Fingerprint the code actually loaded by this container for deployment diagnosis."""
-    revision = next((os.getenv(name, "").strip() for name in (
-        "HUNTER350_BUILD_REVISION", "NORTHFLANK_GIT_COMMIT_SHA",
-        "SOURCE_COMMIT", "GIT_COMMIT", "GITHUB_SHA", "VCS_REF",
-    ) if os.getenv(name, "").strip()), "")
+    """Combine validated image-build labels, platform metadata, and code fingerprint."""
+    identity = deployment_identity()
     digest = hashlib.sha256()
     module_paths = sorted(Path(__file__).parent.glob("*.py"), key=lambda path: path.name)
     for path in module_paths:
@@ -76,7 +77,7 @@ def _runtime_build_identity() -> dict:
         except OSError:
             digest.update(b"UNREADABLE")
     return {
-        "revision": revision[:80] if revision else "not-provided-by-platform",
+        **identity,
         "source_sha256": digest.hexdigest(),
         "python_module_count": len(module_paths),
         "python": sys.version.split()[0],
@@ -532,6 +533,8 @@ def run_worker(
     quota_delay = 0
     state_recovery_delay = 0
     program_library_delay = 0
+    cycle_failure_count = 0
+    boot_id = uuid.uuid4().hex
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -562,13 +565,16 @@ def run_worker(
         _mark_worker_progress()
         heartbeat_thread.start()
         identity = _runtime_build_identity()
-        print(
-            "Hotd0g (Hunter350) runtime identity: "
-            f"revision={identity['revision']}; source_sha256={identity['source_sha256']}; "
-            f"python={identity['python']}.",
-            flush=True,
+        set_log_fields(
+            deployment_revision=identity["revision"], boot_id=boot_id,
+            cycle_id="startup", program_handle="none",
         )
-        print(f"Worker scheduler: interval_seconds={interval}; single_instance_lock=HELD; research_concurrency=1; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
+        emit_log("worker_startup_identity", **identity, boot_id=boot_id)
+        emit_log(
+            "worker_scheduler_ready", interval_seconds=interval,
+            single_instance_lock="HELD", research_concurrency=1,
+            heartbeat_path=os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"),
+        )
         try:
             pressure = memory_snapshot()
             events = pressure.get("memory_events", {})
@@ -597,18 +603,34 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
+            cycle_id = f"{boot_id}:{cycles:06d}"
+            set_log_fields(cycle_id=cycle_id, program_handle="none")
             _mark_worker_progress()
-            print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
+            emit_log("research_cycle_started", cycle_number=cycles, queue_enabled=True)
             quota_limited = False
+            cycle_failed = False
+            cycle_deferred = False
             state_recovery_failed = False
             program_library_failed = False
             try:
                 result = hunt_fn()
                 _mark_worker_progress()
-                state_recovery_delay = 0
-                program_library_delay = 0
-                print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
+                cycle_deferred = result == 2
+                cycle_failed = result not in {0, 2}
+                if not cycle_failed:
+                    state_recovery_delay = 0
+                    program_library_delay = 0
+                    cycle_failure_count = 0
+                else:
+                    cycle_failure_count += 1
+                emit_log(
+                    "research_cycle_finished", cycle_number=cycles,
+                    cycle_status=("FAILED" if cycle_failed else "DEFERRED" if cycle_deferred else "SUCCEEDED"),
+                    exit_status=result,
+                )
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                cycle_failed = True
+                cycle_failure_count += 1
                 program_library_failed = isinstance(exc, ProgramLibraryError)
                 # Manual program-library failures use the short discovery retry
                 # window, not the much longer AI/provider quota cooldown.
@@ -617,8 +639,11 @@ def run_worker(
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
                 _mark_worker_progress()
-                print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
-                      f"error_at={_exception_location(exc)}{suffix}.", flush=True)
+                emit_log(
+                    "research_cycle_failed", cycle_number=cycles,
+                    exception_type=type(exc).__name__, error_at=_exception_location(exc),
+                    detail=suffix.lstrip("; ") or "unavailable",
+                )
             try:
                 reclaimed = release_process_memory()
                 _mark_worker_progress()
@@ -669,6 +694,15 @@ def run_worker(
                     "no stale policy or scope was substituted.",
                     flush=True,
                 )
+            elif cycle_deferred:
+                wait_for = max(interval, 300)
+                emit_log("research_cycle_recheck_scheduled", retry_in_seconds=wait_for)
+            elif cycle_failed:
+                wait_for = min(900, max(interval, 60 * (2 ** min(cycle_failure_count - 1, 4))))
+                emit_log(
+                    "research_cycle_retry_scheduled", consecutive_failures=cycle_failure_count,
+                    retry_in_seconds=wait_for,
+                )
             else:
                 quota_delay = 0
                 state_recovery_delay = 0
@@ -694,4 +728,4 @@ def run_worker(
             signal.signal(sig, handler)
         if worker_lock is not None:
             worker_lock.close()
-    return 0
+    return 1 if cycle_failure_count else 0
