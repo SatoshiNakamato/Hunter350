@@ -81,8 +81,11 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = Request(url, method="GET", headers=headers)
-    opener = safe_https_opener(url, _NoRedirect())
     try:
+        # Opener construction performs DNS preflight/pinning; it must stay
+        # inside this handler or resolver URLErrors escape as raw URLError
+        # instead of the documented ValidationError below.
+        opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=10) as response:
             status = response.status
             headers = response.headers

@@ -337,10 +337,23 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
 
 
 class _DiagnosticOpenerDirector(OpenerDirector):
+    def __init__(self, *, emit_http_errors: bool = True):
+        super().__init__()
+        self._emit_http_errors = emit_http_errors
+
     def open(self, fullurl, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
         try:
             return super().open(fullurl, data=data, timeout=timeout)
-        except (HTTPError, URLError, OSError, TimeoutError, ssl.SSLError) as exc:
+        except HTTPError as exc:
+            # An HTTP response is not a transport failure. Callers that
+            # convert HTTPError into a normal return value (the encrypted
+            # state repository, where 404 is the missing-object sentinel)
+            # opt out so expected statuses do not masquerade as failures.
+            if self._emit_http_errors:
+                from .log_context import emit
+                emit("transport_failure", phase="http_request", **transport_error_fields(exc))
+            raise
+        except (URLError, OSError, TimeoutError, ssl.SSLError) as exc:
             from .log_context import emit
             emit("transport_failure", phase="http_request", **transport_error_fields(exc))
             raise
@@ -436,8 +449,13 @@ class _PinnedHTTPSHandler(HTTPSHandler):
         )
 
 
-def safe_https_opener(url: str, *handlers):
-    """Build a no-proxy, DNS-pinned HTTP(S) opener for one public host."""
+def safe_https_opener(url: str, *handlers, emit_http_errors: bool = True):
+    """Build a no-proxy, DNS-pinned HTTP(S) opener for one public host.
+
+    ``emit_http_errors=False`` suppresses transport_failure logs for HTTP
+    responses only (genuine DNS/TLS/connection failures still emit); use it
+    only where the caller handles every HTTP status as a normal result.
+    """
     host, pinned_ip, port = resolve_public_https_target(url)
     parsed = urlsplit(url)
     pinned_handler = (
@@ -449,7 +467,7 @@ def safe_https_opener(url: str, *handlers):
     # handlers plus FTP/file/data handlers. A redirect could otherwise escape
     # the one-host DNS pin. Register only the handlers needed for urllib's
     # response/error processing and this pinned scheme.
-    opener = _DiagnosticOpenerDirector()
+    opener = _DiagnosticOpenerDirector(emit_http_errors=emit_http_errors)
     for handler in (
         HTTPDefaultErrorHandler(),
         HTTPErrorProcessor(),

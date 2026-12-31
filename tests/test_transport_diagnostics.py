@@ -26,6 +26,51 @@ class TransportDiagnosticTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(transport_error_fields(exc)["error_class"], expected)
 
+    def test_http_error_diagnostics_can_be_suppressed_for_handled_responses(self):
+        # The encrypted state repository converts every HTTP status into a
+        # normal return value (404 is its missing-object sentinel), so a
+        # transport_failure line for each expected 404 is pure log noise:
+        # three appear per backup publish. Callers that handle HTTP
+        # responses themselves must be able to opt out, while genuine
+        # transport failures (no HTTP response) still emit.
+        from hunter350.safe_http import _DiagnosticOpenerDirector
+
+        def always_http_error(*_a, **_k):
+            raise HTTPError(
+                "https://secret.invalid/state/manifest.json?ref=main",
+                404, "Not Found", {}, io.BytesIO(b"{}"),
+            )
+
+        opener = _DiagnosticOpenerDirector(emit_http_errors=False)
+        opener._open = always_http_error
+        output = io.StringIO()
+        with bind(deployment_revision="a" * 40, boot_id="boot-1",
+                  cycle_id="boot-1:000001", program_handle="none"), \
+                redirect_stdout(output), self.assertRaises(HTTPError):
+            opener.open("https://secret.invalid/state/manifest.json?ref=main")
+        self.assertNotIn("transport_failure", output.getvalue())
+
+        # Default behavior is unchanged: HTTPError diagnostics still emit.
+        default_opener = _DiagnosticOpenerDirector()
+        default_opener._open = always_http_error
+        output = io.StringIO()
+        with bind(deployment_revision="a" * 40, boot_id="boot-1",
+                  cycle_id="boot-1:000001", program_handle="none"), \
+                redirect_stdout(output), self.assertRaises(HTTPError):
+            default_opener.open("https://secret.invalid/state/manifest.json?ref=main")
+        self.assertIn('"http_status":404', output.getvalue())
+
+        # URLError diagnostics are unaffected by the HTTP-only opt-out.
+        opener._open = lambda *_a, **_k: (_ for _ in ()).throw(
+            URLError(socket.gaierror(socket.EAI_NONAME, "secret.example"))
+        )
+        output = io.StringIO()
+        with bind(deployment_revision="a" * 40, boot_id="boot-1",
+                  cycle_id="boot-1:000001", program_handle="none"), \
+                redirect_stdout(output), self.assertRaises(URLError):
+            opener.open("https://secret.example/private")
+        self.assertIn('"error_class":"dns"', output.getvalue())
+
     def test_transport_event_has_cycle_correlation_without_sensitive_strings(self):
         from hunter350.safe_http import _DiagnosticOpenerDirector
 
