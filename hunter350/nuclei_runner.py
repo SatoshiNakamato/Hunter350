@@ -155,7 +155,7 @@ def _sanitize_template_update_diagnostic(*parts: object) -> str:
     )
     lines = []
     for line in raw.splitlines():
-        collapsed = " ".join("".join(ch if ch >= " " else " " for ch in line).split())
+        collapsed = " ".join("".join(max(ch, " ") for ch in line).split())
         if collapsed:
             lines.append(collapsed)
     interesting = [
@@ -319,12 +319,14 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         # Permit a literal private address only when the exact URL itself is
         # an eligible structured-scope asset. Never resolve arbitrary hostnames
         # into private space, and exclude loopback/link-local/reserved ranges.
-        if host_ip is not None and not host_ip.is_global:
-            if (asset.asset_type != "URL" or not host_ip.is_private
-                    or host_ip.is_loopback or host_ip.is_link_local
-                    or host_ip.is_multicast or host_ip.is_unspecified
-                    or host_ip.is_reserved):
-                continue
+        if (
+            host_ip is not None and not host_ip.is_global
+            and (asset.asset_type != "URL" or not host_ip.is_private
+                 or host_ip.is_loopback or host_ip.is_link_local
+                 or host_ip.is_multicast or host_ip.is_unspecified
+                 or host_ip.is_reserved)
+        ):
+            continue
         key = (url, scope_ref)
         if key in seen:
             continue
@@ -604,9 +606,11 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 document.get("payloads") is not None or request.get("fuzzing") is not None
             ):
                 return False
-            if document.get("payloads") is not None or request.get("fuzzing") is not None:
-                if not _validate_template_fuzzing(document, request, method, path):
-                    return False
+            if (
+                (document.get("payloads") is not None or request.get("fuzzing") is not None)
+                and not _validate_template_fuzzing(document, request, method, path)
+            ):
+                return False
             host_value = request.get("host")
             if host_value is not None:
                 host_values = host_value if isinstance(host_value, list) else [host_value]
@@ -676,10 +680,10 @@ def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
     for document in documents:
         if not isinstance(document, dict):
             return "invalid_document"
-        if any(key in document for key in {
+        if any(key in document for key in (
             "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
             "websocket", "whois", "workflows", "workflow",
-        }):
+        )):
             return "non_http_protocol"
         if document.get("self-contained") is True or document.get("unsafe") is True:
             return "explicitly_unsafe"

@@ -1265,7 +1265,7 @@ class ResearchMemory:
         supplied_deadline = str(raw.get("retry_after_until") or "").strip()
         if supplied_deadline:
             try:
-                parsed_deadline = datetime.fromisoformat(supplied_deadline.replace("Z", "+00:00"))
+                parsed_deadline = datetime.fromisoformat(supplied_deadline)
                 if parsed_deadline.tzinfo is None:
                     parsed_deadline = parsed_deadline.replace(tzinfo=UTC)
                 remaining = (parsed_deadline - now).total_seconds()

@@ -18,7 +18,10 @@ Three autonomous self-improvement capabilities directed by the operator:
 from __future__ import annotations
 
 import hashlib
+import logging
 from urllib.parse import urlsplit
+
+_LOG = logging.getLogger(__name__)
 
 MAX_AUTO_TIPS_PER_CYCLE = 3
 MAX_AUTO_TIPS_PER_PROGRAM = 40
@@ -124,8 +127,8 @@ def watch_scope_changes(memory, handle: str, *, fetch_scopes=None,
                         f"scope watch: new in-scope asset {asset_id}",
                         program=handle, disposition="SCOPE_ADDED")
                 store.record_anomaly(summary, program=handle, disposition="SCOPE_CHANGED")
-            except Exception:  # noqa: BLE001 - anomaly ledger is best-effort
-                pass
+            except Exception as exc:  # noqa: BLE001 - anomaly ledger is best-effort
+                _LOG.warning("Scope change persisted but anomaly ledger failed: error_type=%s", type(exc).__name__)
             return {"changed": True, "added": added[:10], "removed": removed[:10],
                     "reinstructed": reinstructed[:10], "policy_changed": policy_changed,
                     "summary": summary}
@@ -207,8 +210,8 @@ def coverage_heatmap(memory, handle: str, inventory: dict | None = None) -> dict
         history.append({"at": _stamp(), **{k: coverage[k] for k in ("endpoints", "tested", "coverage_pct")}})
         memory.state["coverage_history"][handle] = history[-60:]
         memory.save()
-    except Exception:  # noqa: BLE001 - history is best-effort
-        pass
+    except Exception as exc:  # noqa: BLE001 - history is best-effort
+        _LOG.warning("Coverage history was not persisted: error_type=%s", type(exc).__name__)
     return coverage
 
 

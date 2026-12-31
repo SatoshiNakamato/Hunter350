@@ -674,7 +674,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             outcomes[label] = "ALREADY_CREATED"
             created_at = str(previous.get("created_at") or "")
             try:
-                created_time = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                created_time = datetime.fromisoformat(created_at)
                 age = max(0.0, (datetime.now(UTC) - created_time).total_seconds())
             except (TypeError, ValueError):
                 age = 0.0

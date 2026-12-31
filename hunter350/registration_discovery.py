@@ -48,7 +48,7 @@ CONVENTIONAL_LOGIN_PATHS = (
     "/api/v1/tokens", "/api/token", "/oauth/token", "/api/v1/oauth/token",
 )
 _IDENTITY_FIELD_HINTS = ("username", "user_name", "email", "password", "password_confirmation", "name")
-_REGISTRATION_TERM = re.compile(r"regist|sign.?up|create.?(user|account)|/users|/accounts|register", re.I)
+_REGISTRATION_TERM = re.compile(r"regist|sign.?up|create.?(user|account)|/users|/accounts|register", re.IGNORECASE)
 _MAX_DOCUMENT_BYTES = 400_000
 
 
@@ -148,14 +148,14 @@ def _openapi_registration_endpoints(document: object, origin: str) -> list[dict]
             if isinstance(schema, dict):
                 props = schema.get("properties")
                 if isinstance(props, dict):
-                    fields = [str(k) for k in props.keys()][:20]
+                    fields = [str(k) for k in props][:20]
                 elif str(schema.get("$ref") or ""):
                     refs = document.get("components", {}).get("schemas", {}) \
                         if isinstance(document.get("components"), dict) else {}
                     ref_name = str(schema["$ref"]).rstrip("/").split("/")[-1]
                     ref_schema = refs.get(ref_name)
                     if isinstance(ref_schema, dict) and isinstance(ref_schema.get("properties"), dict):
-                        fields = [str(k) for k in ref_schema["properties"].keys()][:20]
+                        fields = [str(k) for k in ref_schema["properties"]][:20]
                 required = schema.get("required")
                 if isinstance(required, list):
                     required_names = {str(x) for x in required[:20]}
@@ -177,7 +177,7 @@ def _field_hints_from_error(raw: bytes) -> list[str]:
     if isinstance(document, dict):
         for value in document.values():
             if isinstance(value, dict):
-                hints.update(str(k).lower() for k in value.keys()
+                hints.update(str(k).lower() for k in value
                              if str(k).lower() in _IDENTITY_FIELD_HINTS)
             if isinstance(value, list):
                 for item in value[:20]:
@@ -557,5 +557,5 @@ def probe_verification_enforcement(login_endpoint: str, username: str, password:
 def _looks_authenticated(document: object) -> bool:
     if not isinstance(document, dict):
         return False
-    keys = {str(k).lower() for k in document.keys()}
+    keys = {str(k).lower() for k in document}
     return bool(keys & {"session", "session_token", "authenticated", "user", "user_id", "account_id"})

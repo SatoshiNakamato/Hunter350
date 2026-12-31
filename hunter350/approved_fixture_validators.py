@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import socket
@@ -24,6 +25,8 @@ from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope import target_url as scope_target_url
 from .scope_guard import ScopeAuthorizationGuard
+
+_LOG = logging.getLogger(__name__)
 
 ADAPTER_ID = "approved_class_fixture.v1"
 ACK_VALUE = "I_OWN_OR_HAVE_WRITTEN_PERMISSION"
@@ -156,7 +159,8 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
         try:
             subject = scope_target_url(asset)
         # Malformed scope assets are skipped; they must never widen active scope.
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - malformed scope must fail closed
+            _LOG.warning("Skipping malformed approved-fixture scope asset: error_type=%s", type(exc).__name__)
             continue
         if not url_is_in_scope(subject, asset):
             continue

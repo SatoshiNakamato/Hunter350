@@ -351,9 +351,12 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     scripts: list[str] = []
     for raw in parser.scripts:
         item = _safe_candidate(raw, seed_url, asset)
-        if item and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path):
-            if item not in scripts:
-                scripts.append(item)
+        if (
+            item
+            and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path)
+            and item not in scripts
+        ):
+            scripts.append(item)
     inventory_material = {
         "seed": seed_url,
         "scripts": sorted(scripts),
