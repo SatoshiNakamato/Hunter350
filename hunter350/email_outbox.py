@@ -83,6 +83,13 @@ def _connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         """)
         if not dedupe_existed:
             _backfill_finding_dedupe(connection)
+        elif connection.execute(
+            "SELECT 1 FROM report_finding_dedupe LIMIT 1"
+        ).fetchone() is None:
+            # Intermediate deploys may have created the (still empty) table
+            # before any finding was indexed; rows queued earlier must
+            # still gain their index entries on the next connect.
+            _backfill_finding_dedupe(connection)
         try:
             os.chmod(target, 0o600)
         except OSError:
@@ -102,8 +109,9 @@ def _backfill_finding_dedupe(connection) -> None:
 
     Pipeline report bodies cite each finding's provenance event hash, so a
     pre-existing row can be indexed after the fact and the documented
-    one-time replay window closed. Idempotent (INSERT OR IGNORE) and only
-    run when the dedupe table is first created.
+    one-time replay window closed. Idempotent (INSERT OR IGNORE); run when
+    the dedupe table is first created, and again while it is still empty
+    (an intermediate deploy may have created it before indexing).
     """
     rows = connection.execute(
         "SELECT idempotency_key, body FROM report_emails").fetchall()

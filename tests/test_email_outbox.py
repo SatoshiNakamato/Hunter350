@@ -132,6 +132,49 @@ class EmailOutboxTests(unittest.TestCase):
                            idempotency_key="new-key", finding_keys=[event_hash])
         self.assertEqual(outbox_summary(path=db_path)["sent"], 1)
 
+    def test_migration_backfills_when_dedupe_table_exists_but_empty(self):
+        # Intermediate case: an earlier deploy created the dedupe table
+        # (still empty) while report rows from before the index existed.
+        # The next connect must backfill those rows too.
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "intermediate-outbox.sqlite3"
+        connection = sqlite3.connect(str(db_path))
+        connection.execute(
+            """CREATE TABLE report_emails (
+                   idempotency_key TEXT PRIMARY KEY,
+                   subject TEXT NOT NULL,
+                   body TEXT NOT NULL,
+                   state TEXT NOT NULL,
+                   attempts INTEGER NOT NULL DEFAULT 0,
+                   created_at REAL NOT NULL,
+                   updated_at REAL NOT NULL,
+                   next_attempt_at REAL NOT NULL DEFAULT 0,
+                   lease_until REAL NOT NULL DEFAULT 0,
+                   last_error_type TEXT NOT NULL DEFAULT ''
+               )""")
+        connection.execute(
+            """CREATE TABLE report_finding_dedupe (
+                   finding_key TEXT PRIMARY KEY,
+                   report_key TEXT NOT NULL
+               )""")
+        event_hash = "d" * 64
+        connection.execute(
+            "INSERT INTO report_emails VALUES (?, ?, ?, 'SENT', 1, 0, 0, 0, 0, '')",
+            ("legacy-key-2", "Legacy subject",
+             f"Evidence record: x/y.json\nProvenance event SHA-256: {event_hash}\n"),
+        )
+        connection.commit()
+        connection.close()
+        status = report_finding_status(event_hash, path=db_path)
+        self.assertIsNotNone(status)
+        self.assertEqual(status["state"], "SENT")
+        self.assertEqual(status["idempotency_key"], "legacy-key-2")
+        with self.assertRaises(FindingConflictError):
+            enqueue_report("New subject", "new body", path=db_path,
+                           idempotency_key="new-key-2", finding_keys=[event_hash])
+        self.assertEqual(outbox_summary(path=db_path)["sent"], 1)
+
     def test_transient_pre_send_failure_is_retried_after_backoff(self):
         key = enqueue_report("Finding", "body", path=self.database)
 
