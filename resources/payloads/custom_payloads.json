@@ -36,6 +36,25 @@
       ],
       "status": "manual_review_only",
       "safety": "No credential guessing, account takeover, data extraction, stacked queries, time-delay probes, writes, or production login testing. URL encoding is a transport representation, not a security bypass by itself."
+    },
+    {
+      "id": "json-embedded-html-script-injection-xxx",
+      "class": "cross_site_scripting",
+      "type": "json_embedded_html_script_injection_probe",
+      "source": "operator-supplied",
+      "marker": "xxx={\"html\":\"<script>alert(1)</script>\"}",
+      "encoded_marker": "xxx=%7B%22html%22%3A%22%3Cscript%3Ealert%281%29%3C%2Fscript%3E%22%7D",
+      "expected_observation": "On an isolated, explicitly authorized fixture, determine whether the JSON html field is interpreted as markup and whether script execution occurs in the fixture's isolated browser canary. Reflection or HTML rendering alone is not proof of script execution.",
+      "procedure": "Store and transport as inert test data. Manual review only. Test only in an isolated Hunter350 fixture or a researcher-owned application with explicit permission. Never auto-inject or execute against hCaptcha or another live third-party target. Do not use external callbacks, credential collection, or data access.",
+      "evidence_required": [
+        "authorization_or_fixture_reference",
+        "raw_and_url_encoded_request_pair",
+        "response_content_type",
+        "html_context_and_encoding_analysis",
+        "isolated_canary_execution_record_if_authorized"
+      ],
+      "status": "manual_review_only",
+      "safety": "Contains executable script markup. Must never enter load_safe_live_payloads, be auto-executed by the worker, or be replayed against production targets. URL encoding is only a transport representation and does not establish exploitability."
     }
   ]
 }
