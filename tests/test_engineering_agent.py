@@ -18,14 +18,22 @@ class EngineeringAgentTests(unittest.TestCase):
         with self.assertRaises(agent.EngineeringError):
             agent._json_response('["not", "an object"]')
 
-    def test_allowed_path_accepts_nonprotected_source_and_docs(self):
-        self.assertEqual(
-            agent._allowed_path("hunter350/lead_research.py").name,
-            "lead_research.py",
-        )
+    def test_allowed_path_accepts_ai_writable_source_and_docs(self):
+        from hunter350.protected_modules import AI_WRITABLE_MODULES
+
+        for name in sorted(AI_WRITABLE_MODULES):
+            with self.subTest(name=name):
+                self.assertEqual(agent._allowed_path("hunter350/" + name).name, name)
         self.assertEqual(agent._allowed_path("docs/new-note.md").name, "new-note.md")
         self.assertEqual(agent._allowed_path("research/new-note.json").name, "new-note.json")
         self.assertEqual(agent._allowed_path("research/payloads/xss.txt").name, "xss.txt")
+
+    def test_allowed_path_rejects_unclassified_modules(self):
+        # Modules in neither set (including not-yet-created ones) fail closed
+        # in the engineering route even though they are not on the denylist.
+        for name in ("hunter350/unclassified_new_module.py", "hunter350/future_adapter.py"):
+            with self.subTest(name=name), self.assertRaises(agent.EngineeringError):
+                agent._allowed_path(name)
 
     def test_allowed_path_rejects_protected_and_outside_paths(self):
         for path in (
@@ -68,10 +76,12 @@ class EngineeringAgentTests(unittest.TestCase):
                     self_maintenance.allowed_change("hunter350/" + name, "update")
 
     def test_self_modification_paths_share_the_canonical_protected_module_set(self):
-        from hunter350.protected_modules import PROTECTED_MODULES
+        from hunter350.protected_modules import AI_WRITABLE_MODULES, PROTECTED_MODULES
 
         self.assertEqual(agent.PROTECTED_NAMES, PROTECTED_MODULES)
         self.assertEqual(self_maintenance.PROTECTED, PROTECTED_MODULES)
+        self.assertEqual(agent.AI_WRITABLE_NAMES, AI_WRITABLE_MODULES)
+        self.assertEqual(self_maintenance.AI_WRITABLE, AI_WRITABLE_MODULES)
         for name in ("self_evolution.py", "protected_modules.py", "scope.py",
                      "research_memory.py", "state_repository.py", "skill_execution.py"):
             with self.subTest(name=name):
@@ -79,6 +89,76 @@ class EngineeringAgentTests(unittest.TestCase):
                     agent._allowed_path("hunter350/" + name)
                 with self.assertRaises(self_maintenance.MaintenanceError):
                     self_maintenance.allowed_change("hunter350/" + name, "update")
+
+    def test_provenance_and_log_correlation_boundaries_are_protected(self):
+        for name in ("deployment_provenance.py", "log_context.py"):
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+
+    def test_every_runtime_module_is_explicitly_classified(self):
+        from hunter350.protected_modules import AI_WRITABLE_MODULES, PROTECTED_MODULES
+
+        runtime = {path.name for path in Path("hunter350").glob("*.py")}
+        self.assertEqual(runtime & PROTECTED_MODULES & AI_WRITABLE_MODULES, set())
+        # Adding a module under hunter350/ must fail this integrity check until
+        # a maintainer explicitly classifies it as protected or AI-writable.
+        self.assertEqual(runtime - PROTECTED_MODULES, AI_WRITABLE_MODULES)
+
+    def test_both_self_modification_routes_enforce_the_same_classification(self):
+        from hunter350.protected_modules import AI_WRITABLE_MODULES, PROTECTED_MODULES
+
+        # Writable: accepted by both routes (update of an existing module).
+        for name in sorted(AI_WRITABLE_MODULES):
+            with self.subTest(name=name):
+                self.assertEqual(agent._allowed_path("hunter350/" + name).name, name)
+                self.assertEqual(
+                    self_maintenance.allowed_change("hunter350/" + name, "update").name,
+                    name,
+                )
+        # Protected: rejected by both routes.
+        for name in ("scope.py", "worker.py", "deployment_provenance.py"):
+            self.assertIn(name, PROTECTED_MODULES)
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+        # Unclassified: rejected by both routes for update and create alike.
+        for name in ("unclassified_new_module.py", "future_adapter.py"):
+            self.assertNotIn(name, PROTECTED_MODULES)
+            self.assertNotIn(name, AI_WRITABLE_MODULES)
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "create")
+
+    def test_self_modification_create_paths_enforce_allowlist_in_isolated_root(self):
+        # In an empty tree, creating an explicitly writable module is allowed
+        # while creating an unclassified or protected module is rejected.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "hunter350").mkdir()
+            with patch.object(agent, "ROOT", root), patch.object(self_maintenance, "ROOT", root):
+                self.assertEqual(
+                    agent._allowed_path("hunter350/lead_research.py").name,
+                    "lead_research.py",
+                )
+                self.assertEqual(
+                    self_maintenance.allowed_change("hunter350/lead_research.py", "create").name,
+                    "lead_research.py",
+                )
+                for name in ("unclassified_new_module.py", "scope.py"):
+                    with self.subTest(name=name):
+                        with self.assertRaises(agent.EngineeringError):
+                            agent._allowed_path("hunter350/" + name)
+                        with self.assertRaises(self_maintenance.MaintenanceError):
+                            self_maintenance.allowed_change("hunter350/" + name, "create")
 
     def test_self_maintenance_cannot_modify_engineering_or_resource_controls(self):
         for name in ("engineering_agent.py", "resource_guard.py", "rate_policy.py",
@@ -112,6 +192,22 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertEqual(response, "proposal")
         self.assertEqual(provider, "freepi")
         configured.assert_called_once_with(None, "deepseek-v4.1-flash", None, None)
+
+    def test_provider_failure_records_key_and_redacts_error(self):
+        secret = "provider-secret-value-123"
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", secret, "test-model")], "freepi")), \
+                 patch("hunter350.ai_analysis._provider_available", return_value=True), \
+                 patch("hunter350.ai_analysis._call_provider_with_retry",
+                       side_effect=RuntimeError("failed with " + secret)), \
+                 patch("hunter350.ai_analysis._record_provider_failure") as record, \
+                 self.assertRaises(agent.EngineeringError) as caught:
+            agent._provider_call("test prompt")
+        self.assertEqual(record.call_args.args[0], "freepi")
+        self.assertEqual(record.call_args.kwargs["key"], secret)
+        self.assertEqual(record.call_args.kwargs["model"], "test-model")
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertIn("[REDACTED]", str(caught.exception))
 
     def test_provider_context_redacts_common_credentials(self):
         source = "GEMINI_API_KEY=example-secret-value\nAuthorization: Bearer abc.def.ghi\nsk-abcdefghijklmnopqrstuvwxyz123456"

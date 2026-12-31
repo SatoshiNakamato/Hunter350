@@ -37,6 +37,18 @@ class AnnotationTests(unittest.TestCase):
         self.assertIn("[GH_TOKEN REDACTED]", emitted)
         self.assertNotIn("\n", emitted)
 
+    def test_annotation_redacts_bearer_and_token_shapes(self):
+        bearer = "abcdef123456"
+        token = "sk-1234567890abcdef123456"
+        with patch("sys.stdout", new=StringIO()) as output, \
+             patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            _emit_annotation("error", f"provider failed Bearer {bearer} token {token} end")
+        emitted = output.getvalue()
+        self.assertNotIn(bearer, emitted)
+        self.assertNotIn(token, emitted)
+        self.assertIn("provider failed", emitted)
+        self.assertIn("Bearer", emitted)
+
     def test_annotation_is_bounded(self):
         with patch("sys.stdout", new=StringIO()) as output, \
              patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
