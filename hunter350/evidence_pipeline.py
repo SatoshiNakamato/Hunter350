@@ -78,6 +78,29 @@ def _evidence_storage_paths() -> tuple[Path, Path]:
     return root, manifest
 
 
+def _provenance_delivery_check() -> tuple[bool, str]:
+    """Verify the full provenance ledger before any report email cites it.
+
+    Recording already revalidates the ledger hash chain on every append, but
+    recorded artifact files are never re-hashed afterwards; this check closes
+    that gap at the exact point of reliance (delivery). Failure withholds the
+    email while retaining persisted records for operator repair and re-ingest.
+    An absent ledger means nothing has been persisted in this storage view
+    (fresh install), so there is nothing to verify.
+    """
+    root, manifest = _evidence_storage_paths()
+    if not manifest.exists():
+        return True, "NO_LEDGER_RECORDED"
+    from .evidence_provenance import verify_provenance
+
+    try:
+        result = verify_provenance(root, manifest)
+    except Exception as exc:  # noqa: BLE001 - fail closed at the delivery boundary
+        return False, type(exc).__name__
+    status = str(result.get("status") or "UNKNOWN")
+    return status == "VERIFIED", status
+
+
 def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     """Persist a normalized, redacted evidence record and hash it into the ledger.
 
@@ -313,6 +336,15 @@ def process_evidence_package(path: str) -> int:
         else:
             pending.append(summary)
 
+    if validated:
+        provenance_ok, provenance_status = _provenance_delivery_check()
+        if not provenance_ok:
+            for row in validated:
+                row["provenance_error"] = "PROVENANCE_" + provenance_status
+            pending.extend(validated)
+            validated = []
+            duplicates = []
+
     chain_findings = []
     for row in validated:
         item, result = row["package"], row["result"]
@@ -535,6 +567,13 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     error_type = ""
     if validated:
         memory.save()
+        provenance_ok, provenance_status = _provenance_delivery_check()
+        if not provenance_ok:
+            pending += len(validated)
+            validated = []
+            email_status = "WITHHELD_PROVENANCE_" + provenance_status
+            error_type = provenance_status
+    if validated:
         lines = [
             "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
             "",
@@ -579,6 +618,8 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             error_type = type(exc).__name__
             email_status = "OUTBOX_ERROR"
+    elif error_type:
+        print(f"Evidence report email: {email_status} (validated evidence retained; repair provenance to deliver).")
     else:
         print("Evidence report email: NOT_QUEUED (normal; no finding passed the live evidence gate).")
     return {"validated": len(validated), "pending": pending,
