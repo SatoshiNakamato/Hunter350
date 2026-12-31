@@ -6,6 +6,7 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 from __future__ import annotations
 
 import builtins
+import contextlib
 import gc
 import hashlib
 import json
@@ -17,6 +18,13 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback: journal lock disabled
+    fcntl = None  # type: ignore[assignment]
+
+from .safe_http import redact_failure_secrets
 
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
@@ -48,7 +56,7 @@ FAILURE_JOURNAL_TAIL_BYTES = 1024 * 1024
 
 
 def _sanitize_failure_diagnostic(value: object) -> dict:
-    """Keep only bounded, whitelisted failure fields; strip URLs and newlines."""
+    """Keep only bounded, whitelisted failure fields; strip URLs and secrets."""
     if not isinstance(value, dict):
         return {}
     sanitized: dict = {}
@@ -57,6 +65,10 @@ def _sanitize_failure_diagnostic(value: object) -> dict:
         if not isinstance(raw, str):
             continue
         text = _FAILURE_URL_RE.sub("<url>", raw)
+        # Last gate before state/journal persistence: exact configured
+        # credentials (any format) and credential shapes never survive,
+        # even if an upstream sanitizer missed one of the layers.
+        text = redact_failure_secrets(text)
         text = " ".join(text.replace("\r", " ").replace("\n", " ").split())
         if not text:
             continue
@@ -259,7 +271,9 @@ def _prune_stale_research_temp_files(
     """Remove only old, owned, incomplete atomic-write temp files; keep durable batches."""
     cutoff = time.time() - max(3600, int(older_than_seconds))
     targets = (
-        (state_path.parent, ("research-", "research-backup-", "research-restore-")),
+        (state_path.parent, (
+            "research-", "research-backup-", "research-restore-", "failure-journal-",
+        )),
         (knowledge_spool, ("batch-",)),
     )
     removed = 0
@@ -294,6 +308,7 @@ class ResearchMemory:
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
         self._failure_journal_path = Path(str(self.path) + ".failure-journal.jsonl")
+        self._failure_journal_lock_path = Path(str(self._failure_journal_path) + ".lock")
         self._remote_state_store = None
         # Remove only abandoned atomic-write .tmp files older than one day.
         # Durable .json knowledge batches and primary/backup snapshots are never pruned.
@@ -870,19 +885,70 @@ class ResearchMemory:
             self.save()
         return tasks
 
+    @contextlib.contextmanager
+    def _failure_journal_lock(self):
+        """Exclusive advisory lock serializing journal appends and pruning.
+
+        Uses ``flock`` on a sidecar lock file when available. The lock is
+        held only for one short operation at a time (never nested), so it
+        cannot deadlock between cooperating callers; the kernel releases
+        it if a holder dies. On platforms without ``fcntl`` (or if the
+        lock file cannot be opened) operations proceed unlocked rather
+        than losing the failure marker.
+        """
+        lock_path = getattr(
+            self, "_failure_journal_lock_path", None
+        ) or Path(str(self._failure_journal_path) + ".lock")
+        try:
+            stream = lock_path.open("a+b")
+        except OSError:
+            yield
+            return
+        try:
+            if fcntl is not None:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            stream.close()
+
+    @staticmethod
+    def _fsync_parent_directory(path: Path) -> None:
+        """Best-effort directory fsync so a create/rename itself is durable."""
+        try:
+            directory_fd = os.open(str(path), os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(directory_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(directory_fd)
+
     def _append_failure_journal(self, entry: dict) -> None:
         """Append one bounded failure marker and fsync it (best-effort).
 
         A single small append remains durable when a full snapshot save is
         deferred under memory pressure or fails outright, so the retry
-        marker survives the next cycle and worker restart.
+        marker survives the next cycle and worker restart. The append runs
+        under the journal lock so a concurrent prune can never replace the
+        file between the open and the write.
         """
         try:
             line = json.dumps(entry, separators=(",", ":"), sort_keys=True)
-            with self._failure_journal_path.open("a", encoding="utf-8") as stream:
-                stream.write(line + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
+            existed = self._failure_journal_path.exists()
+            with self._failure_journal_lock():
+                with self._failure_journal_path.open("a", encoding="utf-8") as stream:
+                    stream.write(line + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            if not existed:
+                self._fsync_parent_directory(self._failure_journal_path.parent)
         except (OSError, TypeError, ValueError):
             pass
 
@@ -941,8 +1007,8 @@ class ResearchMemory:
         if len(lines) > MAX_FAILURE_JOURNAL_LINES and latest:
             self._prune_failure_journal(latest)
 
-    def _prune_failure_journal(self, latest_by_handle: dict[str, dict]) -> None:
-        """Rewrite the journal with only the newest entry per handle (best-effort)."""
+    def _write_failure_journal_temp(self, entries: list[dict]) -> str | None:
+        """Write entries to a fresh fsynced temp journal; return its path or None."""
         temporary = None
         try:
             fd, temporary = tempfile.mkstemp(
@@ -950,16 +1016,80 @@ class ResearchMemory:
                 dir=str(self._failure_journal_path.parent),
             )
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                for entry in latest_by_handle.values():
+                for entry in entries:
                     stream.write(json.dumps(entry, separators=(",", ":"), sort_keys=True) + "\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self._failure_journal_path)
-            temporary = None
+            return temporary
+        except (OSError, TypeError, ValueError):
+            if temporary and os.path.exists(temporary):
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+            return None
+
+    def _latest_failure_journal_entries(self) -> dict[str, dict]:
+        """Parse the live journal and return the newest entry per handle."""
+        latest: dict[str, dict] = {}
+        try:
+            size = self._failure_journal_path.stat().st_size
+            with self._failure_journal_path.open("rb") as stream:
+                if size > FAILURE_JOURNAL_TAIL_BYTES:
+                    stream.seek(size - FAILURE_JOURNAL_TAIL_BYTES)
+                raw = stream.read(FAILURE_JOURNAL_TAIL_BYTES)
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            return latest
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            handle = str(entry.get("handle") or "").strip()[:120]
+            if handle:
+                latest[handle] = entry
+        return latest
+
+    def _prune_failure_journal(self, latest_by_handle: dict[str, dict]) -> None:
+        """Rewrite the journal with only the newest entry per handle (best-effort).
+
+        The snapshot temp is written first, unlocked. The replace then runs
+        under the journal lock and re-reads the live journal, merging any
+        appends that landed after the snapshot was taken instead of
+        overwriting them; appends arriving during the locked section wait
+        and land in the replaced file afterwards. No concurrent append is
+        lost, and an unreadable live journal aborts the prune untouched.
+        """
+        temporary = self._write_failure_journal_temp(list(latest_by_handle.values()))
+        if temporary is None:
+            return
+        replaced = False
+        try:
+            with self._failure_journal_lock():
+                current_latest = self._latest_failure_journal_entries()
+                if not current_latest and latest_by_handle:
+                    return
+                if current_latest != latest_by_handle:
+                    rewritten = self._write_failure_journal_temp(
+                        list(current_latest.values())
+                    )
+                    if rewritten is None:
+                        return
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
+                    temporary = rewritten
+                os.replace(temporary, self._failure_journal_path)
+                replaced = True
+                self._fsync_parent_directory(self._failure_journal_path.parent)
         except (OSError, TypeError, ValueError):
             pass
         finally:
-            if temporary and os.path.exists(temporary):
+            if not replaced and temporary and os.path.exists(temporary):
                 try:
                     os.unlink(temporary)
                 except OSError:
