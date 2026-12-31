@@ -651,6 +651,151 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(render.call_args.kwargs.get("program_url"), "")
         send.assert_called_once()
 
+    def _tamper_first_artifact(self, root: Path, manifest: Path) -> bytes:
+        event = json.loads(manifest.read_text(encoding="utf-8").splitlines()[0])
+        artifact = root / event["artifacts"][0]["path"]
+        original = artifact.read_bytes()
+        artifact.write_bytes(original + b"!")
+        return original
+
+    def _restore_first_artifact(self, root: Path, manifest: Path, original: bytes) -> None:
+        event = json.loads(manifest.read_text(encoding="utf-8").splitlines()[0])
+        (root / event["artifacts"][0]["path"]).write_bytes(original)
+
+    def test_live_delivery_withheld_when_prior_artifact_tampered_then_recovers(self):
+        # Recording revalidates the ledger chain on append, but artifact
+        # files were never re-hashed after recording. Delivery must verify
+        # the full provenance (chain + artifacts) before citing hashes in
+        # email: tamper between batches withholds the next delivery without
+        # losing the record, and restoring the artifact recovers delivery.
+        class Memory:
+            def __init__(self):
+                self.counter = 0
+            def record_finding(self, finding):
+                self.counter += 1
+                return {"fingerprint": f"fp-{self.counter}", "duplicate": False}
+            def save(self):
+                return None
+
+        def row(title):
+            return {
+                "url": "https://app.example/api/item",
+                "scope_reference": "scope-a",
+                "proof_status": "EVIDENCE_CAPTURED",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "evidence_package": {
+                    "program": "sample-program",
+                    "target": "https://app.example/api/item",
+                    "validator": "ssrf",
+                    "proof_adapter": "owned_callback_ssrf.v1",
+                    "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                    "scope_reference": "scope-a",
+                    "title": title,
+                },
+            }
+
+        scope = {"id": "scope-a", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "max_severity": "critical", "reference": "scope-a",
+        }}
+        good = {"handle": "sample-program", "policy": "automated testing allowed",
+                "research_eligible": True}
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "evidence"
+            manifest = base / "evidence-provenance.jsonl"
+            env = {"HUNTER350_RESEARCH_STATE": str(base / "research.json")}
+            patches = [
+                patch.dict(os.environ, env),
+                patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()),
+                patch("hunter350.evidence_pipeline.fetch_program_details", return_value=good),
+                patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]),
+                patch("hunter350.evidence_pipeline.validate_evidence_package",
+                      return_value=SimpleNamespace(reportable=True, status="REPORTABLE",
+                                                   validator="ssrf", impact_type="ssrf")),
+                patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"),
+                patch("hunter350.evidence_pipeline.send_detailed_report",
+                      return_value={"state": "SENT"}),
+            ]
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+                first = process_live_evidence_results([row("First proof")], "sample-program", program=program)
+                self.assertEqual(first["validated"], 1)
+                self.assertTrue(first["email_sent"])
+                original = self._tamper_first_artifact(root, manifest)
+                second = process_live_evidence_results([row("Second proof")], "sample-program", program=program)
+                self.assertEqual(second["validated"], 0)
+                self.assertEqual(second["pending"], 1)
+                self.assertFalse(second["email_sent"])
+                self.assertEqual(second["email_status"], "WITHHELD_PROVENANCE_INTEGRITY_FAILURE")
+                self.assertEqual(second["error_type"], "INTEGRITY_FAILURE")
+                self._restore_first_artifact(root, manifest, original)
+                third = process_live_evidence_results([row("Second proof")], "sample-program", program=program)
+                self.assertEqual(third["validated"], 1)
+                self.assertTrue(third["email_sent"])
+            finally:
+                for started in patches:
+                    started.stop()
+
+    def test_imported_delivery_withheld_when_prior_artifact_tampered_then_recovers(self):
+        class Memory:
+            def record_finding(self, finding):
+                return {"fingerprint": "test-fingerprint", "disposition": "NEW"}
+            def record_run(self, _event, _details):
+                return None
+
+        def package(title):
+            return {
+                "id": title, "title": title,
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "scope_reference": "scope-a",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "evidence": {"scope_confirmed": True, "policy_allows_test": True},
+            }
+
+        scope = {"id": "scope-a", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "max_severity": "critical", "reference": "scope-a",
+        }}
+        good = {"handle": "sample-program",
+                "policy": "Automated security testing is permitted.",
+                "research_eligible": True, "url": "https://example.test/program"}
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "evidence"
+            manifest = base / "evidence-provenance.jsonl"
+            env = {"HUNTER350_RESEARCH_STATE": str(base / "research.json")}
+            package_path = base / "package.json"
+            with patch.dict(os.environ, env), \
+                 patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+                 patch("hunter350.evidence_pipeline.fetch_program_details", return_value=good), \
+                 patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]), \
+                 patch("hunter350.evidence_pipeline.validate_evidence_package",
+                       return_value=SimpleNamespace(
+                           reportable=True, status="REPORTABLE", validator="ssrf",
+                           impact_type="ssrf")), \
+                 patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
+                 patch("hunter350.evidence_pipeline.send_detailed_report",
+                       return_value={"state": "SENT"}) as send:
+                package_path.write_text(json.dumps({"packages": [package("First proof")]}), encoding="utf-8")
+                self.assertEqual(process_evidence_package(str(package_path)), 1)
+                send.assert_called_once()
+                original = self._tamper_first_artifact(root, manifest)
+                package_path.write_text(json.dumps({"packages": [package("Second proof")]}), encoding="utf-8")
+                self.assertEqual(process_evidence_package(str(package_path)), 0)
+                send.assert_called_once()
+                self._restore_first_artifact(root, manifest, original)
+                self.assertEqual(process_evidence_package(str(package_path)), 1)
+                self.assertEqual(send.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
