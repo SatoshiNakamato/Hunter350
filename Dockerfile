@@ -19,15 +19,33 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 FROM python:3.12-slim
 
 # The release builder must pass these from its immutable source/build metadata.
-# `unknown` is intentionally visible when a platform does not supply a field;
-# the running application will not describe incomplete provenance as verified.
-ARG HUNTER350_BUILD_REPOSITORY=unknown
-ARG HUNTER350_BUILD_BRANCH=unknown
-ARG HUNTER350_BUILD_REVISION=unknown
-ARG HUNTER350_BUILD_ID=unknown
+# GitHub Actions passes the HUNTER350_BUILD_* args explicitly. Northflank's
+# Git-triggered BuildKit build passes no custom args, but it injects
+# NF_GIT_SHA and NF_GIT_BRANCH as build args (and a build id/name when
+# available), so the effective HUNTER350_* values fall back to those platform
+# values. Northflank documents no repository build arg; this Dockerfile
+# belongs to SatoshiNakamato/Hunter350 (see the OCI source label below), and
+# an explicit HUNTER350_BUILD_REPOSITORY arg still overrides that default.
+# When no platform build identifier is supplied, the full commit SHA is used
+# as the build identifier (a valid Northflank image tag form); empty or
+# literal "unknown" provenance is rejected below instead of being recorded.
+ARG NF_GIT_SHA=
+ARG NF_GIT_BRANCH=
+ARG NF_BUILD_ID=
+ARG NORTHFLANK_BUILD_ID=
+ARG HUNTER350_BUILD_REPOSITORY=SatoshiNakamato/Hunter350
+ARG HUNTER350_BUILD_BRANCH=${NF_GIT_BRANCH}
+ARG HUNTER350_BUILD_REVISION=${NF_GIT_SHA}
+ARG HUNTER350_BUILD_ID=${NF_BUILD_ID}
+ARG HUNTER350_BUILD_ID=${HUNTER350_BUILD_ID:-$NORTHFLANK_BUILD_ID}
+ARG HUNTER350_BUILD_ID=${HUNTER350_BUILD_ID:-$HUNTER350_BUILD_REVISION}
 # Refuse to publish an image that cannot be traced to its source/build. Runtime
 # still reports unknown values defensively for platforms that bypass this build.
-RUN printf '%s' "$HUNTER350_BUILD_REPOSITORY" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
+RUN case "$HUNTER350_BUILD_REPOSITORY" in ""|unknown) echo "ERROR: missing or unknown HUNTER350_BUILD_REPOSITORY provenance" >&2; exit 1;; esac \
+    && case "$HUNTER350_BUILD_BRANCH" in ""|unknown) echo "ERROR: missing or unknown HUNTER350_BUILD_BRANCH provenance" >&2; exit 1;; esac \
+    && case "$HUNTER350_BUILD_REVISION" in ""|unknown) echo "ERROR: missing or unknown HUNTER350_BUILD_REVISION provenance" >&2; exit 1;; esac \
+    && case "$HUNTER350_BUILD_ID" in ""|unknown) echo "ERROR: missing or unknown HUNTER350_BUILD_ID provenance" >&2; exit 1;; esac \
+    && printf '%s' "$HUNTER350_BUILD_REPOSITORY" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
     && printf '%s' "$HUNTER350_BUILD_BRANCH" | grep -Eq '^[A-Za-z0-9_./-]{1,160}$' \
     && printf '%s' "$HUNTER350_BUILD_REVISION" | grep -Eq '^[0-9a-fA-F]{40}$' \
     && printf '%s' "$HUNTER350_BUILD_ID" | grep -Eq '^[A-Za-z0-9_.:/-]{1,160}$' \
