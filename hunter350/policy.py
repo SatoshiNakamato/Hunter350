@@ -43,18 +43,25 @@ SCANNING_PERMISSION = (
 # A broad permission sentence can be narrowed by a later qualifier. These
 # clauses narrow active validation only when the program explicitly says
 # active or intrusive testing is restricted.
-SCANNER_ONLY_RESTRICTIONS = (
+# Active/intrusive-testing restrictions narrow active validation and
+# browser automation, but they do not by themselves prohibit account
+# registration the program explicitly permits. The account-creation
+# branches therefore veto only on the base restrictions below.
+SCANNER_ONLY_BASE_RESTRICTIONS = (
     r"\b(?:automated )?scanning only\b",
     r"\bonly automated scanning\b",
     r"\bscanner[- ]only\b",
     r"\bonly (?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning)\b",
     r"\b(?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning) only\b",
     r"\b(?:passive|non[- ]intrusive|reconnaissance) only\b",
+)
+ACTIVE_TESTING_RESTRICTIONS = (
     r"\bno (?:automated )?(?:active|intrusive)(?: security)? testing\b",
     r"\b(?:active|intrusive) testing (?:is )?(?:prohibited|not allowed|not permitted|forbidden)\b",
     r"\bdo not (?:perform|conduct|run) (?:automated )?(?:active|intrusive) testing\b",
     r"(?:prior approval|permission required).{0,120}(?:active|intrusive) testing",
 )
+SCANNER_ONLY_RESTRICTIONS = SCANNER_ONLY_BASE_RESTRICTIONS + ACTIVE_TESTING_RESTRICTIONS
 # A numeric scanner rate limit is permission for rate-limited reconnaissance only.
 # It must never be promoted to permission for active exploit validation.
 SCANNER_LIMIT_PERMISSION = (
@@ -83,7 +90,7 @@ def _prior_approval_required(text: str) -> bool:
     return any(re.search(pattern, _strip_negated_approval_phrases(text)) for pattern in PRIOR_APPROVAL)
 
 
-def _has_scanner_only_restriction(text: str) -> bool:
+def _has_scanner_only_restriction(text: str, *, include_active_testing: bool = True) -> bool:
     normalized = str(text or "").lower()
     for contraction, expanded in (("isn't", "is not"), ("aren't", "are not"),
                                   ("doesn't", "does not"), ("don't", "do not"),
@@ -92,7 +99,9 @@ def _has_scanner_only_restriction(text: str) -> bool:
         normalized = normalized.replace(contraction, expanded)
     normalized = _strip_negated_prohibition_phrases(normalized)
     normalized = _strip_negated_approval_phrases(normalized)
-    return any(re.search(pattern, normalized) for pattern in SCANNER_ONLY_RESTRICTIONS)
+    patterns = (SCANNER_ONLY_RESTRICTIONS if include_active_testing
+                else SCANNER_ONLY_BASE_RESTRICTIONS)
+    return any(re.search(pattern, normalized) for pattern in patterns)
 
 def automation_policy_status(policy: str) -> str:
     # Strip common Markdown emphasis so policy wording can be evaluated consistently.
@@ -140,6 +149,65 @@ def _operator_autonomous_testing_granted() -> bool:
     )
 
 
+
+_ACCOUNT_ACTIVITY_RE = re.compile(
+    r"\b(?:account|registration|sign.?up|creation|creating|registering)\b")
+_ACTIVE_TESTING_MARKER_RE = re.compile(r"\b(?:active|intrusive)\b")
+_MULTIPLE_MARKER_RE = re.compile(r"\b(?:multiple|more than one|two|2|several)\b")
+# Prior approval scoped to account creation itself. Sentences scoped to
+# multiple accounts are excluded: their written-authorization handling
+# lives in the signup classifier (account_creation_limit), which already
+# conditions the second account without prohibiting the first.
+_ACCOUNT_PRIOR_APPROVAL_RES = (
+    r"(?:prior|written)\s+(?:approval|permission|authorization|authorisation|consent)\b[^.]{0,80}?\b(?:account|registration|sign.?up|creating|registering)\b",
+    r"(?:approval|permission|authorization|authorisation|consent)\s+(?:is\s+)?(?:required|needed|necessary|must be obtained)\b[^.]{0,80}?\b(?:account|registration|sign.?up|creating|registering)\b",
+    r"(?:creating|registering|account creation|account registration|sign.?up)[^.]{0,60}?\b(?:requires?|needs?)\b[^.]{0,40}?\b(?:approval|permission|authorization|authorisation|consent)\b",
+    r"(?:must|shall|need to|required to)\s+(?:obtain|have|receive|get|request)\b[^.]{0,40}?\b(?:approval|permission|authorization|authorisation|consent)\b[^.]{0,60}?\b(?:account|registration|sign.?up|creating|registering)\b",
+)
+_CONTRACTIONS = (
+    ("isn't", "is not"), ("aren't", "are not"), ("doesn't", "does not"),
+    ("don't", "do not"), ("mustn't", "must not"), ("shouldn't", "should not"),
+    ("can't", "cannot"), ("won't", "will not"),
+)
+
+
+def _registration_prior_approval_required(text: str) -> bool:
+    """Prior-approval clauses that actually condition account creation.
+
+    Generic clauses scoped only to active/intrusive testing (and unrelated
+    approval rules, such as AI-report acceptance) do not prohibit
+    registration the program explicitly permits; clauses scoped to
+    automated testing generally, or to account creation itself, do.
+    """
+    normalized = str(text or "").lower()
+    for contraction, expanded in _CONTRACTIONS:
+        normalized = normalized.replace(contraction, expanded)
+    normalized = re.sub(r"\s+", " ", normalized)
+    stripped = _strip_negated_approval_phrases(normalized)
+    sentences = stripped.split(".")
+
+    def _sentence_at(position: int) -> str:
+        offset = 0
+        for sentence in sentences:
+            if offset <= position < offset + len(sentence) + 1:
+                return sentence
+            offset += len(sentence) + 1
+        return ""
+
+    for pattern in PRIOR_APPROVAL:
+        for match in re.finditer(pattern, stripped):
+            sentence = _sentence_at(match.start())
+            if (_ACTIVE_TESTING_MARKER_RE.search(sentence)
+                    and not _ACCOUNT_ACTIVITY_RE.search(sentence)):
+                continue
+            return True
+    for pattern in _ACCOUNT_PRIOR_APPROVAL_RES:
+        for match in re.finditer(pattern, stripped):
+            if _MULTIPLE_MARKER_RE.search(_sentence_at(match.start())):
+                continue
+            return True
+    return False
+
 def activity_policy_allows(
     program_policy: str, asset_instruction: str = "", *, activity: str,
 ) -> bool:
@@ -164,29 +232,33 @@ def activity_policy_allows(
             re.sub(r"[*_`#]", "", str(program_policy or "").lower()) + " "
             + re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
         )
-        scanner_only = _has_scanner_only_restriction(normalized)
         return (
             signup_permission_resolved(program_policy, asset_instruction)
             == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
-            and status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
-            and not scanner_only
+            and status != "AUTOMATION_PROHIBITED"
+            and not _has_scanner_only_restriction(
+                normalized, include_active_testing=False)
+            and not _registration_prior_approval_required(normalized)
         )
     if selected == "account_creation_single":
         # One explicitly permitted account: the published policy allows
-        # signup but caps or conditions multiple accounts. Prohibitions,
-        # automation bans, prior-approval requirements, and scanner-only
-        # clauses still win; unclear wording permits nothing.
+        # signup but caps or conditions multiple accounts. Broad automation
+        # bans, scanner-only/manual-only clauses, and prior approval scoped
+        # to account creation still win; unclear wording permits nothing.
+        # Restrictions scoped to other activities (active/intrusive testing,
+        # AI-report acceptance) do not prohibit permitted registration.
         from .account_access import account_creation_limit
         status = asset_automation_policy_status(asset_instruction, program_policy)
         normalized = (
             re.sub(r"[*_`#]", "", str(program_policy or "").lower()) + " "
             + re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
         )
-        scanner_only = _has_scanner_only_restriction(normalized)
         return (
             account_creation_limit(program_policy, asset_instruction) >= 1
-            and status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
-            and not scanner_only
+            and status != "AUTOMATION_PROHIBITED"
+            and not _has_scanner_only_restriction(
+                normalized, include_active_testing=False)
+            and not _registration_prior_approval_required(normalized)
         )
 
     status = asset_automation_policy_status(asset_instruction, program_policy)
