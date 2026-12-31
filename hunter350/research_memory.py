@@ -55,6 +55,20 @@ MAX_FAILURE_JOURNAL_LINES = 512
 FAILURE_JOURNAL_TAIL_BYTES = 1024 * 1024
 
 
+def _persisted_nonnegative_int(value) -> int:
+    """Lenient counter read for persisted rows: malformed values count as 0.
+
+    Persisted subfields are not type-checked at load, so a corrupted or
+    legacy row must degrade to a fresh counter rather than raising out of
+    failure-recording paths. Well-formed values (including digit strings)
+    keep their previous meaning.
+    """
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _sanitize_failure_diagnostic(value: object) -> dict:
     """Keep only bounded, whitelisted failure fields; strip URLs and secrets."""
     if not isinstance(value, dict):
@@ -1102,7 +1116,7 @@ class ResearchMemory:
         if not handle:
             raise MemoryError("Program handle is required.")
         previous = self.state["programs"].get(handle, {})
-        attempts = max(0, int(previous.get("failure_attempts", 0))) + 1
+        attempts = _persisted_nonnegative_int(previous.get("failure_attempts", 0)) + 1
         delay = min(max_delay_minutes, base_delay_minutes * (2 ** min(attempts - 1, 10)))
         retry_at = (datetime.now(UTC).timestamp() + delay * 60)
         retry_iso = datetime.fromtimestamp(retry_at, UTC).isoformat()
@@ -1116,7 +1130,7 @@ class ResearchMemory:
             "rate_limit_until": str(previous.get("rate_limit_until") or ""),
             "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": last_status,
-            "scope_count": max(0, int(previous.get("scope_count", 0))),
+            "scope_count": _persisted_nonnegative_int(previous.get("scope_count", 0)),
             "failure_attempts": attempts,
             "retry_at": retry_iso,
         }
@@ -1154,7 +1168,7 @@ class ResearchMemory:
             "scope_count": max(0, int(scope_count)),
         }
         if preserve_failure_backoff:
-            row["failure_attempts"] = max(0, int(previous.get("failure_attempts", 0) or 0))
+            row["failure_attempts"] = _persisted_nonnegative_int(previous.get("failure_attempts", 0))
             row["retry_at"] = str(previous.get("retry_at") or "")
             diagnostic = _sanitize_failure_diagnostic(previous.get("last_failure"))
             if diagnostic:
@@ -2342,7 +2356,7 @@ class ResearchMemory:
                 ][:12] if isinstance(raw_evidence, list) else [],
                 "first_seen": str(previous.get("first_seen") or now),
                 "last_seen": now,
-                "seen_count": int(previous.get("seen_count", 0) or 0) + 1,
+                "seen_count": _persisted_nonnegative_int(previous.get("seen_count", 0)) + 1,
                 "proof_status": "NOT_PROVEN",
                 "source": "AI_HYPOTHESIS_ONLY",
             }

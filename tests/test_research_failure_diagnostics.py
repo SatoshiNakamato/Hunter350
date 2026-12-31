@@ -166,6 +166,33 @@ class ResearchMemoryFailureDiagnosticTests(unittest.TestCase):
             self.assertEqual(row["failure_attempts"], 1)
             self.assertEqual(row["last_failure"]["error_class"], "dns")
 
+    def test_malformed_persisted_counters_degrade_to_fresh_counts(self):
+        # Persisted program subfields are not type-checked at load; malformed
+        # counters must degrade to 0 instead of raising out of the
+        # failure-recording paths.
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(self._memory_path(directory))
+            for bad in ([3], {"a": 1}, "abc", None, float("inf")):
+                memory.state["programs"]["hcaptcha"] = {
+                    "failure_attempts": bad, "scope_count": [1], "retry_at": "",
+                }
+                result = memory.record_failure({"handle": "hcaptcha"}, "URLError")
+                self.assertEqual(result["failure_attempts"], 1)
+                self.assertEqual(memory.state["programs"]["hcaptcha"]["scope_count"], 0)
+            # Well-formed digit strings keep their meaning (legacy rows).
+            memory.state["programs"]["hcaptcha"] = {
+                "failure_attempts": "3", "scope_count": "2", "retry_at": "",
+            }
+            result = memory.record_failure({"handle": "hcaptcha"}, "URLError")
+            self.assertEqual(result["failure_attempts"], 4)
+            self.assertEqual(memory.state["programs"]["hcaptcha"]["scope_count"], 2)
+            # record_program preserve path tolerates malformed counters too.
+            memory.state["programs"]["hcaptcha"] = {"failure_attempts": [2], "retry_at": ""}
+            memory.record_program(
+                {"handle": "hcaptcha"}, "OK", preserve_failure_backoff=True
+            )
+            self.assertEqual(memory.state["programs"]["hcaptcha"]["failure_attempts"], 0)
+
     def test_record_program_clear_journal_prevents_stale_retry_resurrection(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self._memory_path(directory)
