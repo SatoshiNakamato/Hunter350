@@ -247,6 +247,86 @@ class LiveValidationPaginationTests(unittest.TestCase):
         # owned by other passes (SSRF chain) must never be claimed here.
         self.assertEqual(result["adapters"], ["cors_preflight"])
 
+    def test_missing_or_nonlist_methods_get_explicit_unknown_skip_disposition(self):
+        # declared_methods absent/None/non-list is also "method unknown": the
+        # endpoint must carry an explicit SKIPPED_METHOD_UNKNOWN row (and stay
+        # coverage-blocking via the malformed-inventory path) rather than
+        # vanishing from the accounting entirely.
+        base = {"url": "https://example.com/api/status", "declared_methods": ["GET"],
+                "query_parameter_names": [], "class_hints": []}
+        variants = {
+            "missing": {"url": "https://example.com/api/mystery",
+                        "query_parameter_names": [], "class_hints": []},
+            "none": {"url": "https://example.com/api/mystery", "declared_methods": None,
+                     "query_parameter_names": [], "class_hints": []},
+            "string": {"url": "https://example.com/api/mystery", "declared_methods": "GET",
+                       "query_parameter_names": [], "class_hints": []},
+        }
+        for name, mystery in variants.items():
+            with self.subTest(variant=name):
+                scan = {"observations": [{
+                    "url": "https://example.com/",
+                    "scope_reference": "scope-a",
+                    "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                         "cycle_complete": True, "endpoints": [base, mystery]},
+                }]}
+                with (
+                    patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+                    patch("hunter350.autonomous_validation._request",
+                          return_value={"status": 200, "headers": {}, "body": "", "has_set_cookie": False}),
+                    patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+                    patch("hunter350.autonomous_validation.time.sleep"),
+                    patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                          side_effect=lambda *args, **kwargs: (lambda: True)),
+                ):
+                    result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+                rows = [row for row in result["results"]
+                        if row.get("url") == "https://example.com/api/mystery"]
+                self.assertTrue(any(row.get("status") == "SKIPPED_METHOD_UNKNOWN" for row in rows))
+                self.assertEqual(result["skipped_method_endpoints"], 1)
+                self.assertEqual(result["method_unknown_endpoint_count"], 1)
+                self.assertFalse(result["coverage_complete"])
+                self.assertTrue(result["inventory_truncated"])
+
+    def test_auth_adapter_not_claimed_when_no_fixture_configured(self):
+        # The owned-auth adapter must be claimed only when the fixture runner
+        # actually engages; a pure environment-lookup no-op (returns None,
+        # row SKIPPED_NO_OWNED_FIXTURE) must not claim it. A configured but
+        # blocked fixture does engage the adapter and may claim it.
+        hinted = {"url": "https://example.com/api/profile", "declared_methods": ["GET"],
+                  "query_parameter_names": [], "class_hints": ["authorization"]}
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                 "cycle_complete": True, "endpoints": [hinted]},
+        }]}
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("H350_")}
+        patches = (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request",
+                  return_value={"status": 200, "headers": {}, "body": "", "has_set_cookie": False}),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        )
+        with patch.dict(os.environ, clean_env, clear=True), patches[0], patches[1], patches[2], patches[3], patches[4]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+        auth_rows = [row for row in result["results"] if row.get("check") == "OWNED_SYNTHETIC_AUTHORIZATION"]
+        self.assertEqual([row.get("status") for row in auth_rows], ["SKIPPED_NO_OWNED_FIXTURE"])
+        self.assertNotIn("owned_synthetic_authorization", result["adapters"])
+
+        blocked_env = dict(clean_env, H350_SYNTHETIC_RESOURCE_ID="res-1",
+                           H350_SYNTHETIC_MARKER="marker-1",
+                           H350_AUTH_TARGET_TEMPLATE="https://example.com/api/profile",
+                           H350_ACCOUNT_A_TOKEN="tok-a", H350_ACCOUNT_B_TOKEN="tok-b")
+        with patch.dict(os.environ, blocked_env, clear=True), patches[0], patches[1], patches[2], patches[3], patches[4]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+        auth_rows = [row for row in result["results"] if row.get("check") == "OWNED_SYNTHETIC_AUTHORIZATION"]
+        self.assertEqual([row.get("status") for row in auth_rows], ["BLOCKED_FIXTURE_TEMPLATE"])
+        self.assertIn("owned_synthetic_authorization", result["adapters"])
+
     def test_methodless_javascript_route_uses_only_options_advertised_safe_methods(self):
         scan = {"observations": [{
             "url": "https://example.com/",

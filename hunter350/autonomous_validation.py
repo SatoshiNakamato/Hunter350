@@ -931,9 +931,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 continue
             asset = max(matches, key=lambda item: len(str(item.identifier)))
             raw_methods = endpoint.get("declared_methods")
-            if not isinstance(raw_methods, list):
-                continue
-            methods = {str(method).strip().upper() for method in raw_methods if str(method).strip()}
+            # Missing/non-list methods are also "method unknown": disposition
+            # them explicitly below instead of dropping the endpoint silently.
+            # (Entry validity still flags such rows as malformed inventory,
+            # so coverage stays blocked on both paths.)
+            methods = (
+                {str(method).strip().upper() for method in raw_methods if str(method).strip()}
+                if isinstance(raw_methods, list) else set()
+            )
             read_only_graphql_post = "POST" in methods and ("graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql"))
             unsupported_methods = sorted(
                 method for method in methods
@@ -1094,8 +1099,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     auth_result = {"status": "BLOCKED_SCANNER_POLICY_OR_SCOPE", "proof_status": "NOT_PROVEN"}
                 elif requests + 4 <= request_limit:
                     wait_for_request_slot()
-                    adapters_run.add("owned_synthetic_authorization")
                     auth_result = _run_owned_auth_fixture(program, endpoint)
+                    if auth_result is not None:
+                        adapters_run.add("owned_synthetic_authorization")
                     last_request_at = time.monotonic()
                 else:
                     request_budget_hit = True
@@ -1533,8 +1539,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         ):
             if requests + 4 <= request_limit:
                 wait_for_request_slot()
-                adapters_run.add("owned_synthetic_authorization")
                 auth_result = _run_owned_auth_fixture(program, endpoint)
+                if auth_result is not None:
+                    adapters_run.add("owned_synthetic_authorization")
                 last_request_at = time.monotonic()
             else:
                 request_budget_hit = True
