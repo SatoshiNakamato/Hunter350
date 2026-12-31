@@ -3389,8 +3389,15 @@ def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[
     ]
     return due[:MAX_PROGRAMS_PER_CYCLE], due, rate_limited
 
-def run_autonomous_hunt() -> int:
-    """Process one due program and one scoped asset per cycle; cursors resume remaining work."""
+def _run_autonomous_hunt_impl() -> tuple[int, float | None]:
+    """Process one due program and one scoped asset per cycle; cursors resume remaining work.
+
+    Returns ``(exit_code, next_wakeup_seconds)``. The wake-up is set only
+    for a deferred cycle and is the earliest retry/rate-limit deadline,
+    in seconds from evaluation, so the worker can schedule its next cycle
+    at the actual deadline instead of a fixed recheck interval. Eligibility,
+    backoff deadlines, and selection are unchanged by this reporting.
+    """
     _cycle_started_at = time.monotonic()
     memory = research_memory.ResearchMemory()
     # Durable diagnostic trail (best-effort; never affects research flow).
@@ -3405,7 +3412,7 @@ def run_autonomous_hunt() -> int:
         memory.append_cycle_event(
             "cycle_finished", outcome="STORAGE_UNAVAILABLE", exit_code=0,
             duration_seconds=time.monotonic() - _cycle_started_at)
-        return 0
+        return 0, None
 
     # Recover any completion notice whose previous queue attempt was interrupted.
     _queue_completed_program_notifications(memory)
@@ -3461,7 +3468,7 @@ def run_autonomous_hunt() -> int:
         memory.append_cycle_event(
             "cycle_finished", outcome="NO_PROGRAMS_CONFIGURED", exit_code=0,
             duration_seconds=time.monotonic() - _cycle_started_at)
-        return 0
+        return 0, None
 
     # Queue every currently research-eligible program. Policy interpretation
     # is deferred to the individual activity: scope inventory and passive recon
@@ -3530,6 +3537,10 @@ def run_autonomous_hunt() -> int:
         # original failure category — without changing any eligibility.
         _retry_waiting_handles: list[str] = []
         _rate_limited_waiting_handles: list[str] = []
+        # Earliest deadline among waiting programs, reported to the worker
+        # so its next cycle wakes at the deadline instead of a fixed
+        # recheck interval. Reporting only; deadlines are unchanged.
+        _next_wakeup_seconds: float | None = None
         for _candidate in active_programs:
             _candidate_handle = str(_candidate.get("handle") or "")
             if not _candidate_handle:
@@ -3544,6 +3555,10 @@ def run_autonomous_hunt() -> int:
             _rate_info = memory.program_rate_limit_info(_candidate_handle)
             _retry_info = memory.program_retry_info(_candidate_handle)
             if _rate_info.get("rate_limited"):
+                _remaining = int(_rate_info.get("retry_after_seconds", 0) or 0)
+                _next_wakeup_seconds = (
+                    _remaining if _next_wakeup_seconds is None
+                    else min(_next_wakeup_seconds, _remaining))
                 _rate_limited_waiting_handles.append(_candidate_handle)
                 # Same sanitization as the trail mirrors: persisted status
                 # and reason strings must never leak URLs/secrets to stdout.
@@ -3559,6 +3574,10 @@ def run_autonomous_hunt() -> int:
                     "waiting_status": waiting_status,
                 }))
             elif _retry_info.get("retry_pending"):
+                _remaining = int(_retry_info.get("retry_after_seconds", 0) or 0)
+                _next_wakeup_seconds = (
+                    _remaining if _next_wakeup_seconds is None
+                    else min(_next_wakeup_seconds, _remaining))
                 _retry_waiting_handles.append(_candidate_handle)
                 _http_status = _candidate_diag.get("http_status")
                 from .cycle_events import sanitize_cycle_fields as _sanitize_diag
@@ -3651,7 +3670,7 @@ def run_autonomous_hunt() -> int:
             retry_waiting_programs=retry_waiting_count,
             server_rate_limited_programs=len(rate_limited_handles),
             duration_seconds=time.monotonic() - _cycle_started_at)
-        return 2 if deferred else 0
+        return (2 if deferred else 0), _next_wakeup_seconds
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
@@ -3783,4 +3802,20 @@ def run_autonomous_hunt() -> int:
         processed_programs=len(selected_batch),
         failed_program_count=sum(_program_outcome_failed(row) for row in outcomes),
         duration_seconds=time.monotonic() - _cycle_started_at)
-    return 1 if cycle_failed else 0
+    return (1 if cycle_failed else 0), None
+
+
+def run_autonomous_hunt() -> int:
+    """Run one research cycle and return its exit code (CLI contract)."""
+    result, _next_wakeup = _run_autonomous_hunt_impl()
+    return result
+
+
+def run_autonomous_hunt_detailed() -> tuple[int, float | None]:
+    """Run one research cycle, reporting any deferred-cycle wake-up deadline.
+
+    The worker uses ``next_wakeup_seconds`` to schedule its next cycle at
+    the earliest retry/rate-limit deadline. A bare ``int``-returning
+    hunter remains supported by the worker with its historical fallback.
+    """
+    return _run_autonomous_hunt_impl()
