@@ -67,9 +67,26 @@ def _redact(text: str, secrets: list[str]) -> str:
 
 
 def _capture(response, secrets: list[str]) -> dict:
-    body = response.read(MAX_BODY_BYTES) if hasattr(response, "read") else b""
-    if not isinstance(body, bytes):
-        body = bytes(body or b"")
+    try:
+        body = response.read(MAX_BODY_BYTES) if hasattr(response, "read") else b""
+        if isinstance(body, str):
+            body = body.encode("utf-8", errors="replace")
+        elif not isinstance(body, bytes):
+            body = bytes(body or b"")
+        content_type = str(
+            (getattr(response, "headers", None) or {}).get("Content-Type", "") or ""
+        )
+    except Exception:  # noqa: BLE001 - transport boundary; a mid-body drop must not abort the diff
+        # Empty hash: divergence checks require a truthy hash, so an unreadable
+        # body can never manufacture a false body-divergence hypothesis.
+        return {
+            "body_sha256": "",
+            "body_length": 0,
+            "body_truncated": False,
+            "excerpt": "",
+            "content_type": "",
+            "capture_error": "BODY_READ_FAILED",
+        }
     truncated = len(body) >= MAX_BODY_BYTES
     text = body.decode("utf-8", errors="replace")
     return {
@@ -77,9 +94,7 @@ def _capture(response, secrets: list[str]) -> dict:
         "body_length": len(body),
         "body_truncated": truncated,
         "excerpt": _redact(text[:EXCERPT_CHARS], secrets),
-        "content_type": _redact(
-            str(getattr(response, "headers", {}).get("Content-Type", "") or ""), secrets
-        ),
+        "content_type": _redact(content_type, secrets),
     }
 
 

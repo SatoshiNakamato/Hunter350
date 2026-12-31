@@ -14,6 +14,13 @@ TOKEN_B = "token-bbb-222"
 ENV_TOKENS = {"H350_ACCOUNT_A_TOKEN": TOKEN_A, "H350_ACCOUNT_B_TOKEN": TOKEN_B}
 
 
+class _FlakyBody(io.BytesIO):
+    """Body stream that fails mid-read, like a dropped connection."""
+
+    def read(self, size=-1):
+        raise ConnectionResetError("connection reset by peer mid-body")
+
+
 class _Resp:
     def __init__(self, status, body, content_type="application/json"):
         self.status = status
@@ -139,6 +146,32 @@ class AuthzMatrixTests(unittest.TestCase):
         self.assertEqual(
             dispatch.seen_headers["account_a"]["Authorization"], "Bearer " + TOKEN_A
         )
+
+    def test_http_error_with_unreadable_body_still_diffs_all_identities(self):
+        # Regression: an HTTPError body that fails mid-read (dropped
+        # connection) previously escaped diff_identities entirely, aborting
+        # the remaining identities instead of reporting a structured capture.
+        dispatch = _dispatch_by_identity(
+            lambda request: (_ for _ in ()).throw(
+                HTTPError(request.full_url, 500, "Server Error", {}, _FlakyBody(b"partial"))
+            ),
+            lambda request: _Resp(200, b'{"invoice":"mine"}'),
+            lambda request: _Resp(200, b'{"invoice":"mine"}'),
+        )
+        with patch.dict(os.environ, ENV_TOKENS), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://app.target.test/api/invoices/1", allowed_hosts=["app.target.test"]
+            )
+        self.assertEqual(result["status"], "DIFFED")
+        self.assertEqual(result["identities_attempted"], ["anonymous", "account_a", "account_b"])
+        self.assertEqual(result["anonymous_statuses"], [500])
+        anonymous = result["captures"]["anonymous"]
+        self.assertEqual(anonymous["capture_error"], "BODY_READ_FAILED")
+        self.assertEqual(anonymous["body_sha256"], "")
+        # Identical A/B bodies: the unreadable anonymous body must not
+        # manufacture a body-divergence / IDOR hypothesis.
+        self.assertEqual(result["candidate_class"], "authorization")
 
     def test_cli_prints_json_and_signals_blocked_runs(self):
         with patch.dict(os.environ, ENV_TOKENS), \
