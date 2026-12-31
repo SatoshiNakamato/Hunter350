@@ -92,3 +92,154 @@ class ResearchCycleFailureAccountingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetryWaitingDiagnosticsTests(unittest.TestCase):
+    """Deferred cycles must identify the waiting program, deadline, and
+    reason in structured logs — counts alone previously left operators
+    with program_handle=none and no way to tell a legitimate backoff
+    from a stuck selection. Diagnostics must not change eligibility."""
+
+    def _run_hunt(self, memory, program, research_program=None):
+        from hunter350 import autonomous
+
+        patches = [
+            patch.object(autonomous.research_memory, "ResearchMemory",
+                         return_value=memory),
+            patch.object(autonomous, "_queue_completed_program_notifications"),
+            patch.object(autonomous, "refresh_public_poc_intelligence",
+                         return_value={"status": "OK"}),
+            patch("hunter350.research_tips.refresh_public_research_tips",
+                  return_value={"status": "OK"}),
+            patch("hunter350.email_outbox.deliver_pending", return_value={}),
+            patch.object(autonomous, "_discover_program_inventory",
+                         return_value=[program]),
+            patch.object(autonomous, "_research_eligible_programs",
+                         return_value=[program]),
+            patch.object(autonomous, "_filter_completed_programs",
+                         return_value=([program], 0, 0)),
+        ]
+        if research_program is not None:
+            patches.append(patch.object(
+                autonomous, "_research_program", return_value=research_program))
+        for started in patches:
+            started.start()
+        output = StringIO()
+        try:
+            with redirect_stdout(output):
+                result = autonomous.run_autonomous_hunt()
+        finally:
+            for started in reversed(patches):
+                started.stop()
+        events = []
+        for line in output.getvalue().splitlines():
+            if line.startswith("{"):
+                try:
+                    events.append(__import__("json").loads(line))
+                except ValueError:
+                    continue
+        return result, events
+
+    def test_deferred_retry_logs_identify_program_deadline_and_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            retry = memory.record_failure(
+                {"handle": "hcaptcha"}, "IncompleteResearchCycle",
+                base_delay_minutes=15, max_delay_minutes=15,
+                diagnostic={
+                    "stage": "research_cycle",
+                    "error_class": "incomplete_research",
+                    "exception_type": "IncompleteResearchCycle",
+                    "error_at": "autonomous.py:999",
+                    "http_status": 404,
+                })
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            result, events = self._run_hunt(memory, program)
+            # Behavior unchanged: deferred, deadline/attempts untouched.
+            self.assertEqual(result, 2)
+            row = memory.state["programs"]["hcaptcha"]
+            self.assertEqual(row["retry_at"], retry["retry_at"])
+            self.assertEqual(row["failure_attempts"], 1)
+            waiting = [e for e in events if e.get("event") == "program_retry_waiting"]
+            self.assertEqual(len(waiting), 1)
+            event = waiting[0]
+            self.assertEqual(event["program_handle"], "hcaptcha")
+            self.assertEqual(event["retry_at"], retry["retry_at"])
+            self.assertGreater(event["retry_after_seconds"], 0)
+            self.assertEqual(event["failure_attempts"], 1)
+            self.assertEqual(event["failure_stage"], "research_cycle")
+            self.assertEqual(event["failure_error_class"], "incomplete_research")
+            self.assertEqual(event["failure_exception_type"], "IncompleteResearchCycle")
+            self.assertEqual(event["failure_error_at"], "autonomous.py:999")
+            self.assertEqual(event["failure_http_status"], 404)
+            deferred = next(
+                e for e in events if e.get("event") == "research_cycle_deferred")
+            self.assertEqual(deferred["retry_waiting_programs"], 1)
+            self.assertEqual(deferred["retry_waiting_handles"], ["hcaptcha"])
+            self.assertEqual(deferred["server_rate_limited_handles"], [])
+
+    def test_deferred_rate_limit_logs_identify_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            until = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+            memory.state["programs"]["hcaptcha"] = {
+                "rate_limit_until": until,
+                "rate_limit_reason": "server_429",
+                "last_status": "RATE_LIMITED",
+            }
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            result, events = self._run_hunt(memory, program)
+            self.assertEqual(result, 2)
+            waiting = [e for e in events
+                       if e.get("event") == "program_rate_limited_waiting"]
+            self.assertEqual(len(waiting), 1)
+            self.assertEqual(waiting[0]["program_handle"], "hcaptcha")
+            self.assertEqual(waiting[0]["rate_limit_until"], until)
+            self.assertEqual(waiting[0]["rate_limit_reason"], "server_429")
+            self.assertGreater(waiting[0]["retry_after_seconds"], 0)
+            self.assertFalse(
+                [e for e in events if e.get("event") == "program_retry_waiting"])
+            deferred = next(
+                e for e in events if e.get("event") == "research_cycle_deferred")
+            self.assertEqual(deferred["server_rate_limited_handles"], ["hcaptcha"])
+            self.assertEqual(deferred["retry_waiting_handles"], [])
+
+    def test_due_program_emits_no_waiting_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            outcome = {
+                "status": "PROCESSED",
+                "disposition": "NO_REPORTABLE_FINDING",
+                "coverage_status": "IN_SCOPE_COVERAGE_COMPLETE",
+                "target_requests": 0,
+            }
+            result, events = self._run_hunt(
+                memory, program, research_program=outcome)
+            self.assertEqual(result, 0)
+            self.assertFalse(
+                [e for e in events if e.get("event") in {
+                    "program_retry_waiting", "program_rate_limited_waiting"}])
+
+    def test_malformed_retry_at_remains_due_without_waiting_event(self):
+        # Fail-open eligibility for malformed persisted state is unchanged:
+        # an unparseable retry_at must not strand an otherwise due program.
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.state["programs"]["hcaptcha"] = {
+                "retry_at": "not-a-timestamp",
+                "failure_attempts": "bogus",
+                "last_status": "RESEARCH_ERROR_URLError",
+            }
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            outcome = {
+                "status": "PROCESSED",
+                "disposition": "NO_REPORTABLE_FINDING",
+                "coverage_status": "IN_SCOPE_COVERAGE_COMPLETE",
+                "target_requests": 0,
+            }
+            result, events = self._run_hunt(
+                memory, program, research_program=outcome)
+            self.assertEqual(result, 0)
+            self.assertFalse(
+                [e for e in events if e.get("event") == "program_retry_waiting"])

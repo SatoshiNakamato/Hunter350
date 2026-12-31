@@ -3460,6 +3460,61 @@ def run_autonomous_hunt() -> int:
             waiting_status = "WAITING_FOR_RESEARCH_RETRY"
         else:
             waiting_status = "NO_DUE_RESEARCH_PROGRAMS"
+        # Per-program retry diagnostics: aggregate counts alone cannot
+        # identify which program is waiting, until when, or why (the
+        # cycle log context stays program_handle="none" by design here).
+        # Emit the persisted retry/rate-limit state per waiting program —
+        # handle, deadline, remaining seconds, attempts, and the sanitized
+        # original failure category — without changing any eligibility.
+        _retry_waiting_handles: list[str] = []
+        _rate_limited_waiting_handles: list[str] = []
+        for _candidate in active_programs:
+            _candidate_handle = str(_candidate.get("handle") or "")
+            if not _candidate_handle:
+                continue
+            _candidate_row = (memory.state.get("programs") or {}).get(
+                _candidate_handle) or {}
+            _candidate_diag = _candidate_row.get("last_failure")
+            if not isinstance(_candidate_diag, dict):
+                _candidate_diag = {}
+            _candidate_attempts = research_memory._persisted_nonnegative_int(
+                _candidate_row.get("failure_attempts", 0))
+            _rate_info = memory.program_rate_limit_info(_candidate_handle)
+            _retry_info = memory.program_retry_info(_candidate_handle)
+            if _rate_info.get("rate_limited"):
+                _rate_limited_waiting_handles.append(_candidate_handle)
+                emit_log(
+                    "program_rate_limited_waiting",
+                    program_handle=_candidate_handle,
+                    rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+                    rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+                    retry_after_seconds=int(_rate_info.get("retry_after_seconds", 0) or 0),
+                    failure_attempts=_candidate_attempts,
+                    last_status=str(_candidate_row.get("last_status") or ""),
+                    waiting_status=waiting_status,
+                )
+            elif _retry_info.get("retry_pending"):
+                _retry_waiting_handles.append(_candidate_handle)
+                _http_status = _candidate_diag.get("http_status")
+                emit_log(
+                    "program_retry_waiting",
+                    program_handle=_candidate_handle,
+                    retry_at=str(_candidate_row.get("retry_at") or ""),
+                    retry_after_seconds=int(_retry_info.get("retry_after_seconds", 0) or 0),
+                    failure_attempts=_candidate_attempts,
+                    last_status=str(_candidate_row.get("last_status") or ""),
+                    failure_stage=str(_candidate_diag.get("stage") or ""),
+                    failure_error_class=str(_candidate_diag.get("error_class") or ""),
+                    failure_exception_type=str(
+                        _candidate_diag.get("exception_type") or ""),
+                    failure_error_at=str(_candidate_diag.get("error_at") or ""),
+                    failure_http_status=(
+                        _http_status
+                        if isinstance(_http_status, int)
+                        and not isinstance(_http_status, bool)
+                        else ""),
+                    waiting_status=waiting_status,
+                )
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
@@ -3482,7 +3537,8 @@ def run_autonomous_hunt() -> int:
         elif rate_limited_handles:
             print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
         elif retry_waiting_count:
-            emit_log("program_retries_waiting", program_count=retry_waiting_count)
+            emit_log("program_retries_waiting", program_count=retry_waiting_count,
+                     program_handles=_retry_waiting_handles)
         else:
             print("No due research programs; no targets contacted.")
         deferred = bool(rate_limited_handles or retry_waiting_count)
@@ -3491,6 +3547,8 @@ def run_autonomous_hunt() -> int:
             cycle_status="DEFERRED" if deferred else "IDLE",
             retry_waiting_programs=retry_waiting_count,
             server_rate_limited_programs=len(rate_limited_handles),
+            retry_waiting_handles=_retry_waiting_handles,
+            server_rate_limited_handles=_rate_limited_waiting_handles,
         )
         return 2 if deferred else 0
     pending_ai = memory.pending_ai_tasks()
