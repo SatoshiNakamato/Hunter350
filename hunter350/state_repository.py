@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -89,11 +90,14 @@ class GitHubEncryptedStateStore:
                 return response.status, raw
         except urllib.error.HTTPError as exc:
             with exc:
-                raw = exc.read(_MAX_RESPONSE_BYTES + 1)
+                try:
+                    raw = exc.read(_MAX_RESPONSE_BYTES + 1)
+                except (OSError, TimeoutError, http.client.HTTPException) as read_exc:
+                    raise StateRepositoryError("State repository error response could not be read.") from read_exc
                 if len(raw) > _MAX_RESPONSE_BYTES:
                     raise StateRepositoryError("State repository error response exceeded the configured size limit.") from exc
                 return exc.code, raw
-        except (OSError, TimeoutError) as exc:
+        except (OSError, TimeoutError, http.client.HTTPException) as exc:
             raise StateRepositoryError("State repository network request failed.") from exc
 
     def _request_url(self, method: str, url: str, payload: dict | None = None):
