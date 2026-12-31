@@ -1,4 +1,5 @@
 """Evidence hand-off binding regressions."""
+import hashlib
 import json
 import os
 import tempfile
@@ -151,6 +152,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
              }), \
+             patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")), \
              patch("hunter350.evidence_pipeline.send_detailed_report", return_value={"state": "SENT"}) as send:
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
@@ -206,6 +208,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
              }), \
+             patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")), \
              patch("hunter350.evidence_pipeline.send_detailed_report", side_effect=RuntimeError("smtp unavailable")):
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
@@ -328,6 +331,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
              }), \
+             patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")), \
              patch("hunter350.evidence_pipeline.send_detailed_report", return_value=None):
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
@@ -375,6 +379,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
              }), \
+             patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")), \
              patch("hunter350.evidence_pipeline.send_detailed_report",
                    return_value={"state": "FAILED", "last_error_type": "SMTPError"}):
             result = process_live_evidence_results([row], "sample-program", program={
@@ -593,6 +598,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
              }), \
+             patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")), \
              patch("hunter350.evidence_pipeline.send_detailed_report", return_value={"state": "SENT"}) as send:
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
@@ -645,6 +651,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                      "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                      "sequence": 1, "event_hash": "b" * 64,
                  }), \
+                 patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")), \
                  patch("hunter350.evidence_pipeline.send_detailed_report") as send:
                 validated_count = process_evidence_package(str(path))
         self.assertEqual(validated_count, 1)
@@ -795,6 +802,195 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                 self._restore_first_artifact(root, manifest, original)
                 self.assertEqual(process_evidence_package(str(package_path)), 1)
                 self.assertEqual(send.call_count, 2)
+
+
+    # -- Replay / ledger-deletion regressions (real render + outbox) --
+    def _genuine_ssrf_package(self, title="Validated SSRF proof",
+                              target="https://app.example/api/item"):
+        return {
+            "program": "sample-program", "target": target, "scope_reference": "scope-a",
+            "validator": "ssrf", "title": title, "impact_type": "ssrf",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence": {
+                "scope_confirmed": True, "policy_allows_test": True, "reproducible": True,
+                "actual_security_failure": True, "demonstrated_impact": True,
+                "researcher_controlled_data": True, "alternative_explanations_checked": True,
+                "evidence_artifact": "two independent researcher callback hits",
+                "impact_statement": "Target fetched researcher callback with unique token",
+                "reproduction_steps": ["Trigger SSRF parameter with owned callback"],
+            },
+            "class_proof": {
+                "callback_verified": True, "researcher_callback_endpoint": True,
+                "unique_correlation_token": True, "callback_event_count": 2,
+                "independent_token_matches": 2, "callback_token_sha256": "a" * 64,
+                "callback_host": "cb.example", "target_request_count": 2,
+                "researcher_callback_owned": True, "local_file_read": False,
+                "internal_network_access": False, "third_party_data_accessed": False,
+            },
+        }
+
+    def _genuine_ssrf_row(self, package):
+        return {"url": package["target"], "scope_reference": "scope-a",
+                "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK", "evidence_package": package}
+
+    def _stable_memory(self):
+        class StableMemory:
+            def __init__(self):
+                self.seen = {}
+
+            def record_finding(self, finding):
+                key = hashlib.sha256(
+                    f"{finding.get('program')}|{finding.get('target')}|"
+                    f"{finding.get('root_cause')}|{finding.get('impact_type')}".encode()
+                ).hexdigest()
+                if key in self.seen:
+                    return {"disposition": "POSSIBLE_DUPLICATE_REVIEW", "fingerprint": key,
+                            "seen_count": self.seen[key] + 1}
+                self.seen[key] = 1
+                return {"disposition": "NEW_FINGERPRINT", "fingerprint": key, "seen_count": 1}
+
+            def save(self):
+                return None
+
+        return StableMemory()
+
+    def _replay_harness(self, directory, sender):
+        base = Path(directory)
+        scope = {"id": "scope-a", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "max_severity": "critical", "reference": "scope-a"}}
+        good = {"handle": "sample-program", "policy": "automated testing allowed",
+                "research_eligible": True}
+        env = {"HUNTER350_RESEARCH_STATE": str(base / "research.json"),
+               "HUNTER350_EMAIL_OUTBOX_PATH": str(base / "outbox.sqlite3")}
+        patches = [
+            patch.dict(os.environ, env),
+            patch("hunter350.evidence_pipeline.ResearchMemory",
+                  return_value=self._stable_memory()),
+            patch("hunter350.evidence_pipeline.fetch_program_details", return_value=good),
+            patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]),
+            patch("hunter350.alerts._send_detailed_report_now", side_effect=sender),
+        ]
+        return patches
+
+    def test_replay_of_validated_evidence_does_not_resend_email(self):
+        # Identical validated evidence reprocessed (restart/replay) must not
+        # produce a second email: rendered bodies differ (timestamp,
+        # duplicate disposition), so delivery idempotency is keyed on the
+        # provenance event identity.
+        sent = []
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(
+                directory, lambda body, subject: sent.append((subject, body)))
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+                pkg = self._genuine_ssrf_package()
+                first = process_live_evidence_results(
+                    [self._genuine_ssrf_row(pkg)], "sample-program", program=program)
+                second = process_live_evidence_results(
+                    [self._genuine_ssrf_row(self._genuine_ssrf_package())],
+                    "sample-program", program=program)
+            finally:
+                for started in patches:
+                    started.stop()
+        self.assertEqual(first["validated"], 1)
+        self.assertTrue(first["email_sent"])
+        self.assertEqual(second["validated"], 1)
+        self.assertEqual(second["email_status"], "SENT")
+        self.assertEqual(len(sent), 1)
+
+    def test_uncertain_delivery_is_not_resent_on_replay(self):
+        from hunter350.alerts import SMTPDeliveryUncertain
+
+        calls = []
+
+        def uncertain(body, subject):
+            calls.append((subject, body))
+            raise SMTPDeliveryUncertain("disconnected mid-send")
+
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(directory, uncertain)
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+                first = process_live_evidence_results(
+                    [self._genuine_ssrf_row(self._genuine_ssrf_package())],
+                    "sample-program", program=program)
+                second = process_live_evidence_results(
+                    [self._genuine_ssrf_row(self._genuine_ssrf_package())],
+                    "sample-program", program=program)
+            finally:
+                for started in patches:
+                    started.stop()
+        self.assertEqual(first["email_status"], "UNCERTAIN")
+        self.assertFalse(first["email_sent"])
+        self.assertEqual(second["email_status"], "UNCERTAIN")
+        self.assertFalse(second["email_sent"])
+        self.assertEqual(len(calls), 1)
+
+    def test_delivery_withheld_when_ledger_deleted_after_recording(self):
+        sent = []
+
+        def deleting_record(package, result, duplicate):
+            provenance = _record_validated_evidence(package, result, duplicate)
+            Path(provenance["manifest_path"]).unlink()
+            return provenance
+
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(
+                directory, lambda body, subject: sent.append((subject, body)))
+            patches.append(patch(
+                "hunter350.evidence_pipeline._record_validated_evidence",
+                side_effect=deleting_record))
+            for started in patches:
+                started.start()
+            try:
+                result = process_live_evidence_results(
+                    [self._genuine_ssrf_row(self._genuine_ssrf_package())],
+                    "sample-program",
+                    program={"handle": "sample-program", "policy": "automated testing allowed"})
+            finally:
+                for started in patches:
+                    started.stop()
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["email_status"], "WITHHELD_PROVENANCE_LEDGER_MISSING")
+        self.assertFalse(result["email_sent"])
+        self.assertEqual(sent, [])
+
+    def test_delivery_withheld_when_ledger_replaced_with_empty_file(self):
+        sent = []
+
+        def emptying_record(package, result, duplicate):
+            provenance = _record_validated_evidence(package, result, duplicate)
+            Path(provenance["manifest_path"]).write_bytes(b"")
+            return provenance
+
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(
+                directory, lambda body, subject: sent.append((subject, body)))
+            patches.append(patch(
+                "hunter350.evidence_pipeline._record_validated_evidence",
+                side_effect=emptying_record))
+            for started in patches:
+                started.start()
+            try:
+                result = process_live_evidence_results(
+                    [self._genuine_ssrf_row(self._genuine_ssrf_package())],
+                    "sample-program",
+                    program={"handle": "sample-program", "policy": "automated testing allowed"})
+            finally:
+                for started in patches:
+                    started.stop()
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["email_status"], "WITHHELD_PROVENANCE_LEDGER_EVENT_MISSING")
+        self.assertFalse(result["email_sent"])
+        self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":

@@ -78,18 +78,26 @@ def _evidence_storage_paths() -> tuple[Path, Path]:
     return root, manifest
 
 
-def _provenance_delivery_check() -> tuple[bool, str]:
+def _provenance_delivery_check(expected_event_hashes=()) -> tuple[bool, str]:
     """Verify the full provenance ledger before any report email cites it.
 
     Recording already revalidates the ledger hash chain on every append, but
     recorded artifact files are never re-hashed afterwards; this check closes
     that gap at the exact point of reliance (delivery). Failure withholds the
     email while retaining persisted records for operator repair and re-ingest.
-    An absent ledger means nothing has been persisted in this storage view
+
+    When the caller expects specific just-recorded events, an absent ledger
+    or a ledger missing those events (deleted or replaced between recording
+    and delivery) fails closed: the email would otherwise cite provenance
+    hashes that no intact ledger contains. With no expected events, an
+    absent ledger means nothing has been persisted in this storage view
     (fresh install), so there is nothing to verify.
     """
     root, manifest = _evidence_storage_paths()
+    expected = {str(item or "") for item in expected_event_hashes if str(item or "")}
     if not manifest.exists():
+        if expected:
+            return False, "LEDGER_MISSING"
         return True, "NO_LEDGER_RECORDED"
     from .evidence_provenance import verify_provenance
 
@@ -98,7 +106,32 @@ def _provenance_delivery_check() -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001 - fail closed at the delivery boundary
         return False, type(exc).__name__
     status = str(result.get("status") or "UNKNOWN")
-    return status == "VERIFIED", status
+    if status != "VERIFIED":
+        return False, status
+    if expected:
+        try:
+            ledger = _read_regular_bytes(manifest, "Provenance ledger", 16 * 1024 * 1024)
+            present = set()
+            for line in ledger.splitlines():
+                if line.strip():
+                    present.add(str(json.loads(line).get("event_hash") or ""))
+        except Exception:  # noqa: BLE001 - fail closed at the delivery boundary
+            return False, "LEDGER_UNREADABLE"
+        if not expected <= present:
+            return False, "LEDGER_EVENT_MISSING"
+    return True, status
+
+
+def _delivery_idempotency_key(subject: str, event_hashes) -> str:
+    """Stable outbox key from provenance identity, immune to re-render drift.
+
+    Rendered bodies contain volatile lines (generation timestamp, duplicate
+    disposition) that change on replay; keying the outbox on those would
+    resend the same finding, including after an UNCERTAIN SMTP outcome.
+    """
+    material = str(subject or "") + "\0" + "\0".join(
+        sorted({str(item or "") for item in event_hashes if str(item or "")}))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
@@ -337,7 +370,8 @@ def process_evidence_package(path: str) -> int:
             pending.append(summary)
 
     if validated:
-        provenance_ok, provenance_status = _provenance_delivery_check()
+        provenance_ok, provenance_status = _provenance_delivery_check(
+            [row["provenance"]["event_hash"] for row in validated])
         if not provenance_ok:
             for row in validated:
                 row["provenance_error"] = "PROVENANCE_" + provenance_status
@@ -418,7 +452,12 @@ def process_evidence_package(path: str) -> int:
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
                 lines.append("**Dependency-edge evidence:**")
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
-        send_detailed_report("\n".join(lines))
+        send_detailed_report(
+            "\n".join(lines),
+            idempotency_key=_delivery_idempotency_key(
+                "[Hunter-350] Validated vulnerability report — manual review",
+                [row["provenance"]["event_hash"] for row in validated]),
+        )
     return len(validated)
 
 def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
@@ -567,7 +606,8 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     error_type = ""
     if validated:
         memory.save()
-        provenance_ok, provenance_status = _provenance_delivery_check()
+        provenance_ok, provenance_status = _provenance_delivery_check(
+            [item[3]["event_hash"] for item in validated])
         if not provenance_ok:
             pending += len(validated)
             validated = []
@@ -603,7 +643,10 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         )
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
         try:
-            delivery = send_detailed_report("\n".join(lines), subject=subject)
+            delivery = send_detailed_report(
+                "\n".join(lines), subject=subject,
+                idempotency_key=_delivery_idempotency_key(
+                    subject, [item[3]["event_hash"] for item in validated]))
             print(
                 "Evidence report email outbox: "
                 + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")

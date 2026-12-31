@@ -83,15 +83,27 @@ def enqueue_report(
     body: str,
     *,
     path: str | os.PathLike[str] | None = None,
+    idempotency_key: str | None = None,
 ) -> str:
-    """Persist one sanitized report; identical content is inserted only once."""
+    """Persist one sanitized report; identical content is inserted only once.
+
+    Callers that re-render a report on replay may pass a stable explicit
+    idempotency key (derived from provenance identity, not volatile body
+    text such as timestamps): the same key always resolves to the first
+    persisted row, so a SENT or UNCERTAIN report is never queued or sent
+    twice merely because the envelope was re-rendered.
+    """
     subject_text = str(subject or "").strip()[:180]
     body_text = str(body or "")
     if not subject_text or not body_text:
         raise EmailOutboxError("A non-empty report subject and body are required.")
     if len(body_text) > 300_000:
         raise EmailOutboxError("Report email exceeds the 300 KB outbox limit.")
-    key = hashlib.sha256((subject_text + "\0" + body_text).encode("utf-8")).hexdigest()
+    raw_key = str(idempotency_key or "").strip()
+    if raw_key:
+        key = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+    else:
+        key = hashlib.sha256((subject_text + "\0" + body_text).encode("utf-8")).hexdigest()
     now = time.time()
     try:
         with _connection(path) as connection:
@@ -319,8 +331,9 @@ def queue_and_deliver(
     body: str,
     *,
     path: str | os.PathLike[str] | None = None,
+    idempotency_key: str | None = None,
 ) -> dict:
     """Persist before sending, then return the durable state for this exact report."""
-    key = enqueue_report(subject, body, path=path)
+    key = enqueue_report(subject, body, path=path, idempotency_key=idempotency_key)
     deliver_pending(path=path)
     return report_status(key, path=path)
