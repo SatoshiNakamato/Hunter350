@@ -345,6 +345,47 @@ class ResourceGuardTests(unittest.TestCase):
             coordinator = resource_guard._StageCoordinator()
             self.assertTrue(coordinator._shared_memory_admitted())
 
+    def test_working_set_excludes_reclaimable_slab_inside_kernel(self):
+        # cgroup v2 reports slab_reclaimable as a component of the "kernel"
+        # counter (kernel >= slab >= slab_reclaimable). Reclaimable slab is
+        # shrinkable under pressure just like inactive file cache, so the
+        # resident kernel component is kernel - slab_reclaimable; the
+        # unreclaimable remainder stays charged.
+        self.cgroup.set_memory(current_mb=355, limit_mb=488)
+        self._set_full_stat(
+            anon_mb=120, active_file_mb=15, inactive_file_mb=190,
+            shmem_mb=0, kernel_mb=90, slab_reclaimable_mb=80,
+        )
+        with patch.dict(os.environ, self._env()):
+            snapshot = resource_guard.memory_snapshot()
+        # 120 anon + 15 active + 0 shmem + (90 - 80) resident kernel.
+        self.assertEqual(snapshot["working_set_mb"], 145)
+        self.assertEqual(resource_guard.memory_headroom_mb(snapshot), 488 - 145)
+        # Derivation from memory_stat_mb alone must agree.
+        derived = {"memory_stat_mb": snapshot["memory_stat_mb"]}
+        self.assertEqual(resource_guard.working_set_mb(derived), 145)
+
+    def test_working_set_clamps_reclaimable_slab_to_kernel_component(self):
+        # Inconsistent counters (slab_reclaimable > kernel) must clamp the
+        # kernel component at zero, never subtract from other components.
+        snapshot = {
+            "memory_stat_mb": {
+                "anon": 100, "active_file": 10, "shmem": 5, "kernel": 20,
+                "slab_reclaimable": 32,
+            },
+        }
+        self.assertEqual(resource_guard.working_set_mb(snapshot), 115)
+
+    def test_working_set_counts_full_kernel_without_slab_reclaimable(self):
+        # Older kernels/fixtures may omit slab_reclaimable: stay conservative
+        # and charge the whole kernel counter.
+        snapshot = {
+            "memory_stat_mb": {
+                "anon": 100, "active_file": 10, "shmem": 5, "kernel": 20,
+            },
+        }
+        self.assertEqual(resource_guard.working_set_mb(snapshot), 135)
+
     def test_shmem_is_not_credited_as_reclaimable_file_cache(self):
         self.cgroup.set_memory(current_mb=488, limit_mb=488)
         self.cgroup.set_reclaimable(inactive_file_mb=100, shmem_mb=100)

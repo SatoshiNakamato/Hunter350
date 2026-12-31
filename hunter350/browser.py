@@ -136,11 +136,14 @@ def _browser_memory_pressure(memory_state: dict):
     ):
         # memory.current includes inactive page cache, which can be reclaimed.
         # Use resident working-set categories and PSI to distinguish real
-        # pressure from a cache-heavy but healthy cgroup. Kernel includes slab,
-        # page tables and socket memory; do not double-count those subcategories.
-        working_set = sum(max(0, int(stats[key])) for key in (
-            "anon", "active_file", "shmem", "kernel",
-        ))
+        # pressure from a cache-heavy but healthy cgroup. The kernel counter
+        # includes slab, page tables and socket memory; do not double-count
+        # subcategories, but do exclude slab_reclaimable from it -- shrinkers
+        # reclaim that component under pressure like inactive file cache.
+        # resource_guard.working_set_mb is the single definition shared with
+        # pre-launch admission, so the two gates cannot drift apart.
+        from .resource_guard import working_set_mb as _snapshot_working_set_mb
+        working_set = _snapshot_working_set_mb({"memory_stat_mb": stats})
         memory_state["working_set_mb"] = working_set
         limit = memory_state.get("limit_mb")
         working_set_limit = (

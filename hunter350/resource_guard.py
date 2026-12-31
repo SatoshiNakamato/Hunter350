@@ -129,14 +129,26 @@ def memory_snapshot() -> dict:
     reclaimable_credit = reclaimable_bytes * 3 // 4
     effective_current = max(0, current - reclaimable_credit) if current is not None else None
     # Resident working set: pages the kernel cannot reclaim without evicting
-    # live data (anonymous memory, active file cache, shared memory, kernel).
-    # This is the same definition the browser watchdog enforces at runtime.
-    # Inactive file cache and reclaimable slab are deliberately excluded:
-    # the kernel reclaims them on demand when anonymous memory grows.
+    # live data (anonymous memory, active file cache, shared memory, and the
+    # non-reclaimable part of kernel memory). This is the same definition the
+    # browser watchdog enforces at runtime.
+    # Inactive file cache is deliberately excluded, and so is reclaimable
+    # slab: cgroup v2 reports slab_reclaimable as a component of the "kernel"
+    # counter (kernel >= slab >= slab_reclaimable), and shrinkers reclaim it
+    # under pressure just like inactive file cache. Charging the whole kernel
+    # counter here would count reclaimable slab as resident -- contradicting
+    # the effective estimate above, which credits 75% of it -- and could
+    # defer heavy stages over memory the kernel can drop on demand.
+    # slab_unreclaimable and the rest of kernel memory (stacks, page tables,
+    # sockets) stay charged; when slab_reclaimable is absent the whole kernel
+    # counter is charged (conservative fallback for older kernels).
     working_set = None
     if all(key in stats for key in ("anon", "active_file", "shmem", "kernel")):
+        kernel_resident = max(
+            0, stats["kernel"] - max(0, stats.get("slab_reclaimable", 0))
+        )
         working_set = (
-            stats["anon"] + stats["active_file"] + stats["shmem"] + stats["kernel"]
+            stats["anon"] + stats["active_file"] + stats["shmem"] + kernel_resident
         ) // (1024 * 1024)
     memory_peak = _read_int_file(f"{root}/memory.peak")
     snapshot: dict = {
@@ -187,8 +199,12 @@ def memory_snapshot() -> dict:
 
 
 def working_set_mb(snapshot: dict) -> int | None:
-    """Resident working set in MB: anon + active_file + shmem + kernel.
+    """Resident working set in MB.
 
+    anon + active_file + shmem + resident kernel, where resident kernel is
+    the "kernel" counter minus its reclaimable-slab component (cgroup v2:
+    kernel >= slab >= slab_reclaimable), clamped at zero. When
+    slab_reclaimable is absent the whole kernel counter is charged.
     Derived from memory.stat when the snapshot carries the per-key values
     (tests and older snapshots). Returns None when any component is missing.
     """
@@ -200,9 +216,17 @@ def working_set_mb(snapshot: dict) -> int | None:
         isinstance(stats.get(key), int)
         for key in ("anon", "active_file", "shmem", "kernel")
     ):
-        return sum(
-            max(0, int(stats[key]))
-            for key in ("anon", "active_file", "shmem", "kernel")
+        kernel_resident = max(0, int(stats["kernel"]))
+        slab_reclaimable = stats.get("slab_reclaimable")
+        if isinstance(slab_reclaimable, int):
+            kernel_resident = max(
+                0, kernel_resident - max(0, int(slab_reclaimable))
+            )
+        return (
+            max(0, int(stats["anon"]))
+            + max(0, int(stats["active_file"]))
+            + max(0, int(stats["shmem"]))
+            + kernel_resident
         )
     return None
 

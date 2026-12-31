@@ -129,6 +129,50 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertFalse(result["admitted"], result)
         self.assertIn("HEADROOM", result["reason"])
 
+    def test_reclaimable_slab_inside_kernel_does_not_block_browser(self):
+        # kernel=85 MB is mostly reclaimable slab (80 MB), which the kernel
+        # shrinks on demand like inactive file cache. Resident kernel is
+        # only 5 MB: working set 140 MB, headroom 348 MB >= 317 MB required.
+        # Counting the whole kernel counter (220 MB / 268 MB headroom) would
+        # wrongly reject Chromium.
+        slab_heavy = {
+            "limit_mb": 488,
+            "current_mb": 400,
+            "available_mb": 88,
+            "effective_current_mb": 198,
+            "effective_available_mb": 290,
+            "memory_stat_mb": {
+                "anon": 120, "active_file": 15, "inactive_file": 190,
+                "file": 205, "shmem": 0, "kernel": 85,
+                "slab_reclaimable": 80, "slab_unreclaimable": 5,
+            },
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=slab_heavy):
+            result = browser._browser_memory_admission()
+        self.assertTrue(result["admitted"], result)
+        self.assertEqual(result["working_set_mb"], 140)
+
+    def test_unreclaimable_kernel_dominates_admission_despite_slab_counter(self):
+        # Opposite composition: only 5 MB of the 85 MB kernel counter is
+        # reclaimable slab, so the resident kernel charge stays 80 MB and
+        # headroom (488 - 215 = 273 MB) remains below the required 317 MB.
+        kernel_heavy = {
+            "limit_mb": 488,
+            "current_mb": 400,
+            "available_mb": 88,
+            "effective_current_mb": 255,
+            "effective_available_mb": 233,
+            "memory_stat_mb": {
+                "anon": 120, "active_file": 15, "inactive_file": 190,
+                "file": 205, "shmem": 0, "kernel": 85,
+                "slab_reclaimable": 5, "slab_unreclaimable": 80,
+            },
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=kernel_heavy):
+            result = browser._browser_memory_admission()
+        self.assertFalse(result["admitted"], result)
+        self.assertEqual(result["working_set_mb"], 215)
+
     def test_reclaimable_cache_does_not_permanently_starve_browser(self):
         # Mirrors the production pattern: raw headroom is reduced by page
         # cache, while conservative effective headroom remains sufficient.
@@ -143,7 +187,7 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertEqual(result["required_headroom_mb"], 317)
 
         # Raw headroom alone no longer gates: with a measured working set
-        # of 112 MB the headroom is 376 MB even though raw is only 207 MB.
+        # of 110 MB the headroom is 378 MB even though raw is only 207 MB.
         cached["memory_stat_mb"] = {
             "anon": 90, "active_file": 12, "inactive_file": 175,
             "file": 187, "shmem": 0, "kernel": 10, "slab_reclaimable": 2,
@@ -151,8 +195,9 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
         self.assertTrue(result["admitted"], result)
-        self.assertEqual(result["headroom_mb"], 488 - (90 + 12 + 0 + 10))
-        self.assertEqual(result["working_set_mb"], 112)
+        # Resident kernel is 10 - 2 (reclaimable slab inside kernel) = 8 MB.
+        self.assertEqual(result["headroom_mb"], 488 - (90 + 12 + 0 + 8))
+        self.assertEqual(result["working_set_mb"], 110)
 
     def test_watchdog_fails_closed_when_effective_headroom_is_unavailable(self):
         state = {"safe_requests": 1, "threshold_mb": 256, "exceeded": False}
@@ -219,6 +264,54 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
             self.assertTrue(browser._browser_memory_pressure(state))
         self.assertEqual(state["working_set_mb"], 454)
+        self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
+
+    def test_watchdog_excludes_reclaimable_slab_from_working_set(self):
+        # kernel=90 MB of which 85 MB is reclaimable slab: resident kernel
+        # is 5 MB, so the working set is 275 MB -- below the 328 MB limit
+        # (488 - 160). Counting the whole kernel counter (360 MB) would
+        # abort healthy pages over memory the kernel can shrink on demand.
+        cached = {
+            "current_mb": 400, "limit_mb": 488, "available_mb": 88,
+            "effective_current_mb": 200, "effective_available_mb": 288,
+            "memory_stat_mb": {
+                "anon": 250, "active_file": 20, "shmem": 0, "kernel": 90,
+                "slab_reclaimable": 85,
+            },
+            "memory_pressure": {"some_avg10": 0.0, "full_avg10": 0.0},
+        }
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 256,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+            "memory_stat_mb": None, "limit_mb": None, "memory_pressure": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
+            self.assertFalse(browser._browser_memory_pressure(state))
+        self.assertEqual(state["working_set_mb"], 275)
+        self.assertFalse(state["exceeded"])
+
+    def test_watchdog_aborts_when_kernel_is_unreclaimable_slab(self):
+        # Same envelope but the 90 MB kernel counter is unreclaimable:
+        # working set 360 MB exceeds the 328 MB limit and must abort.
+        pressured = {
+            "current_mb": 400, "limit_mb": 488, "available_mb": 88,
+            "effective_current_mb": 200, "effective_available_mb": 288,
+            "memory_stat_mb": {
+                "anon": 250, "active_file": 20, "shmem": 0, "kernel": 90,
+                "slab_reclaimable": 0, "slab_unreclaimable": 90,
+            },
+            "memory_pressure": {"some_avg10": 0.0, "full_avg10": 0.0},
+        }
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 256,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+            "memory_stat_mb": None, "limit_mb": None, "memory_pressure": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertEqual(state["working_set_mb"], 360)
         self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
 
     def test_unknown_cgroup_headroom_fails_closed(self):
