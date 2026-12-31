@@ -54,6 +54,14 @@ def _clear_authorization_context(function):
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
 AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
+# Adapters executed by run_autonomous_live_checks itself, in reporting order.
+# The owned-callback SSRF checks are deliberately absent: they run in
+# run_autonomous_ssrf_chain_checks and must not be claimed by this pass.
+LIVE_CHECK_ADAPTERS = (
+    "cors_preflight", "reflected_input_canary", "sql_syntax_error_canary",
+    "template_expression_canary", "open_redirect_canary", "graphql_read_only",
+    "owned_synthetic_authorization",
+)
 
 
 def _expected_inert_expression_result(expression: str) -> str:
@@ -205,7 +213,11 @@ def _endpoint_inventory_entry_valid(endpoint: object) -> bool:
             or port not in (None, 443 if scheme == "https" else 80)):
         return False
     methods = endpoint.get("declared_methods")
-    return isinstance(methods, list) and bool(methods)
+    # An empty list is a legitimate "method not yet established" inventory
+    # state (common for JS-discovered routes), not malformed inventory. Such
+    # endpoints are dispositioned explicitly as SKIPPED_METHOD_UNKNOWN after
+    # bounded OPTIONS discovery instead of tainting the whole inventory.
+    return isinstance(methods, list)
 
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     rows, seen = [], set()
@@ -239,7 +251,17 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             if not isinstance(methods, list) or not methods:
                 continue
             normalized_methods = {str(method).strip().upper() for method in methods if str(method).strip()}
-            if not normalized_methods.intersection({"GET", "HEAD", "OPTIONS"}):
+            # Mirror the read-only carve-out in the validator loop: a POST-only
+            # GraphQL route is admitted for the __typename-only check. Without
+            # this, such endpoints vanish from both the safe set and the skip
+            # diagnostics while coverage still claims completion.
+            graphql_path = parsed.path.lower()
+            read_only_graphql_post = (
+                "POST" in normalized_methods
+                and ("graphql" in graphql_path or graphql_path.endswith("/gql"))
+            )
+            if (not normalized_methods.intersection({"GET", "HEAD", "OPTIONS"})
+                    and not read_only_graphql_post):
                 continue
             matches = [asset for asset in (assets or [])
                        if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
@@ -684,6 +706,9 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
     unsafe_method_skips = sum(
         1 for row in skips if row.get("status") == "SKIPPED_UNSAFE_METHODS"
     )
+    method_unknown_skips = sum(
+        1 for row in skips if row.get("status") == "SKIPPED_METHOD_UNKNOWN"
+    )
     reasons = []
     if malformed:
         reasons.append("MALFORMED_OR_INCOMPLETE_ENDPOINT_INVENTORY")
@@ -701,6 +726,7 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
         "unsupported_scheme_endpoint_count": scheme_skips,
         "http_endpoints_skipped_https_required": scheme_skips,
         "unsafe_method_endpoint_count": unsafe_method_skips,
+        "method_unknown_endpoint_count": method_unknown_skips,
         "safe_https_endpoint_count": max(0, int(safe_https_count or 0)),
     }
 
@@ -905,26 +931,39 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 continue
             asset = max(matches, key=lambda item: len(str(item.identifier)))
             raw_methods = endpoint.get("declared_methods")
-            if not isinstance(raw_methods, list):
-                continue
-            methods = {str(method).strip().upper() for method in raw_methods if str(method).strip()}
+            # Missing/non-list methods are also "method unknown": disposition
+            # them explicitly below instead of dropping the endpoint silently.
+            # (Entry validity still flags such rows as malformed inventory,
+            # so coverage stays blocked on both paths.)
+            methods = (
+                {str(method).strip().upper() for method in raw_methods if str(method).strip()}
+                if isinstance(raw_methods, list) else set()
+            )
             read_only_graphql_post = "POST" in methods and ("graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql"))
             unsupported_methods = sorted(
                 method for method in methods
                 if method not in {"GET", "HEAD", "OPTIONS"}
                 and not (method == "POST" and read_only_graphql_post)
             )
-            if scheme == "http" and any(
+            if scheme == "http" and methods and any(
                 asset.asset_type == "DOMAIN" and asset.eligible_for_submission
                 and url_is_in_scope(safe_url, asset)
                 for asset in assets
             ):
                 # _safe_endpoints maps this domain-scoped route to the HTTPS
                 # origin above; do not report the HTTP observation as a dead end.
+                # Method-less routes are not mapped (no safe method exists to
+                # send), so they fall through to an explicit skip row below.
                 continue
             if scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
                 skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
+            elif not methods:
+                skip_status = "SKIPPED_METHOD_UNKNOWN"
+                skip_reason = ("No HTTP method could be established for this route "
+                               "(bounded OPTIONS discovery, when attempted, advertised no "
+                               "safe method); no method was guessed and no request was "
+                               "sent to this endpoint.")
             elif unsupported_methods:
                 skip_status = "SKIPPED_UNSAFE_METHODS"
                 skip_reason = "Non-read-only methods require a separately authorized researcher-owned fixture workflow; they were not sent."
@@ -968,6 +1007,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         offset = 0
     endpoints = all_endpoints[offset:offset + limit]
     results, requests = list(inventory_skips) + list(method_discovery), method_discovery_requests
+    adapters_run: set[str] = set()
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
@@ -1060,6 +1100,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 elif requests + 4 <= request_limit:
                     wait_for_request_slot()
                     auth_result = _run_owned_auth_fixture(program, endpoint)
+                    if auth_result is not None:
+                        adapters_run.add("owned_synthetic_authorization")
                     last_request_at = time.monotonic()
                 else:
                     request_budget_hit = True
@@ -1254,6 +1296,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # Re-fetch current scope immediately before this separate network action.
         if budget_available() and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
             cors = paced_probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
+            adapters_run.add("cors_preflight")
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
             if retry_after_seconds:
@@ -1290,6 +1333,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             query = urlencode({param: marker})
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
             observed = paced_request(test_url)
+            adapters_run.add("reflected_input_canary")
             requests += 1
             retry_after_seconds = _retry_after_seconds(observed)
             if retry_after_seconds:
@@ -1325,6 +1369,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: marker + "'"}), ""))
                 observed = paced_request(test_url)
+                adapters_run.add("sql_syntax_error_canary")
                 requests += 1
                 retry_after_seconds = _retry_after_seconds(observed)
                 if retry_after_seconds:
@@ -1362,6 +1407,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: expression}), ""))
                 observed = paced_request(test_url)
+                adapters_run.add("template_expression_canary")
                 requests += 1
                 retry_after_seconds = _retry_after_seconds(observed)
                 if retry_after_seconds:
@@ -1413,6 +1459,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                    urlencode({param: destination}), ""))
             observed = paced_request(test_url)
+            adapters_run.add("open_redirect_canary")
             requests += 1
             retry_after_seconds = _retry_after_seconds(observed)
             if retry_after_seconds:
@@ -1459,6 +1506,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = paced_request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
+            adapters_run.add("graphql_read_only")
             requests += 1
             retry_after_seconds = _retry_after_seconds(observed)
             if retry_after_seconds:
@@ -1492,6 +1540,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             if requests + 4 <= request_limit:
                 wait_for_request_slot()
                 auth_result = _run_owned_auth_fixture(program, endpoint)
+                if auth_result is not None:
+                    adapters_run.add("owned_synthetic_authorization")
                 last_request_at = time.monotonic()
             else:
                 request_budget_hit = True
@@ -1535,6 +1585,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
             "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
             "SKIPPED_UNSAFE_METHODS", "SKIPPED_UNSUPPORTED_SCHEME",
+            "SKIPPED_METHOD_UNKNOWN",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
@@ -1583,8 +1634,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
-        "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
-                     "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
+        "adapters": [name for name in LIVE_CHECK_ADAPTERS if name in adapters_run],
         "class_coverage": coverage_catalog(str(program.get("handle") or "")),
         "limitations": {
             "injection": "Current live SQL syntax observation is a lead only; report-grade injection proof is not implemented.",

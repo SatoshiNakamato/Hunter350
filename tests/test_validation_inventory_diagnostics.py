@@ -56,6 +56,30 @@ class InventorySkipDiagnosticsTests(unittest.TestCase):
         self.assertIn("SCOPE_PAGINATION_NOT_COMPLETE",
                       result["inventory_truncation_reasons"])
 
+    def test_empty_declared_methods_is_valid_unknown_method_inventory(self):
+        # JS-discovered routes without an established method are legitimate
+        # inventory; they are dispositioned per-endpoint downstream rather
+        # than marking the whole inventory malformed.
+        self.assertTrue(_endpoint_inventory_entry_valid({
+            "url": "https://app.example.test/api/discovered-route",
+            "declared_methods": [],
+        }))
+        self.assertFalse(_endpoint_inventory_entry_valid({
+            "url": "https://app.example.test/api/discovered-route",
+        }))
+
+    def test_method_unknown_rows_are_counted_separately(self):
+        result = _inventory_skip_diagnostics(
+            [{"status": "SKIPPED_METHOD_UNKNOWN"},
+             {"status": "SKIPPED_METHOD_UNKNOWN"},
+             {"status": "SKIPPED_UNSAFE_METHODS"}],
+            [{"inventory_truncated": False, "pagination_complete": True}],
+            False, 3, 0,
+        )
+        self.assertEqual(result["method_unknown_endpoint_count"], 2)
+        self.assertEqual(result["unsafe_method_endpoint_count"], 1)
+        self.assertEqual(result["inventory_truncation_reasons"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
