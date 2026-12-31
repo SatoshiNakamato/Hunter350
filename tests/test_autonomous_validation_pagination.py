@@ -487,6 +487,125 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertIs(rows[0]["database_error_signal"], False)
         self.assertEqual(rows[0]["repetitions"], 2)
 
+    def test_canary_query_url_reconstruction(self):
+        from urllib.parse import parse_qsl, urlsplit
+
+        from hunter350.autonomous_validation import _canary_query_url
+
+        def pairs(url):
+            return parse_qsl(urlsplit(url).query, keep_blank_values=True)
+
+        # Duplicates collapse case-sensitively, first-seen order wins, and
+        # only the tested parameter carries a value.
+        built = _canary_query_url("https://example.com/s", "id", "V", ["id", "id", "lang", "ID"])
+        self.assertEqual(pairs(built), [("id", "V"), ("lang", ""), ("ID", "")])
+        # Existing query names are unioned in; observed values never replayed.
+        built = _canary_query_url("https://example.com:8443/s?lang=en&extra=1#frag", "id", "V", ["id"])
+        parsed = urlsplit(built)
+        self.assertEqual((parsed.scheme, parsed.hostname, parsed.port, parsed.path, parsed.fragment),
+                         ("https", "example.com", 8443, "/s", ""))
+        self.assertEqual(pairs(built), [("id", "V"), ("lang", ""), ("extra", "")])
+        # Case-sensitive parameter names are distinct parameters.
+        built = _canary_query_url("https://example.com/s?ID=9", "id", "V", [])
+        self.assertEqual(pairs(built), [("ID", ""), ("id", "V")])
+        # Missing inventory / tested param absent: param is still appended.
+        built = _canary_query_url("https://example.com/s", "q", "V", [])
+        self.assertEqual(pairs(built), [("q", "V")])
+        built = _canary_query_url("https://example.com/s", "q", "V", ["lang"])
+        self.assertEqual(pairs(built), [("lang", ""), ("q", "V")])
+        # Empty-valued existing parameters are preserved by name.
+        built = _canary_query_url("https://example.com/s?flag=&id=2", "id", "V", ["id"])
+        self.assertEqual(pairs(built), [("id", "V"), ("flag", "")])
+        # Values are URL-encoded (quote and space cannot break the query).
+        built = _canary_query_url("https://example.com/s", "q", "a'b c", ["q"])
+        self.assertEqual(pairs(built), [("q", "a'b c")])
+        self.assertNotIn("'", urlsplit(built).query)
+
+    def test_sql_canary_truncated_or_statusless_responses_never_signal(self):
+        # A positive SQL signal requires ALL FOUR responses (initial control,
+        # initial quote, confirmation control, confirmation quote) to be
+        # conclusive: present HTTP status, body captured, not truncated. A
+        # truncated control can hide a signature beyond the captured limit,
+        # which would fabricate a differential.
+        from urllib.parse import parse_qs, urlsplit
+
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                 "cycle_complete": True, "endpoints": [{
+                                     "url": "https://example.com/search", "declared_methods": ["GET"],
+                                     "query_parameter_names": ["id"], "class_hints": []}]},
+        }]}
+        signature = "You have an error in your SQL syntax near ''"
+
+        def run_mode(mode):
+            calls = {"search": 0}
+
+            def fake(url, method="GET", body=None, **kwargs):
+                if method != "GET" or urlsplit(url).path != "/search":
+                    return {"status": 200, "headers": {}, "body": "", "has_set_cookie": False}
+                value = (parse_qs(urlsplit(url).query).get("id") or [""])[0]
+                if "SQL-CANARY" not in value:
+                    return {"status": 200, "headers": {}, "body": "other check",
+                            "has_set_cookie": False}
+                calls["search"] += 1
+                sequence = calls["search"]
+                quoted = value.endswith("'")
+                resp = {"status": 500 if quoted and "error in your SQL" in signature else 200,
+                        "headers": {}, "has_set_cookie": False}
+                # Clean differential by default: quote -> signature, control -> clean.
+                resp["body"] = signature if quoted else "results for " + value
+                resp["body_truncated"] = False
+                truncated_at = {"control_truncated": 1, "quote_truncated": 2,
+                                "confirm_control_truncated": 3, "confirm_quote_truncated": 4}
+                if truncated_at.get(mode) == sequence:
+                    resp["body_truncated"] = True
+                statusless_at = {"quote_missing_status": 2, "confirm_quote_missing_status": 4}
+                if statusless_at.get(mode) == sequence:
+                    resp["status"] = None
+                return resp
+
+            with (
+                patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+                patch("hunter350.autonomous_validation._request", side_effect=fake),
+                patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+                patch("hunter350.autonomous_validation.time.sleep"),
+                patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                      side_effect=lambda *args, **kwargs: (lambda: True)),
+            ):
+                result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+            rows = [row for row in result["results"] if row.get("check") == "SQL_SYNTAX_ERROR_CANARY"]
+            self.assertEqual(len(rows), 1, mode)
+            return rows[0], calls["search"]
+
+        for mode, expected_status, expected_repetitions in (
+            ("control_truncated", "INCONCLUSIVE_TRUNCATED", 1),
+            ("quote_truncated", "INCONCLUSIVE_TRUNCATED", 1),
+            ("confirm_control_truncated", "INCONCLUSIVE_TRUNCATED", 2),
+            ("confirm_quote_truncated", "INCONCLUSIVE_TRUNCATED", 2),
+            ("quote_missing_status", "INCONCLUSIVE_RESPONSE", 1),
+            ("confirm_quote_missing_status", "INCONCLUSIVE_RESPONSE", 2),
+        ):
+            with self.subTest(mode=mode):
+                row, search_calls = run_mode(mode)
+                self.assertIs(row["database_error_signal"], False)
+                self.assertEqual(row["status"], expected_status)
+                self.assertNotEqual(row["status"], "ERROR_SIGNAL_ONLY")
+                self.assertEqual(row["repetitions"], expected_repetitions)
+                self.assertIs(row["response_truncated"], expected_status == "INCONCLUSIVE_TRUNCATED")
+                if expected_repetitions == 1:
+                    # Blocked before confirmation: no budget spent on repeats.
+                    self.assertEqual(search_calls, 2, mode)
+
+        # Control-truncated row records WHICH response was truncated.
+        row, _ = run_mode("control_truncated")
+        self.assertIs(row["control_response_truncated"], True)
+        self.assertIs(row["quote_response_truncated"], False)
+        row, _ = run_mode("confirm_quote_truncated")
+        self.assertIs(row["confirmation_quote_response_truncated"], True)
+        self.assertIs(row["confirmation_control_response_truncated"], False)
+
     def test_sql_canary_control_rate_limit_stops_before_quote(self):
         from urllib.parse import parse_qs, urlsplit
 

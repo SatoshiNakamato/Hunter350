@@ -1,4 +1,5 @@
 """Regression tests for browser research coverage metadata."""
+import os
 import tempfile
 import unittest
 from types import ModuleType
@@ -154,14 +155,86 @@ class BrowserPaginationTests(unittest.TestCase):
         # fetch/XHR there and silently degrading discovery.
         import inspect
 
+        import hunter350.browser as browser_module
+
         source = inspect.getsource(_run_browser_recon_locked)
-        self.assertIn("page.add_init_script(", source)
-        self.assertLess(source.index("page.add_init_script("),
-                        source.index("storage disabled"))
-        self.assertEqual(source.count("storage disabled"), 1)
+        self.assertIn("page.add_init_script(_XSS_SANDBOX_INIT_SCRIPT)", source)
+        self.assertNotIn("storage disabled", source)
+        # The strict script lives in exactly one module constant, installed
+        # only on the page; the shared-context recon script must not grow
+        # storage/fetch/XHR disabling.
+        module_source = inspect.getsource(browser_module)
+        self.assertEqual(module_source.count("storage disabled"), 1)
+        self.assertIn("_XSS_SANDBOX_INIT_SCRIPT", module_source)
         self.assertNotIn("xss_context", source)
         # Still exactly one browser context (no second-context fanout).
         self.assertEqual(source.count(".new_context("), 1)
+
+    @unittest.skipUnless(os.getenv("HUNTER350_REAL_CHROMIUM_TEST") == "1",
+                         "real-Chromium sandbox test runs only in the production-image CI smoke job")
+    def test_xss_sandbox_page_scope_real_chromium(self):
+        # Real-browser verification that the strict canary sandbox installed
+        # on one page does not leak into a later page in the same context.
+        # Locally and on the test runner this skips (no browser binary);
+        # the production-image smoke job sets the opt-in env var.
+        from playwright.sync_api import sync_playwright
+
+        from hunter350.browser import _XSS_SANDBOX_INIT_SCRIPT, _launch_chromium
+
+        playwright_cm = sync_playwright()
+        try:
+            playwright = playwright_cm.__enter__()
+            browser = _launch_chromium(
+                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
+        except Exception as exc:  # noqa: BLE001 - availability probe, not a failure
+            playwright_cm.__exit__(None, None, None)
+            self.skipTest(f"Chromium unavailable in this environment: {exc}")
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+            page.add_init_script(_XSS_SANDBOX_INIT_SCRIPT)
+            page.goto("data:text/html,<title>sandbox</title>", wait_until="domcontentloaded")
+            disabled = page.evaluate("""async () => {
+                const out = {};
+                out.fetch = await fetch('data:,x')
+                    .then(() => 'allowed', (e) => String(e && e.message || e));
+                try { new WebSocket('wss://127.0.0.1:9'); out.ws = 'allowed'; }
+                catch (e) { out.ws = String(e && e.message || e); }
+                try { new XMLHttpRequest().open('GET', 'data:,x'); out.xhr = 'allowed'; }
+                catch (e) { out.xhr = String(e && e.message || e); }
+                try { out.storage = String(window.localStorage); }
+                catch (e) { out.storage = String(e && e.message || e); }
+                document.cookie = 'h350=1';
+                out.cookie = document.cookie;
+                return out;
+            }""")
+            self.assertIn("network disabled", disabled["fetch"])
+            self.assertIn("network disabled", disabled["ws"])
+            self.assertIn("network disabled", disabled["xhr"])
+            self.assertIn("storage disabled", disabled["storage"])
+            self.assertEqual(disabled["cookie"], "")
+            page.close()
+            # A fresh page in the SAME context must be unaffected.
+            recon = context.new_page()
+            recon.goto("data:text/html,<title>recon</title>", wait_until="domcontentloaded")
+            allowed = recon.evaluate("""async () => {
+                const out = {};
+                out.fetch = await fetch('data:,hello')
+                    .then((r) => r.text(), (e) => 'ERR:' + String(e && e.message || e));
+                try { new WebSocket('wss://127.0.0.1:9'); out.ws = 'constructed'; }
+                catch (e) { out.ws = 'ERR:' + String(e && e.message || e); }
+                try { new XMLHttpRequest().open('GET', 'data:,hello'); out.xhr = 'opened'; }
+                catch (e) { out.xhr = 'ERR:' + String(e && e.message || e); }
+                return out;
+            }""")
+            self.assertEqual(allowed["fetch"], "hello")
+            self.assertEqual(allowed["ws"], "constructed")
+            self.assertEqual(allowed["xhr"], "opened")
+            recon.close()
+            context.close()
+        finally:
+            browser.close()
+            playwright_cm.__exit__(None, None, None)
 
     def test_unresolved_dns_advances_browser_queue_without_claiming_coverage(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",

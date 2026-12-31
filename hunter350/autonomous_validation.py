@@ -208,17 +208,46 @@ def _sql_error_signature(body: str) -> bool:
     return any(item in lowered for item in SQL_ERROR_SIGNATURES)
 
 
+def _conclusive_response(response: dict, had_body: bool) -> bool:
+    """True only when a response can support attribution.
+
+    A truncated body may hide an error signature beyond the captured limit
+    (e.g. in a negative control), and a missing HTTP status means transport
+    failure or an incomplete response. Neither can support a positive
+    differential signal.
+    """
+    return bool(had_body and response.get("status") is not None
+                and response.get("body_truncated") is not True)
+
+
 def _canary_query_url(url: str, param: str, value: str, param_names: list) -> str:
     """Build a canary URL preserving sibling parameter NAMES (empty values).
 
     Inventory retains parameter names only (values are stripped for privacy
     and never replayed), so siblings are preserved as empty-valued
     parameters: presence semantics stay closer to the observed request than
-    dropping them outright.
+    dropping them outright. Names already present in the URL's query string
+    are unioned in (names only, never values), duplicates are collapsed
+    case-sensitively preserving first-seen order, and the tested parameter
+    is guaranteed present exactly once with ``value``. Scheme, host, and
+    path of the endpoint URL are preserved; fragments are dropped.
     """
     parsed = urlsplit(url)
-    query = urlencode([(str(name), value if str(name) == param else "")
-                       for name in param_names])
+    names: list[str] = []
+
+    def add(raw_name: object) -> None:
+        text = str(raw_name or "")
+        if text and text not in names:
+            names.append(text)
+
+    for name in param_names or []:
+        add(name)
+    for existing_name, _existing_value in parse_qsl(parsed.query, keep_blank_values=True):
+        add(existing_name)
+    target = str(param or "")
+    if target and target not in names:
+        names.append(target)
+    query = urlencode([(name, value if name == target else "") for name in names])
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
 
 
@@ -1504,9 +1533,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                     "status": "RATE_LIMITED_STOP", "http_status": control.get("status"),
                                     "retry_after_seconds": retry_after_seconds})
                     break
+                control_had_body = "body" in control
                 control_body = control.pop("body", "")
                 control_signal = _sql_error_signature(control_body)
-                truncated_any = control.get("body_truncated") is True
+                control_conclusive = _conclusive_response(control, control_had_body)
+                control_truncated = control.get("body_truncated") is True
+                truncated_any = control_truncated
                 if requests >= request_limit:
                     request_budget_hit = True
                     results.append({
@@ -1530,13 +1562,22 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                     "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
                                     "retry_after_seconds": retry_after_seconds})
                     break
+                quote_had_body = "body" in observed
                 body = observed.pop("body", "")
-                truncated_any = truncated_any or observed.get("body_truncated") is True
-                # A missing control response cannot support attribution.
-                differential = bool(_sql_error_signature(body) and not control_signal
-                                    and control.get("status") is not None)
+                quote_truncated = observed.get("body_truncated") is True
+                truncated_any = truncated_any or quote_truncated
+                quote_conclusive = _conclusive_response(observed, quote_had_body)
+                # A truncated or status-less response cannot support
+                # attribution: a truncated control may hide a signature past
+                # the captured limit, fabricating a differential.
+                raw_differential = bool(_sql_error_signature(body) and not control_signal)
+                signature_pattern = raw_differential
+                attribution_conclusive = control_conclusive and quote_conclusive
+                differential = bool(raw_differential and attribution_conclusive)
                 repetitions = 1
                 confirmed = differential
+                repeat_control_truncated = None
+                repeat_quote_truncated = None
                 if differential:
                     if requests + 2 > request_limit:
                         request_budget_hit = True
@@ -1563,8 +1604,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                         "status": "RATE_LIMITED_STOP", "http_status": repeat_control.get("status"),
                                         "retry_after_seconds": retry_after_seconds})
                         break
+                    repeat_control_had_body = "body" in repeat_control
                     repeat_control_body = repeat_control.pop("body", "")
-                    truncated_any = truncated_any or repeat_control.get("body_truncated") is True
+                    repeat_control_truncated = repeat_control.get("body_truncated") is True
+                    truncated_any = truncated_any or repeat_control_truncated
+                    repeat_control_conclusive = _conclusive_response(
+                        repeat_control, repeat_control_had_body)
                     if requests >= request_limit:
                         request_budget_hit = True
                         results.append({
@@ -1589,25 +1634,45 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                         "status": "RATE_LIMITED_STOP", "http_status": repeat_observed.get("status"),
                                         "retry_after_seconds": retry_after_seconds})
                         break
+                    repeat_quote_had_body = "body" in repeat_observed
                     repeat_body = repeat_observed.pop("body", "")
-                    truncated_any = truncated_any or repeat_observed.get("body_truncated") is True
+                    repeat_quote_truncated = repeat_observed.get("body_truncated") is True
+                    truncated_any = truncated_any or repeat_quote_truncated
+                    repeat_quote_conclusive = _conclusive_response(
+                        repeat_observed, repeat_quote_had_body)
                     repetitions = 2
-                    confirmed = bool(differential and _sql_error_signature(repeat_body)
-                                     and not _sql_error_signature(repeat_control_body)
-                                     and repeat_control.get("status") is not None)
+                    signature_pattern = bool(
+                        differential and _sql_error_signature(repeat_body)
+                        and not _sql_error_signature(repeat_control_body))
+                    attribution_conclusive = bool(
+                        attribution_conclusive and repeat_control_conclusive
+                        and repeat_quote_conclusive)
+                    confirmed = bool(signature_pattern and attribution_conclusive)
+                if confirmed:
+                    row_status = "ERROR_SIGNAL_ONLY"
+                elif signature_pattern and (truncated_any or not attribution_conclusive):
+                    # The signature pattern appeared but attribution is unsafe
+                    # (truncated/status-less response): never a positive signal.
+                    row_status = "INCONCLUSIVE_TRUNCATED" if truncated_any else "INCONCLUSIVE_RESPONSE"
+                else:
+                    row_status = "NOT_OBSERVED"
                 results.append({
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
                     "http_status": observed.get("status"), "response_truncated": truncated_any,
                     "control_http_status": control.get("status"),
                     "control_database_error_signal": control_signal,
+                    "control_response_truncated": control_truncated,
+                    "quote_response_truncated": quote_truncated,
+                    "confirmation_control_response_truncated": repeat_control_truncated,
+                    "confirmation_quote_response_truncated": repeat_quote_truncated,
                     "control_body_bytes": len(control_body),
                     "quote_body_bytes": len(body),
                     "database_error_signal": confirmed,
                     "repetitions": repetitions,
-                    "status": "ERROR_SIGNAL_ONLY" if confirmed else "NOT_OBSERVED",
+                    "status": row_status,
                     "proof_status": "NOT_PROVEN", "data_extracted": False,
-                    "note": "Quote perturbation compared against an identical no-quote negative control (siblings preserved by name); a detected signature must reproduce with a fresh marker pair. No boolean/time-based extraction or mutation.",
+                    "note": "Quote perturbation compared against an identical no-quote negative control (siblings preserved by name); a detected signature must reproduce with a fresh marker pair. Truncated or status-less responses make attribution inconclusive and never produce a signal. No boolean/time-based extraction or mutation.",
                 })
             if rate_limited:
                 break

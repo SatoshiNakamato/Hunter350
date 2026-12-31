@@ -207,6 +207,33 @@ _XSS_STATEFUL_PATH_TERMS = (
     "/reset", "/confirm", "/submit",
 )
 
+# Strict per-page sandbox for the isolated XSS canary page ONLY. Installed
+# via page.add_init_script on the disposable canary page; it must never be
+# registered on the shared browser context, where it would leak into later
+# recon pages and disable their fetch/XHR/storage.
+_XSS_SANDBOX_INIT_SCRIPT = """
+    (() => {
+      try { Object.defineProperty(Document.prototype, 'cookie', {
+        configurable: false, get: () => '', set: () => {}
+      }); } catch (_) {}
+      for (const name of ['localStorage', 'sessionStorage']) {
+        try { Object.defineProperty(window, name, {
+          configurable: false, get: () => { throw new Error('storage disabled'); }
+        }); } catch (_) {}
+      }
+      window.fetch = () => Promise.reject(new Error('network disabled'));
+      window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
+      window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
+      window.EventSource = class { constructor() { throw new Error('network disabled'); } };
+      if (navigator.sendBeacon) navigator.sendBeacon = () => false;
+      window.open = () => null;
+      window.alert = () => {};
+      window.confirm = () => false;
+      window.prompt = () => null;
+      document.addEventListener('submit', event => event.preventDefault(), true);
+    })();
+"""
+
 
 def _xss_candidates(endpoints: list[dict]) -> list[dict]:
     """Select only explicitly declared GET endpoints with inert query candidates."""
@@ -1282,28 +1309,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                                     # with the page; no second context/renderer is created.
                                     context.clear_cookies()
                                     page.unroute("**/*", route_request)
-                                    page.add_init_script("""
-                                        (() => {
-                                          try { Object.defineProperty(Document.prototype, 'cookie', {
-                                            configurable: false, get: () => '', set: () => {}
-                                          }); } catch (_) {}
-                                          for (const name of ['localStorage', 'sessionStorage']) {
-                                            try { Object.defineProperty(window, name, {
-                                              configurable: false, get: () => { throw new Error('storage disabled'); }
-                                            }); } catch (_) {}
-                                          }
-                                          window.fetch = () => Promise.reject(new Error('network disabled'));
-                                          window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
-                                          window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
-                                          window.EventSource = class { constructor() { throw new Error('network disabled'); } };
-                                          if (navigator.sendBeacon) navigator.sendBeacon = () => false;
-                                          window.open = () => null;
-                                          window.alert = () => {};
-                                          window.confirm = () => false;
-                                          window.prompt = () => null;
-                                          document.addEventListener('submit', event => event.preventDefault(), true);
-                                        })();
-                                    """)
+                                    page.add_init_script(_XSS_SANDBOX_INIT_SCRIPT)
                                     xss_page = page
                                     xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                                     xss_requests = {"document": 0, "blocked": 0}

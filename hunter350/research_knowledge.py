@@ -15,7 +15,6 @@ import sqlite3
 import uuid
 from datetime import UTC
 from pathlib import Path
-from typing import ClassVar
 from urllib.parse import urlsplit
 
 TRUST_TIERS = {"observed", "reported", "hypothesis", "unverified"}
@@ -91,12 +90,18 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
             outcome = "hypothesis"
         elif status.startswith("SKIPPED"):
             outcome = "not_tested"
-        elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
+        elif status.startswith("INCONCLUSIVE"):
+            # Attribution unsafe (e.g. truncated/status-less response): the
+            # test did not complete and must not count as tested.
             outcome = "blocked"
         elif proof == "EVIDENCE_CAPTURED":
             outcome = "evidence_captured"
         elif signal:
+            # Before the generic ERROR branch: ERROR_SIGNAL_ONLY is a
+            # defined signal status, not a validator failure.
             outcome = "signal"
+        elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
+            outcome = "blocked"
         elif status.startswith(("PENDING", "HYPOTHESIS", "LEAD")):
             outcome = "hypothesis"
         else:
@@ -445,15 +450,51 @@ class KnowledgeStore:
 
     # Consolidated per-(endpoint, class) test status derived from the ledger.
     # Fixture-channel rows never imply live execution; skipped/blocked rows
-    # never count as completed tests. Queue/hypothesis rows stay QUEUED.
-    _STATUS_BY_OUTCOME: ClassVar[dict[str, str]] = {
-        "evidence_captured": "CONFIRMED",
-        "signal": "SIGNAL_DETECTED",
-        "no_signal": "EXECUTED",
-        "blocked": "FAILED",
-        "not_tested": "SKIPPED",
-        "hypothesis": "QUEUED",
-    }
+    # never count as completed tests.
+    @staticmethod
+    def _endpoint_status(outcome: str, row_status: str, proof_status: str,
+                         channel: str) -> str:
+        """Refine a ledger outcome into the phase-5 status vocabulary.
+
+        Fixture rows keep their recorded execution result: a captured
+        fixture proof is EXECUTED (in the fixture channel), never QUEUED
+        and never CONFIRMED-as-live. Live inconclusive attributions need
+        validation; budget/policy deferrals stay distinct from skips and
+        failures.
+        """
+        status = str(row_status or "").upper()
+        proof = str(proof_status or "").upper()
+        if channel == "fixture":
+            if proof == "EVIDENCE_CAPTURED" or "PROOF_CAPTURED" in status \
+                    or "EVIDENCE_CAPTURED" in status or "_PROVEN" in status:
+                return "EXECUTED"
+            if status.startswith("SKIPPED") or proof == "APPROVED_FIXTURE_ONLY":
+                return "SKIPPED"
+            if "FAILED" in status or "ERROR" in status or status.startswith("BLOCKED"):
+                return "FAILED"
+            if status.startswith(("PENDING", "HYPOTHESIS", "QUEUED", "LEAD")):
+                return "QUEUED"
+            return "EXECUTED"
+        if outcome == "evidence_captured":
+            return "CONFIRMED"
+        if status.startswith("INCONCLUSIVE"):
+            return "VALIDATION_REQUIRED"
+        if outcome == "signal":
+            return "SIGNAL_DETECTED"
+        if "DEFERRED" in status or status.startswith("SKIPPED_REQUEST_BUDGET") \
+                or status == "SKIPPED_SCOPE_OR_REQUEST_BUDGET" \
+                or status == "RATE_LIMITED_STOP" \
+                or (status.startswith("BLOCKED") and ("SCOPE" in status or "POLICY" in status)):
+            return "DEFERRED"
+        if outcome == "not_tested":
+            return "SKIPPED"
+        if outcome == "blocked":
+            return "FAILED"
+        if outcome == "no_signal":
+            return "EXECUTED"
+        if outcome == "hypothesis":
+            return "QUEUED"
+        return "NOT_ATTEMPTED"
 
     def endpoint_class_test_status(
         self, program: str, *, channel: str = "live", limit: int = 500,
@@ -464,6 +505,12 @@ class KnowledgeStore:
         using the phase-5 status vocabulary. Only live-channel rows count
         toward live completion; fixture rows are reported under their own
         channel and never merged into live status.
+
+        Latest-row selection is deterministic (``occurred_at`` then
+        insertion ``rowid``) and performed per group in SQL, so ``limit``
+        bounds the number of distinct (endpoint, class) pairs returned —
+        ordered by most recent activity — never raw ledger rows. A raw-row
+        limit could silently hide quieter pairs behind noisy ones.
         """
         if not str(program or "").strip():
             return {}
@@ -475,9 +522,19 @@ class KnowledgeStore:
             rows = connection.execute("""
                 SELECT endpoint_fingerprint,vulnerability_class,outcome,status,
                        proof_status,technique,occurred_at
-                FROM test_ledger
-                WHERE program=? AND channel=? AND endpoint_fingerprint<>''
-                ORDER BY occurred_at DESC LIMIT ?
+                FROM (
+                    SELECT endpoint_fingerprint,vulnerability_class,outcome,status,
+                           proof_status,technique,occurred_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY endpoint_fingerprint, vulnerability_class
+                               ORDER BY occurred_at DESC, rowid DESC
+                           ) AS rn
+                    FROM test_ledger
+                    WHERE program=? AND channel=? AND endpoint_fingerprint<>''
+                )
+                WHERE rn=1
+                ORDER BY occurred_at DESC, rowid DESC
+                LIMIT ?
             """, (_clean(program, 160), channel,
                   max(1, min(int(limit), 5000)))).fetchall()
         except sqlite3.Error as exc:
@@ -488,11 +545,10 @@ class KnowledgeStore:
         for row in rows:
             key = (str(row["endpoint_fingerprint"]),
                    str(row["vulnerability_class"]).lower())
-            if key in latest:
-                continue
             latest[key] = {
-                "status": self._STATUS_BY_OUTCOME.get(
-                    str(row["outcome"]), "NOT_ATTEMPTED"),
+                "status": self._endpoint_status(
+                    str(row["outcome"]), str(row["status"] or ""),
+                    str(row["proof_status"] or ""), channel),
                 "outcome": str(row["outcome"]),
                 "row_status": str(row["status"] or "")[:100],
                 "proof_status": str(row["proof_status"] or "")[:80],
