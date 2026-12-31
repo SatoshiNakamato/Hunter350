@@ -169,16 +169,15 @@ def enqueue_report(
             # enforces one queued report per finding.
             connection.execute("BEGIN IMMEDIATE")
             if cleaned_keys:
-                placeholders = ",".join("?" for _ in cleaned_keys)
-                existing = connection.execute(
-                    f"SELECT finding_key, report_key FROM report_finding_dedupe"
-                    f" WHERE finding_key IN ({placeholders})",
-                    cleaned_keys,
-                ).fetchall()
-                conflicting = {
-                    str(row["finding_key"]) for row in existing
-                    if str(row["report_key"]) != key
-                }
+                conflicting = set()
+                for finding_key in cleaned_keys:
+                    row = connection.execute(
+                        "SELECT report_key FROM report_finding_dedupe"
+                        " WHERE finding_key = ?",
+                        (finding_key,),
+                    ).fetchone()
+                    if row is not None and str(row["report_key"]) != key:
+                        conflicting.add(finding_key)
                 if conflicting:
                     states = {}
                     for finding_key in conflicting:
