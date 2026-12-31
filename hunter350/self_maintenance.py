@@ -17,27 +17,10 @@ import traceback
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler
 
+from .protected_modules import PROTECTED_MODULES
+
 ROOT = Path(__file__).resolve().parents[1]
-PROTECTED = {
-    "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
-    "engineering_agent.py", "resource_guard.py", "rate_policy.py", "state_store.py",
-    "github_state_store.py", "remote_job_coordinator.py", "job_protocol.py",
-    "heavy_executor.py", "registration_discovery.py", "hackerone.py",
-    "research_tips.py", "external_skills.py", "payload_catalog.py",
-    "research_state_migration.py", "secret_impact.py",
-    "research_intelligence.py", "adaptive_research.py",
-    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "program_library.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
-    "operations.py", "policy.py", "self_maintenance.py",
-    "safe_http.py", "scope_guard.py", "nuclei_runner.py", "live_proof_registry.py",
-    "research_resources.py", "wildcard_discovery.py", "registration.py", "browser.py",
-    "account_vault.py", "account_access.py", "approved_fixture_validators.py",
-    "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
-    "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
-    "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
-    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py",
-    "capability_audit.py", "research_knowledge.py", "email_outbox.py", "evidence_provenance.py",
-}
+PROTECTED = PROTECTED_MODULES
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
 MAX_CONTEXT_CHARS = 100_000

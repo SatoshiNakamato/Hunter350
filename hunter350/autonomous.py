@@ -366,10 +366,9 @@ def _account_request_cooldown_hours() -> int:
 def _account_setup_skip_enabled(program_handle: str) -> bool:
     """Operator opt-out: skip account provisioning and setup requests.
 
-    Accepts a global switch (H350_ACCT_SETUP_SKIP), a plain per-program name
-    (H350_ACCT_SETUP_SKIP_WICKR) and the program-suffixed secret-style name
-    used in setup-request emails. Skipped programs keep every other validation
-    path running; account-dependent checks stay deferred fail-closed.
+    Accepts a global switch (H350_ACCT_SETUP_SKIP) and a sanitized per-program
+    suffix. Skipped programs keep every other validation path running;
+    account-dependent checks stay deferred fail-closed.
     """
     truthy = {"true", "1", "yes"}
     if os.getenv("H350_ACCT_SETUP_SKIP", "").strip().lower() in truthy:
@@ -1666,11 +1665,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             except Exception as readiness_exc:  # noqa: BLE001 - readiness reporting never blocks
                 print(f"Provisioning readiness line unavailable: {type(readiness_exc).__name__}.", flush=True)
             # Any authorization-dependent program attempts provisioning, not
-            # just two-account classes: csrf-only programs (for example wickr)
-            # previously never reached this branch because requires_two_accounts
-            # was False, so registration and autonomous discovery never ran for
-            # them. The vault pair satisfies both one-account and two-account
-            # readiness; the two-account cap stays enforced by the vault labels.
+            # just two-account classes. One-account checks must also reach this
+            # readiness path; the vault pair satisfies both one- and two-account
+            # readiness, while the two-account cap remains enforced by labels.
             try:
                 from .registration import (
                     _program_env_handle,

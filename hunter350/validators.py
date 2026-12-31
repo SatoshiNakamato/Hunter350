@@ -67,6 +67,13 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     kind = str(package.get("validator") or "")
     if kind not in VALIDATOR_TYPES:
         raise ValueError("Unknown validator type.")
+    proof_origin = str(package.get("proof_origin") or "").strip().upper()
+    if package.get("fixture_only") is True or proof_origin == "APPROVED_FIXTURE_ONLY":
+        return ValidationResult(
+            kind, "BLOCKED", False,
+            ("Approved-fixture evidence is never reportable as a live target finding.",),
+            str(package.get("impact_type") or "unknown"), 0,
+        )
     evidence = package.get("evidence")
     if not isinstance(evidence, dict):
         raise TypeError("Evidence object is required.")

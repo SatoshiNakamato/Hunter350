@@ -20,8 +20,8 @@ class EngineeringAgentTests(unittest.TestCase):
 
     def test_allowed_path_accepts_nonprotected_source_and_docs(self):
         self.assertEqual(
-            agent._allowed_path("hunter350/self_evolution.py").name,
-            "self_evolution.py",
+            agent._allowed_path("hunter350/lead_research.py").name,
+            "lead_research.py",
         )
         self.assertEqual(agent._allowed_path("docs/new-note.md").name, "new-note.md")
         self.assertEqual(agent._allowed_path("research/new-note.json").name, "new-note.json")
@@ -61,6 +61,19 @@ class EngineeringAgentTests(unittest.TestCase):
             "adaptive_research.py", "research_intelligence.py", "correlation.py",
         )
         for name in protected:
+            with self.subTest(name=name):
+                with self.assertRaises(agent.EngineeringError):
+                    agent._allowed_path("hunter350/" + name)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change("hunter350/" + name, "update")
+
+    def test_self_modification_paths_share_the_canonical_protected_module_set(self):
+        from hunter350.protected_modules import PROTECTED_MODULES
+
+        self.assertEqual(agent.PROTECTED_NAMES, PROTECTED_MODULES)
+        self.assertEqual(self_maintenance.PROTECTED, PROTECTED_MODULES)
+        for name in ("self_evolution.py", "protected_modules.py", "scope.py",
+                     "research_memory.py", "state_repository.py", "skill_execution.py"):
             with self.subTest(name=name):
                 with self.assertRaises(agent.EngineeringError):
                     agent._allowed_path("hunter350/" + name)

@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+from .protected_modules import PROTECTED_MODULES
+
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CONTEXT = 180_000
 SECRET_PATTERNS = (
@@ -25,29 +27,7 @@ SECRET_PATTERNS = (
 )
 MAX_FILE = 80_000
 MAX_FILES = 8
-PROTECTED_NAMES = {
-    "__init__.py", "__main__.py", "surface.py", "validation.py",
-    "validation_engine.py", "validators.py", "vulnerability_chaining.py",
-    "poc_report.py", "secret_impact.py", "operations.py",
-    "adaptive_research.py", "research_intelligence.py", "correlation.py",
-    "scope.py", "scope_guard.py", "policy.py", "program_library.py", "safe_http.py", "engine.py",
-    "autonomous.py", "autonomous_validation.py", "class_validators.py",
-    "class_proof_contracts.py", "approved_fixture_validators.py",
-    "evidence_pipeline.py", "evidence_provenance.py", "impact_gate.py",
-    "reporting.py", "findings.py", "account_vault.py",
-    "ai_analysis.py", "public_research.py", "research_resources.py", "research_knowledge.py",
-    "account_access.py", "self_maintenance.py", "engineering_agent.py",
-    "live_proof_registry.py", "chain_edge_evidence.py", "chain_executor.py",
-    "chain_fixture_adapter.py", "nuclei_runner.py", "terminal.py", "worker.py",
-    "resource_guard.py", "rate_policy.py", "state_store.py", "github_state_store.py",
-    "heavy_executor.py", "upstream_tools.py", "registration_discovery.py",
-    "hackerone.py", "research_tips.py", "external_skills.py",
-    "poc_intelligence.py", "payload_catalog.py",
-    "remote_job_coordinator.py", "job_protocol.py", "research_state_migration.py",
-    "research_memory.py", "email_outbox.py", "alerts.py",
-    "browser.py", "registration.py", "ssrf_validation.py", "chain_planner.py",
-    "runtime_health.py", "status_dashboard.py",
-}
+PROTECTED_NAMES = PROTECTED_MODULES
 FORBIDDEN_PARTS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".data", "data"}
 SECRET_NAME = re.compile(r"(?i)(secret|credential|token|password|\.env|private|evidence|\.pem|\.key)")
 METADATA = ROOT / ".git" / "hunter350-engineering-proposal.json"
