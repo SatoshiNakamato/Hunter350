@@ -162,6 +162,91 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 }, [self.asset], 10)
                 self.assertEqual(rows, [])
 
+    def test_post_only_graphql_endpoint_is_admitted_and_typename_checked(self):
+        # A POST-only /graphql route declared by a JS call site must enter the
+        # safe inventory for the read-only __typename check; previously it
+        # vanished from both the safe set and the skip diagnostics while
+        # coverage still reported completion.
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                 "cycle_complete": True, "endpoints": [
+                {"url": "https://example.com/api/status", "declared_methods": ["GET"],
+                 "query_parameter_names": [], "class_hints": []},
+                {"url": "https://example.com/graphql", "declared_methods": ["POST"],
+                 "query_parameter_names": [], "class_hints": [], "source": "javascript"},
+            ]},
+        }]}
+        rows = _safe_endpoints(scan, [self.asset], 10)
+        self.assertEqual([row["url"] for row in rows],
+                         ["https://example.com/api/status", "https://example.com/graphql"])
+
+        def fake_request(url, method="GET", **kwargs):
+            body = '{"data": {"__typename": "Query"}}' if method == "POST" else ""
+            return {"status": 200, "headers": {}, "body": body, "has_set_cookie": False}
+
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+        graphql_rows = [row for row in result["results"]
+                        if row.get("check") == "GRAPHQL_TYPENAME_READ_ONLY"]
+        self.assertEqual(len(graphql_rows), 1)
+        self.assertTrue(graphql_rows[0]["typename_returned"])
+        self.assertEqual(graphql_rows[0]["status"], "READ_ONLY_QUERY_RESPONDED")
+        self.assertTrue(result["coverage_complete"])
+        self.assertIn("graphql_read_only", result["adapters"])
+
+    def test_methodless_js_endpoints_get_skip_disposition_and_block_coverage(self):
+        # Routes whose HTTP method cannot be established (beyond the bounded
+        # OPTIONS discovery budget, or advertising no safe method) must each
+        # carry an explicit skip row and block coverage completion, instead of
+        # vanishing silently or tainting the whole inventory as malformed.
+        endpoints = [{"url": "https://example.com/api/status", "declared_methods": ["GET"],
+                      "query_parameter_names": [], "class_hints": []}]
+        endpoints += [{"url": f"https://example.com/api/js-route-{i}", "declared_methods": [],
+                       "query_parameter_names": [], "class_hints": [], "source": "javascript"}
+                      for i in range(13)]
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "pagination_complete": True,
+                                 "cycle_complete": True, "endpoints": endpoints},
+        }]}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request",
+                  return_value={"status": 200, "headers": {}, "body": "", "has_set_cookie": False}),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=10, delay=0)
+        unknown = [row for row in result["results"] if row.get("status") == "SKIPPED_METHOD_UNKNOWN"]
+        self.assertEqual(len(unknown), 13)
+        self.assertEqual(result["skipped_method_endpoints"], 13)
+        self.assertEqual(result["method_unknown_endpoint_count"], 13)
+        self.assertFalse(result["coverage_complete"])
+        self.assertFalse(result["inventory_truncated"])
+
+    def test_adapters_report_only_checks_actually_executed(self):
+        patches = self._patches()
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(
+                self.program, self.scan, max_checks=2, delay=0,
+            )
+        # The sample GET endpoints have no query parameters, GraphQL path, or
+        # auth hints, so only the CORS preflight actually executes. Adapters
+        # owned by other passes (SSRF chain) must never be claimed here.
+        self.assertEqual(result["adapters"], ["cors_preflight"])
+
     def test_methodless_javascript_route_uses_only_options_advertised_safe_methods(self):
         scan = {"observations": [{
             "url": "https://example.com/",
