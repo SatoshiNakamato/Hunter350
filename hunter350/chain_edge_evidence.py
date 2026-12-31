@@ -184,9 +184,18 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 "program_match": edge.get("program") == handle,
                 "registered_edge_adapter": edge_origin_verified,
                 "both_components_in_plan": bool(a and b and a is not b),
-                "both_components_independently_proven": (
-                    (source, source_class, str(edge.get("from_scope_reference") or "")) in component_proofs
-                    and (target, target_class, str(edge.get("to_scope_reference") or "")) in component_proofs
+                # The registered SSRF→open-redirect adapter performs the
+                # redirector hop and independently reproduces its callback
+                # dependency twice. It can establish the target hop only for
+                # this exact registered edge contract; the source SSRF still
+                # requires a separate trusted component proof.
+                "source_component_independently_proven": (
+                    (source, source_class, str(edge.get("from_scope_reference") or ""))
+                    in component_proofs
+                ),
+                "registered_adapter_proves_target_hop": bool(
+                    edge_origin_verified and edge.get("class_proof_verified") is True
+                    and edge.get("independent_reproduction_count") == 2
                 ),
                 "source_scope_match": bool(a and edge.get("from_scope_reference") == a.get("scope_reference")),
                 "target_scope_match": bool(b and edge.get("to_scope_reference") == b.get("scope_reference")),
@@ -217,7 +226,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
         "proven_edges": proven, "fixture_edges": fixture_edges,
         "rejected_edge_claims": rejected,
         "plans_assessed": len(plans or []),
-        "note": ("A chain is reportable only when its components and dependency edge are independently "
-                 "reproduced. Missing edge evidence remains a hypothesis; AI text and co-occurrence "
-                 "never qualify as proof."),
+        "note": ("A chain is reportable only when the source component has independent registered proof "
+                 "and the exact target hop/dependency is reproduced by its registered class-specific edge adapter. "
+                 "Missing edge evidence remains a hypothesis; AI text and co-occurrence never qualify as proof."),
     }

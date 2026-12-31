@@ -16,6 +16,7 @@ from .live_proof_registry import trusted_live_adapter
 LIVE_ADAPTER_IDS = {
     "owned_synthetic_authorization": "owned_synthetic_authorization.v1",
     "owned_callback_ssrf": "owned_callback_ssrf.v1",
+    "ssrf_open_redirect_chain": "owned_callback_ssrf_redirect_chain.v1",
     "isolated_browser_dom_canary": "isolated_browser_dom_canary.v1",
 }
 

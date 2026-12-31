@@ -51,6 +51,9 @@ from .validation_engine import build_validation_queue
 # Discovery and other bounded services share slots; Chromium owns the exclusive slot.
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
+run_approved_fixture_validators = serialized_memory_stage("approved_fixture_validation")(
+    run_approved_fixture_validators
+)
 
 
 
@@ -366,10 +369,9 @@ def _account_request_cooldown_hours() -> int:
 def _account_setup_skip_enabled(program_handle: str) -> bool:
     """Operator opt-out: skip account provisioning and setup requests.
 
-    Accepts a global switch (H350_ACCT_SETUP_SKIP), a plain per-program name
-    (H350_ACCT_SETUP_SKIP_WICKR) and the program-suffixed secret-style name
-    used in setup-request emails. Skipped programs keep every other validation
-    path running; account-dependent checks stay deferred fail-closed.
+    Accepts a global switch (H350_ACCT_SETUP_SKIP) and a sanitized per-program
+    suffix. Skipped programs keep every other validation path running;
+    account-dependent checks stay deferred fail-closed.
     """
     truthy = {"true", "1", "yes"}
     if os.getenv("H350_ACCT_SETUP_SKIP", "").strip().lower() in truthy:
@@ -1325,13 +1327,10 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
                                        tasks: list[dict] | None, *, limit: int) -> dict:
     """Resume every configured owned-fixture class across worker cycles."""
     handle = str(program.get("handle") or "")
-    deferred, reason = heavy_stage_deferred("approved_class_fixtures")
-    if deferred:
-        return {
-            "status": "RESOURCE_GUARD_DEFERRED", "reason": reason,
-            "checks_run": 0, "results": [], "coverage_complete": False,
-            "cycle_complete": False,
-        }
+    # Fixture validators are bounded HTTPS requests to a researcher-owned
+    # service, not memory-dominant browser/Nuclei work. Schedule them in a
+    # shared low-memory slot so the heavy-stage admission threshold cannot
+    # starve fixture evidence indefinitely; concurrency remains capped at two.
     cursor = memory.work_cursor_for(handle, "approved_class_fixtures")
     outcome = run_approved_fixture_validators(
         program, tasks, limit=limit,
@@ -1666,11 +1665,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             except Exception as readiness_exc:  # noqa: BLE001 - readiness reporting never blocks
                 print(f"Provisioning readiness line unavailable: {type(readiness_exc).__name__}.", flush=True)
             # Any authorization-dependent program attempts provisioning, not
-            # just two-account classes: csrf-only programs (for example wickr)
-            # previously never reached this branch because requires_two_accounts
-            # was False, so registration and autonomous discovery never ran for
-            # them. The vault pair satisfies both one-account and two-account
-            # readiness; the two-account cap stays enforced by the vault labels.
+            # just two-account classes. One-account checks must also reach this
+            # readiness path; the vault pair satisfies both one- and two-account
+            # readiness, while the two-account cap remains enforced by labels.
             try:
                 from .registration import (
                     _program_env_handle,

@@ -125,6 +125,44 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
             )
         },
     }
+    # Preserve the minimum sanitized chain contract needed to independently
+    # re-load a hash-verified finding into chain analysis after restart. Never
+    # persist callback tokens, full query strings, or raw request/response data.
+    chain = package.get("chain_evidence")
+    if isinstance(chain, dict):
+        components = chain.get("components")
+        record["chain_evidence"] = {
+            "proof_status": _safe_text(chain.get("proof_status"), 80),
+            "reproducible": proof.get("reproducible") is True,
+            "dependency_proven": chain.get("dependency_proven") is True,
+            "combined_impact_reproduced": chain.get("combined_impact_reproduced") is True,
+            "dependency": _safe_text(chain.get("dependency"), 1200),
+            "combined_impact": _safe_text(chain.get("combined_impact"), 1200),
+            "evidence_artifact": _safe_text(chain.get("evidence_artifact"), 3000),
+            "evidence_sha256": _safe_text(chain.get("evidence_sha256"), 64),
+            "proof_adapter": _safe_text(chain.get("proof_adapter"), 160),
+            "proof_origin": _safe_text(chain.get("proof_origin"), 100),
+            "components": [
+                {"class": _safe_text(row.get("class"), 80),
+                 "target": _safe_text(row.get("target"), 500),
+                 "scope_reference": _safe_text(row.get("scope_reference"), 160)}
+                for row in components[:4] if isinstance(row, dict)
+            ] if isinstance(components, list) else [],
+        }
+        typed_proof = package.get("class_proof")
+        typed_proof = typed_proof if isinstance(typed_proof, dict) else {}
+        chain_proof_fields = (
+            "independent_token_matches", "callback_event_count",
+            "callback_token_sha256", "redirector_scope_reference",
+            "redirector_dependency_verified", "combined_impact_reproduced",
+            "researcher_callback_owned", "local_file_read",
+            "internal_network_access", "third_party_data_accessed",
+        )
+        record["class_proof"] = {
+            key: (typed_proof.get(key) if type(typed_proof.get(key)) in {bool, int} else
+                  _safe_text(typed_proof.get(key), 160))
+            for key in chain_proof_fields if key in typed_proof
+        }
     payload = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()
     program_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(package.get("program") or "unknown"))[:80]
