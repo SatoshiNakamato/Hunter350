@@ -52,6 +52,36 @@ class PublicResearchTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_RESULTS")
         self.assertEqual(len(result["source_errors"]), 9)
 
+    def test_request_json_uses_safe_pinned_opener(self):
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                return b'{"ok": true}'
+
+        class FakeOpener:
+            def __init__(self):
+                self.request = None
+
+            def open(self, request, timeout):
+                self.request = request
+                return FakeResponse()
+
+        opener = FakeOpener()
+        url = "https://api.github.com/search/repositories?q=SSRF"
+        with patch.object(public_research, "safe_https_opener", return_value=opener) as make_opener:
+            result = public_research._request_json(url, token="test-token")
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(make_opener.call_args.args[0], url)
+        self.assertIsInstance(make_opener.call_args.args[1], public_research._NoRedirect)
+        self.assertEqual(opener.request.get_header("Authorization"), "Bearer test-token")
+
     def test_rejects_non_allowlisted_research_host(self):
         with self.assertRaises(ValueError):
             public_research._request_json("http://example.com/search")
