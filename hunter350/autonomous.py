@@ -382,7 +382,9 @@ def _mirror_cycle_event_to_stdout(event_type: str, **fields: object) -> None:
     so diagnostics can never interrupt research.
     """
     try:
-        emit_log(event_type, **fields)
+        from .cycle_events import sanitize_cycle_fields
+
+        emit_log(event_type, **sanitize_cycle_fields(fields))
     except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
         return
 
@@ -3543,38 +3545,42 @@ def run_autonomous_hunt() -> int:
             _retry_info = memory.program_retry_info(_candidate_handle)
             if _rate_info.get("rate_limited"):
                 _rate_limited_waiting_handles.append(_candidate_handle)
-                emit_log(
-                    "program_rate_limited_waiting",
-                    program_handle=_candidate_handle,
-                    rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
-                    rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
-                    retry_after_seconds=int(_rate_info.get("retry_after_seconds", 0) or 0),
-                    failure_attempts=_candidate_attempts,
-                    last_status=str(_candidate_row.get("last_status") or ""),
-                    waiting_status=waiting_status,
-                )
+                # Same sanitization as the trail mirrors: persisted status
+                # and reason strings must never leak URLs/secrets to stdout.
+                from .cycle_events import sanitize_cycle_fields as _sanitize_diag
+
+                emit_log("program_rate_limited_waiting", **_sanitize_diag({
+                    "program_handle": _candidate_handle,
+                    "rate_limit_until": str(_candidate_row.get("rate_limit_until") or ""),
+                    "rate_limit_reason": str(_candidate_row.get("rate_limit_reason") or ""),
+                    "retry_after_seconds": int(_rate_info.get("retry_after_seconds", 0) or 0),
+                    "failure_attempts": _candidate_attempts,
+                    "last_status": str(_candidate_row.get("last_status") or ""),
+                    "waiting_status": waiting_status,
+                }))
             elif _retry_info.get("retry_pending"):
                 _retry_waiting_handles.append(_candidate_handle)
                 _http_status = _candidate_diag.get("http_status")
-                emit_log(
-                    "program_retry_waiting",
-                    program_handle=_candidate_handle,
-                    retry_at=str(_candidate_row.get("retry_at") or ""),
-                    retry_after_seconds=int(_retry_info.get("retry_after_seconds", 0) or 0),
-                    failure_attempts=_candidate_attempts,
-                    last_status=str(_candidate_row.get("last_status") or ""),
-                    failure_stage=str(_candidate_diag.get("stage") or ""),
-                    failure_error_class=str(_candidate_diag.get("error_class") or ""),
-                    failure_exception_type=str(
+                from .cycle_events import sanitize_cycle_fields as _sanitize_diag
+
+                emit_log("program_retry_waiting", **_sanitize_diag({
+                    "program_handle": _candidate_handle,
+                    "retry_at": str(_candidate_row.get("retry_at") or ""),
+                    "retry_after_seconds": int(_retry_info.get("retry_after_seconds", 0) or 0),
+                    "failure_attempts": _candidate_attempts,
+                    "last_status": str(_candidate_row.get("last_status") or ""),
+                    "failure_stage": str(_candidate_diag.get("stage") or ""),
+                    "failure_error_class": str(_candidate_diag.get("error_class") or ""),
+                    "failure_exception_type": str(
                         _candidate_diag.get("exception_type") or ""),
-                    failure_error_at=str(_candidate_diag.get("error_at") or ""),
-                    failure_http_status=(
+                    "failure_error_at": str(_candidate_diag.get("error_at") or ""),
+                    "failure_http_status": (
                         _http_status
                         if isinstance(_http_status, int)
                         and not isinstance(_http_status, bool)
                         else ""),
-                    waiting_status=waiting_status,
-                )
+                    "waiting_status": waiting_status,
+                }))
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),

@@ -145,6 +145,17 @@ def _rotate_locked(path: Path) -> None:
             pass
 
 
+def sanitize_cycle_fields(fields: dict) -> dict:
+    """Apply the trail's field sanitization for reuse by stdout mirrors.
+
+    Stdout mirrors of trail events must expose exactly the same safe
+    summary as the durable record: whitelisted scalars only, URLs and
+    email/credential-shaped values redacted, whitespace collapsed,
+    oversized values truncated.
+    """
+    return _sanitize_fields(fields)
+
+
 def append_cycle_event(
     state_path: str | os.PathLike[str], event_type: str, **fields: object
 ) -> bool:

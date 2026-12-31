@@ -1172,19 +1172,22 @@ class ResearchMemory:
         # actual handle, deadline, attempts, and failure category greppable
         # in live logs alongside the durable trail record above.
         try:
+            from .cycle_events import sanitize_cycle_fields as _sanitize_mirror
             from .log_context import emit as _emit_retry_scheduled
 
-            _emit_retry_scheduled(
-                "retry_scheduled", program_handle=handle,
-                failure_attempts=attempts, retry_after_minutes=delay,
-                retry_at=retry_iso, last_status=last_status,
-                failure_stage=str(sanitized.get("stage") or ""),
-                failure_error_class=str(sanitized.get("error_class") or ""),
-                failure_exception_type=str(
+            _emit_retry_scheduled("retry_scheduled", **_sanitize_mirror({
+                "program_handle": handle,
+                "failure_attempts": attempts,
+                "retry_after_minutes": delay,
+                "retry_at": retry_iso,
+                "last_status": last_status,
+                "failure_stage": str(sanitized.get("stage") or ""),
+                "failure_error_class": str(sanitized.get("error_class") or ""),
+                "failure_exception_type": str(
                     sanitized.get("exception_type") or ""),
-                failure_error_at=str(sanitized.get("error_at") or ""),
-                failure_http_status=sanitized.get("http_status"),
-            )
+                "failure_error_at": str(sanitized.get("error_at") or ""),
+                "failure_http_status": sanitized.get("http_status"),
+            }))
         except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
             pass
         return {"failure_attempts": attempts, "retry_after_minutes": delay, "retry_at": retry_iso}

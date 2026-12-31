@@ -480,3 +480,135 @@ class CycleTrailStdoutMirrorTests(unittest.TestCase):
             events = read_cycle_events(state, limit=1000)
             seen = {row.get("sequence_number") for row in events}
             self.assertEqual(seen, set(range(400)))
+
+
+class CycleTrailStdoutMirrorSanitizationTests(unittest.TestCase):
+    """Every stdout mirror must pass the same sanitization as the durable
+    trail: secret-shaped values injected through dynamic fields (handles,
+    statuses, reasons, failure metadata) must leak into neither stdout
+    nor the trail, while safe handles/deadlines are preserved."""
+
+    SECRETS = ("abc123token", "xyzsecretvalue", "operator@example.com",
+               "x.example/callback")
+
+    def _assert_clean(self, text):
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, text)
+
+    def test_mirror_helper_sanitizes_dynamic_fields(self):
+        from hunter350.autonomous import _mirror_cycle_event_to_stdout
+
+        output = StringIO()
+        with redirect_stdout(output):
+            _mirror_cycle_event_to_stdout(
+                "program_deferred", program_handle="hcaptcha",
+                retry_at="https://x.example/callback?token=abc123token",
+                note="Bearer xyzsecretvalue for operator@example.com\nINJECTED",
+                oversized="A" * 5000,
+                retry_after_seconds=240,
+            )
+        text = output.getvalue()
+        self._assert_clean(text)
+        self.assertNotIn("INJECTED\n", text)
+        lines = [row for row in text.splitlines() if row.startswith("{")]
+        self.assertEqual(len(lines), 1)
+        event = __import__("json").loads(lines[0])
+        self.assertEqual(event["program_handle"], "hcaptcha")
+        self.assertEqual(event["retry_at"], "<url>")
+        self.assertEqual(event["retry_after_seconds"], 240)
+        self.assertLessEqual(len(event["oversized"]), 200)
+
+    def test_retry_scheduled_mirror_and_trail_redact_injected_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = str(Path(directory) / "research.json")
+            memory = ResearchMemory(state)
+            output = StringIO()
+            with redirect_stdout(output):
+                retry = memory.record_failure(
+                    {"handle": "hcaptcha"},
+                    "Evil https://x.example/callback?token=abc123token Bearer xyzsecretvalue",
+                    base_delay_minutes=1, max_delay_minutes=15,
+                    diagnostic={
+                        "stage": "research_cycle",
+                        "error_class": "incomplete_research",
+                        "detail": "operator@example.com Bearer xyzsecretvalue",
+                        "http_status": 404,
+                    })
+            stdout_text = output.getvalue()
+            self._assert_clean(stdout_text)
+            self._assert_clean(cycle_events_path(state).read_text())
+            mirrored = [
+                __import__("json").loads(line)
+                for line in stdout_text.splitlines() if line.startswith("{")
+            ]
+            rows = [e for e in mirrored if e.get("event") == "retry_scheduled"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["program_handle"], "hcaptcha")
+            self.assertEqual(rows[0]["retry_at"], retry["retry_at"])
+            self.assertEqual(rows[0]["failure_http_status"], 404)
+
+    def test_hunt_mirrors_redact_poisoned_persisted_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = str(Path(directory) / "research.json")
+            memory = ResearchMemory(state)
+            retry = memory.record_failure(
+                {"handle": "hcaptcha"}, "URLError",
+                base_delay_minutes=15, max_delay_minutes=15)
+            # Poison persisted dynamic fields after the legitimate retry
+            # was scheduled (status/reason strings are operator/runtime data).
+            row = memory.state["programs"]["hcaptcha"]
+            row["last_status"] = "https://x.example/callback?token=abc123token"
+            row["rate_limit_reason"] = "Bearer xyzsecretvalue operator@example.com"
+            cycle_events_path(state).unlink(missing_ok=True)
+
+            from hunter350 import autonomous
+            from hunter350.log_context import set_fields
+
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            patches = [
+                patch.object(autonomous.research_memory, "ResearchMemory",
+                             return_value=memory),
+                patch.object(autonomous, "_queue_completed_program_notifications"),
+                patch.object(autonomous, "refresh_public_poc_intelligence",
+                             return_value={"status": "OK"}),
+                patch("hunter350.research_tips.refresh_public_research_tips",
+                      return_value={"status": "OK"}),
+                patch("hunter350.email_outbox.deliver_pending", return_value={}),
+                patch.object(autonomous, "_discover_program_inventory",
+                             return_value=[program]),
+                patch.object(autonomous, "_research_eligible_programs",
+                             return_value=[program]),
+                patch.object(autonomous, "_filter_completed_programs",
+                             return_value=([program], 0, 0)),
+            ]
+            for started in patches:
+                started.start()
+            output = StringIO()
+            set_fields(cycle_id="boot-test:000009", program_handle="none")
+            try:
+                with redirect_stdout(output):
+                    result = autonomous.run_autonomous_hunt()
+            finally:
+                set_fields(cycle_id="", program_handle="none")
+                for started in reversed(patches):
+                    started.stop()
+            self.assertEqual(result, 2)
+            stdout_text = output.getvalue()
+            trail_text = cycle_events_path(state).read_text()
+            self.assertNotIn("abc123token", trail_text)
+            self.assertNotIn("xyzsecretvalue", trail_text)
+            # Mirrored events (selection/deferred/retry) are sanitized;
+            # #370's own diagnostics remain present and intact.
+            events = []
+            for line in stdout_text.splitlines():
+                if line.startswith("{"):
+                    events.append(__import__("json").loads(line))
+            for name in ("program_selection_evaluated", "program_deferred",
+                         "program_retry_waiting", "research_cycle_deferred"):
+                rows = [e for e in events if e.get("event") == name]
+                self.assertEqual(len(rows), 1, name)
+                self._assert_clean(__import__("json").dumps(rows[0]))
+            self.assertEqual(
+                next(e for e in events
+                     if e["event"] == "program_deferred")["retry_at"],
+                retry["retry_at"])
