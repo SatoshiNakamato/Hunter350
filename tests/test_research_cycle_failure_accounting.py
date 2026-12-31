@@ -100,7 +100,7 @@ class RetryWaitingDiagnosticsTests(unittest.TestCase):
     with program_handle=none and no way to tell a legitimate backoff
     from a stuck selection. Diagnostics must not change eligibility."""
 
-    def _run_hunt(self, memory, program, research_program=None):
+    def _run_hunt(self, memory, program, research_program=None, *, detailed=False):
         from hunter350 import autonomous
 
         patches = [
@@ -127,7 +127,10 @@ class RetryWaitingDiagnosticsTests(unittest.TestCase):
         output = StringIO()
         try:
             with redirect_stdout(output):
-                result = autonomous.run_autonomous_hunt()
+                if detailed:
+                    result = autonomous.run_autonomous_hunt_detailed()
+                else:
+                    result = autonomous.run_autonomous_hunt()
         finally:
             for started in reversed(patches):
                 started.stop()
@@ -177,6 +180,43 @@ class RetryWaitingDiagnosticsTests(unittest.TestCase):
             self.assertEqual(deferred["retry_waiting_programs"], 1)
             self.assertEqual(deferred["retry_waiting_handles"], ["hcaptcha"])
             self.assertEqual(deferred["server_rate_limited_handles"], [])
+
+    def test_detailed_hunt_reports_wakeup_at_earliest_deadline(self):
+        # The worker must be able to schedule its next cycle at the actual
+        # retry deadline instead of a fixed 300s recheck. Eligibility and
+        # the deadline itself are unchanged; only the wake-up is reported.
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            retry = memory.record_failure(
+                {"handle": "hcaptcha"}, "URLError",
+                base_delay_minutes=15, max_delay_minutes=15)
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            result, _events = self._run_hunt(memory, program, detailed=True)
+            code, next_wakeup = result
+            self.assertEqual(code, 2)
+            self.assertIsNotNone(next_wakeup)
+            # Fifteen-minute deadline minus elapsed cycle time.
+            self.assertGreater(next_wakeup, 800)
+            self.assertLessEqual(next_wakeup, 900)
+            row = memory.state["programs"]["hcaptcha"]
+            self.assertEqual(row["retry_at"], retry["retry_at"])
+
+    def test_detailed_hunt_rate_limit_wakeup_uses_rate_limit_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            until = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+            memory.state["programs"]["hcaptcha"] = {
+                "rate_limit_until": until,
+                "rate_limit_reason": "server_429",
+                "last_status": "RATE_LIMITED",
+            }
+            program = {"handle": "hcaptcha", "name": "hcaptcha"}
+            result, _events = self._run_hunt(memory, program, detailed=True)
+            code, next_wakeup = result
+            self.assertEqual(code, 2)
+            self.assertIsNotNone(next_wakeup)
+            self.assertGreater(next_wakeup, 500)
+            self.assertLessEqual(next_wakeup, 600)
 
     def test_deferred_rate_limit_logs_identify_program(self):
         with tempfile.TemporaryDirectory() as directory:

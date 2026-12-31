@@ -20,7 +20,7 @@ from .account_vault import AccountVault, AccountVaultError
 from .ai_analysis import provider_runtime_status
 from .alerts import smtp_healthcheck
 from .approved_fixture_validators import fixture_readiness
-from .autonomous import run_autonomous_hunt
+from .autonomous import run_autonomous_hunt_detailed
 from .branding import AGENT_NAME
 from .browser import browser_runtime_preflight
 from .capability_audit import build_capability_snapshot
@@ -213,6 +213,27 @@ def _interval_seconds() -> int:
     except (TypeError, ValueError):
         configured = 60
     return max(30, min(configured, 300))
+
+
+def _deferred_wait_seconds(next_wakeup_seconds: object, interval: int) -> int:
+    """Bound a deferred cycle's wait by its reported retry deadline.
+
+    A deferred cycle means no program is currently due; the next cycle
+    only becomes useful at the earliest retry/rate-limit deadline, so
+    wake there instead of after a fixed interval (which could start
+    eligible research minutes late). The wait is capped at one hour so
+    a corrupt far-future deadline still gets periodic rechecks, and
+    floored at one second so an already-expired deadline cannot spin.
+    Hunters that report no deadline keep the historical bounded recheck.
+    Backoff deadlines themselves are never altered here.
+    """
+    try:
+        value = float(next_wakeup_seconds)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return max(interval, 300)
+    if value != value or value in (float("inf"), float("-inf")):
+        return max(interval, 300)
+    return max(1, min(3600, int(value)))
 
 
 def _quota_backoff(previous: int) -> int:
@@ -525,7 +546,7 @@ def run_worker(
     *,
     max_cycles: int | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
-    hunt_fn: Callable[[], int] = run_autonomous_hunt,
+    hunt_fn: Callable[[], int | tuple[int, float | None]] = run_autonomous_hunt_detailed,
 ) -> int:
     """Run continuously; quota exhaustion pauses work and retries, not exits."""
     interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 5))
@@ -612,8 +633,13 @@ def run_worker(
             cycle_deferred = False
             state_recovery_failed = False
             program_library_failed = False
+            next_wakeup_seconds: float | None = None
             try:
                 result = hunt_fn()
+                # Detailed hunters report (exit_code, next_wakeup_seconds);
+                # bare-int hunters keep working with no deadline reported.
+                if isinstance(result, tuple) and len(result) == 2:
+                    result, next_wakeup_seconds = result
                 _mark_worker_progress()
                 cycle_deferred = result == 2
                 cycle_failed = result not in {0, 2}
@@ -705,7 +731,10 @@ def run_worker(
                     flush=True,
                 )
             elif cycle_deferred:
-                wait_for = max(interval, 300)
+                # Wake at the earliest retry/rate-limit deadline so due
+                # research is not started minutes late by a fixed recheck;
+                # without deadline information use the historical bound.
+                wait_for = _deferred_wait_seconds(next_wakeup_seconds, interval)
                 emit_log("research_cycle_recheck_scheduled", retry_in_seconds=wait_for)
             elif cycle_failed:
                 wait_for = min(900, max(interval, 60 * (2 ** min(cycle_failure_count - 1, 4))))

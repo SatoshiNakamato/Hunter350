@@ -233,6 +233,43 @@ class WorkerLifecycleTests(unittest.TestCase):
         finished = [row for row in events if row.get("event") == "research_cycle_finished"]
         self.assertEqual([row["cycle_status"] for row in finished], ["DEFERRED", "DEFERRED"])
 
+    def test_deferred_wakeup_aligns_to_retry_deadline(self):
+        # A deferred cycle must wake at its actual retry deadline, not a
+        # fixed 300s later: a deadline 45s out must not wait five minutes,
+        # and a far deadline must be capped instead of sleeping unbounded.
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        waits = []
+        outcomes = iter([(2, 45.0), (2, 10000.0), (2, 0.0)])
+        output = StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks", return_value=True),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+            }, clear=True),
+            redirect_stdout(output),
+        ):
+            result = worker.run_worker(
+                max_cycles=3, sleep_fn=waits.append,
+                hunt_fn=lambda: next(outcomes))
+        self.assertEqual(result, 0)
+        # 45s -> aligned to the deadline; 10000s -> capped at one hour
+        # (periodic recheck still bounds a corrupt far-future deadline);
+        # the third cycle is the last, so only two waits are recorded.
+        self.assertEqual(waits, [45, 3600])
+
+    def test_deferred_wakeup_falls_back_without_deadline_information(self):
+        # Hunters that return a bare exit code (no deadline) keep the
+        # historical bounded recheck instead of hot-looping.
+        self.assertEqual(worker._deferred_wait_seconds(None, 60), 300)
+        self.assertEqual(worker._deferred_wait_seconds("soon", 60), 300)
+        self.assertEqual(worker._deferred_wait_seconds(float("inf"), 60), 300)
+        self.assertEqual(worker._deferred_wait_seconds(0, 60), 1)
+        self.assertEqual(worker._deferred_wait_seconds(90, 60), 90)
+
     def test_program_library_backoff_is_exponential_and_bounded(self):
         with patch.dict(os.environ, {"HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "180"}):
             self.assertEqual(worker._program_library_backoff(0), 60)
