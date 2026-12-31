@@ -162,7 +162,8 @@ def _already_queued_finding_states(event_hashes) -> dict[str, tuple[str, str]]:
             str(item or "") for item in event_hashes if str(item or "")):
         try:
             row = report_finding_status(event_hash)
-        except Exception:  # noqa: BLE001, S112 - dedup lookup only; enqueue revalidates
+        except Exception as exc:  # noqa: BLE001 - dedup lookup only; enqueue revalidates
+            print(f"Evidence outbox finding lookup unavailable: {type(exc).__name__}")
             continue
         if row is not None:
             states[event_hash] = (

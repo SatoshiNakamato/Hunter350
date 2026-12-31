@@ -1013,8 +1013,11 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                     return self._genuine_ssrf_row(
                         self._genuine_ssrf_package(title=title, target=target))
 
-                a = lambda: row("Finding A proof", "https://app.example/api/a")
-                b = lambda: row("Finding B proof", "https://app.example/api/b")
+                def a():
+                    return row("Finding A proof", "https://app.example/api/a")
+
+                def b():
+                    return row("Finding B proof", "https://app.example/api/b")
                 first = process_live_evidence_results([a()], "sample-program", program=program)
                 self.assertEqual(first["email_status"], "SENT")
                 self.assertEqual(len(sent), 1)
@@ -1065,8 +1068,11 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                     return self._genuine_ssrf_row(
                         self._genuine_ssrf_package(title=title, target=target))
 
-                a = lambda: row("Finding A proof", "https://app.example/api/a")
-                b = lambda: row("Finding B proof", "https://app.example/api/b")
+                def a():
+                    return row("Finding A proof", "https://app.example/api/a")
+
+                def b():
+                    return row("Finding B proof", "https://app.example/api/b")
                 first = process_live_evidence_results([a()], "sample-program", program=program)
                 self.assertEqual(first["email_status"], "UNCERTAIN")
                 self.assertFalse(first["email_sent"])
