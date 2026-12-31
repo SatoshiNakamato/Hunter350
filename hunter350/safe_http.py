@@ -345,13 +345,16 @@ class _DiagnosticOpenerDirector(OpenerDirector):
         try:
             return super().open(fullurl, data=data, timeout=timeout)
         except HTTPError as exc:
-            # An HTTP response is not a transport failure. Callers that
-            # convert HTTPError into a normal return value (the encrypted
-            # state repository, where 404 is the missing-object sentinel)
-            # opt out so expected statuses do not masquerade as failures.
+            # An HTTP response is not a transport failure: it is emitted
+            # under its own event name (error_class still distinguishes
+            # http_response/redirect) so routine 404/403 responses do not
+            # masquerade as transport failures in operator logs. Callers
+            # that convert HTTPError into a normal return value (the
+            # encrypted state repository, where 404 is the missing-object
+            # sentinel) opt out of the diagnostic entirely.
             if self._emit_http_errors:
                 from .log_context import emit
-                emit("transport_failure", phase="http_request", **transport_error_fields(exc))
+                emit("http_error_response", phase="http_request", **transport_error_fields(exc))
             raise
         except (URLError, OSError, TimeoutError, ssl.SSLError) as exc:
             from .log_context import emit

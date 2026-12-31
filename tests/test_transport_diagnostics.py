@@ -71,6 +71,31 @@ class TransportDiagnosticTests(unittest.TestCase):
             opener.open("https://secret.example/private")
         self.assertIn('"error_class":"dns"', output.getvalue())
 
+    def test_http_responses_are_not_logged_as_transport_failures(self):
+        # An HTTP response (even 404/403) is a completed response, not a
+        # transport failure. It stays diagnosable (status + error class)
+        # but must not use the transport_failure event name, which is
+        # reserved for failures with no HTTP response (DNS/TLS/connection).
+        # Production logs showed routine 404s during chain revalidation
+        # masquerading as transport failures.
+        from hunter350.safe_http import _DiagnosticOpenerDirector
+
+        opener = _DiagnosticOpenerDirector()
+        opener._open = lambda *_a, **_k: (_ for _ in ()).throw(
+            HTTPError("https://secret.invalid/x", 404, "Not Found", {}, io.BytesIO(b"{}"))
+        )
+        output = io.StringIO()
+        with bind(deployment_revision="a" * 40, boot_id="boot-1",
+                  cycle_id="boot-1:000001", program_handle="hcaptcha"), \
+                redirect_stdout(output), self.assertRaises(HTTPError):
+            opener.open("https://secret.invalid/x")
+        line = output.getvalue()
+        self.assertNotIn('"event":"transport_failure"', line)
+        self.assertIn('"event":"http_error_response"', line)
+        self.assertIn('"http_status":404', line)
+        self.assertIn('"error_class":"http_response"', line)
+        self.assertNotIn("secret.invalid", line)
+
     def test_transport_event_has_cycle_correlation_without_sensitive_strings(self):
         from hunter350.safe_http import _DiagnosticOpenerDirector
 
