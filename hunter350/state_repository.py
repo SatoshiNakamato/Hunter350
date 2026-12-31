@@ -82,7 +82,11 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.") from None
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            opener = safe_https_opener(url, _NoRedirect())
+            # Every HTTP status is converted into a normal (status, body)
+            # result below (404 = missing object), so HTTP responses must
+            # not be logged as transport failures. Genuine DNS/TLS/
+            # connection failures still emit via the diagnostic opener.
+            opener = safe_https_opener(url, _NoRedirect(), emit_http_errors=False)
             with opener.open(request, timeout=20) as response:
                 raw = response.read(_MAX_RESPONSE_BYTES + 1)
                 if len(raw) > _MAX_RESPONSE_BYTES:

@@ -2,6 +2,7 @@
 import os
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.error import URLError
 
 from hunter350.validation import (
     ValidationError,
@@ -31,6 +32,16 @@ class ValidationAuthorizationTests(unittest.TestCase):
         with patch("hunter350.validation.safe_https_opener") as opener, self.assertRaises(ValidationError):
             _request_once("https://example.com/resource", None, lambda: False)
         opener.assert_not_called()
+
+    def test_resolver_failure_becomes_validation_error_not_raw_urlerror(self):
+        # safe_https_opener performs DNS preflight at construction; that
+        # construction must stay inside _request_once's transport handler
+        # (the same pattern surface discovery already fixed) or a resolver
+        # URLError escapes instead of the documented ValidationError.
+        with patch("hunter350.validation.safe_https_opener",
+                   side_effect=URLError("dns failure")), \
+             self.assertRaisesRegex(ValidationError, "Target request failed: URLError"):
+            _request_once("https://example.com/resource", None, lambda: True)
 
     def test_auth_plan_ignores_obsolete_global_toggle_but_checks_live_scope(self):
         plan = {
