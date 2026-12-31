@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "source": "Operator-supplied research tip (2026-12-31); derived from a supplied URL-encoded JSON request example.",
+  "usage_rules": "Hypothesis generation only. This payload is executable markup and is manual-review/fixture-only. It is not authorized for live third-party testing and never constitutes proof.",
+  "tips": [
+    {
+      "id": "TIP-032-json-embedded-html-script-injection",
+      "title": "JSON fields that carry HTML may expose an unconventional injection surface",
+      "category": "json-embedded-html-injection",
+      "classes": [
+        "cross_site_scripting",
+        "html_injection",
+        "stored_xss",
+        "reflected_xss",
+        "input_validation"
+      ],
+      "technique": "A JSON request parameter may contain a nested object whose html property is later interpreted by an HTML rendering sink. For example, the URL-encoded value `xxx=%7B%22html%22%3A%22%3Cscript%3Ealert%281%29%3C%2Fscript%3E%22%7D` decodes to `xxx={\"html\":\"<script>alert(1)</script>\"}`. The interesting boundary is not JSON parsing itself: determine whether the value remains data, is safely context-encoded, or reaches an HTML/script-capable sink.",
+      "how_to_test": [
+        "First confirm the exact application and endpoint are in scope and that this class of testing is explicitly permitted. Prefer the isolated Hunter350 fixture or a researcher-owned local application.",
+        "Send the encoded sample only to that isolated authorized fixture; retain the raw and URL-encoded forms as separate evidence.",
+        "Trace the `xxx` parameter through JSON parsing and downstream rendering. Check response content type, HTML context, and whether the value is escaped, sanitized, or inserted as text.",
+        "If execution behavior must be assessed, use only the isolated browser canary in the fixture. Do not execute the payload in the worker or against a live third-party application.",
+        "Treat JSON acceptance, reflection, or HTML rendering as a lead only. Require a controlled canary execution record and reproducible context before describing it as XSS."
+      ],
+      "impact_signals": [
+        "The JSON-contained html value reaches an HTML-capable sink without context-appropriate encoding in an authorized fixture.",
+        "The isolated browser canary records script execution attributable to the supplied value."
+      ],
+      "guardrails": "Manual review and isolated-fixture use only. Never auto-inject, auto-execute, or replay this payload against hCaptcha or another live third-party target. No external callbacks, credential collection, impersonation, data access, persistence, or state-changing actions. The payload is a test hypothesis, not authorization or proof."
+    }
+  ]
+}
