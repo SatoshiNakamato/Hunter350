@@ -5,6 +5,7 @@ from __future__ import annotations
 # isort: off
 import base64
 import binascii
+import contextlib
 import datetime
 import fcntl
 import json
@@ -46,6 +47,7 @@ class AccountVault:
         self.path = configured_path.parent.resolve() / configured_path.name
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._recovery_marker = self.path.with_name(self.path.name + ".recovery-complete")
+        self._lock_path = self.path.with_name(self.path.name + ".lock")
         self.recovery_info: dict | None = None
         self._recover_if_explicitly_requested()
         self._load_recovery_info()
@@ -84,6 +86,44 @@ class AccountVault:
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, AccountVaultError):
             self.recovery_info = {"status": "RECOVERY_MARKER_UNREADABLE"}
 
+    def _acquire_file_lock(self) -> int:
+        try:
+            descriptor = os.open(
+                self._lock_path,
+                os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                0o600,
+            )
+        except OSError as exc:
+            raise AccountVaultError("Account vault lock could not be opened safely.") from exc
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise AccountVaultError("Account vault lock must be a single-link regular file.")
+            os.fchmod(descriptor, 0o600)
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        except AccountVaultError:
+            os.close(descriptor)
+            raise
+        except OSError as exc:
+            os.close(descriptor)
+            raise AccountVaultError("Account vault lock could not be acquired.") from exc
+        return descriptor
+
+    @staticmethod
+    def _release_file_lock(descriptor: int) -> None:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+    @contextlib.contextmanager
+    def _locked(self):
+        descriptor = self._acquire_file_lock()
+        try:
+            yield
+        finally:
+            self._release_file_lock(descriptor)
+
     def _sync_parent_directory(self) -> None:
         fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
         try:
@@ -117,12 +157,17 @@ class AccountVault:
         lock_path = self.path.with_name(self.path.name + ".recovery.lock")
         lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         lock_fd = os.open(lock_path, lock_flags, 0o600)
+        vault_lock_fd: int | None = None
         try:
             lock_info = os.fstat(lock_fd)
             if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
                 raise AccountVaultError("Account vault recovery lock must be a single-link regular file.")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            # Hold the vault lock for the whole archive/replace sequence so a
+            # concurrent writer cannot resurrect or lose state mid-recovery.
+            # Lock order is always recovery lock -> vault lock.
+            vault_lock_fd = self._acquire_file_lock()
             # The persistent marker makes the operation one-shot even if the
             # deployment variable is accidentally left configured on restarts.
             if self._read_regular_file(self._recovery_marker, "Account vault recovery marker", 64 * 1024) is not None:
@@ -179,6 +224,8 @@ class AccountVault:
             }
             self._write_recovery_marker(result)
         finally:
+            if vault_lock_fd is not None:
+                self._release_file_lock(vault_lock_fd)
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
 
@@ -296,30 +343,35 @@ class AccountVault:
     def put(self, program_handle: str, account_label: str, row: dict) -> None:
         if account_label not in ACCOUNT_LABELS or not isinstance(row, dict):
             raise AccountVaultError("Invalid account vault entry; only Account A and Account B are permitted.")
-        value = self._read()
-        program = value["programs"].setdefault(str(program_handle), {})
-        existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
-        if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
-            raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
-        program[account_label] = dict(row)
-        self._write(value)
+        # Serialize the whole read-modify-write: without the lock, two writers
+        # can read the same snapshot and the later write silently drops the
+        # earlier writer's update (for example a freshly CREATED token).
+        with self._locked():
+            value = self._read()
+            program = value["programs"].setdefault(str(program_handle), {})
+            existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
+            if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+                raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
+            program[account_label] = dict(row)
+            self._write(value)
 
     def import_manual_pair(self, program_handle: str, token_a: str, token_b: str) -> bool:
         """Atomically import two researcher-supplied bearer tokens once; never overwrite existing state."""
         if (not isinstance(token_a, str) or not isinstance(token_b, str)
                 or not token_a.strip() or not token_b.strip() or token_a.strip() == token_b.strip()):
             raise AccountVaultError("Two non-empty, distinct account tokens are required.")
-        value = self._read()
-        program = value["programs"].setdefault(str(program_handle), {})
-        if program.get("A") or program.get("B"):
-            return False
-        imported_at = datetime.datetime.now(datetime.UTC).isoformat()
-        program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
-                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
-        program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
-                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
-        self._write(value)
-        return True
+        with self._locked():
+            value = self._read()
+            program = value["programs"].setdefault(str(program_handle), {})
+            if program.get("A") or program.get("B"):
+                return False
+            imported_at = datetime.datetime.now(datetime.UTC).isoformat()
+            program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
+                            "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+            program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
+                            "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+            self._write(value)
+            return True
 
     def tokens(self, program_handle: str) -> tuple[str, str]:
         a, b = self.get(program_handle, "A"), self.get(program_handle, "B")

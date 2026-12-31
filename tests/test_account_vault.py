@@ -2,6 +2,8 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +34,79 @@ class AccountVaultTests(unittest.TestCase):
             self.assertNotIn(b"secret-token-a", encrypted)
             self.assertEqual(vault.tokens("sample-program"), ("secret-token-a", "secret-token-b"))
             self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
+
+    def test_concurrent_puts_do_not_lose_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            first = AccountVault(path=path, key=key)
+            second = AccountVault(path=path, key=key)
+            first.put("seed", "A", {"status": "CREATED", "access_token": "seed-token"})
+            first_read = threading.Event()
+            original_read = first._read
+
+            def slow_read():
+                value = original_read()
+                first_read.set()
+                time.sleep(0.5)
+                return value
+
+            first._read = slow_read
+            errors = []
+
+            def write_first():
+                try:
+                    first.put("prog-a", "A", {"status": "CREATED", "access_token": "token-a"})
+                except Exception as exc:  # noqa: BLE001 - re-asserted in the main thread
+                    errors.append(exc)
+
+            thread = threading.Thread(target=write_first, daemon=True)
+            thread.start()
+            self.assertTrue(first_read.wait(5))
+            second.put("prog-b", "A", {"status": "CREATED", "access_token": "token-b"})
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+            check = AccountVault(path=path, key=key)
+            self.assertEqual(check.get("prog-a", "A")["access_token"], "token-a")
+            self.assertEqual(check.get("prog-b", "A")["access_token"], "token-b")
+
+    def test_concurrent_manual_imports_do_not_lose_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            first = AccountVault(path=path, key=key)
+            second = AccountVault(path=path, key=key)
+            first_read = threading.Event()
+            original_read = first._read
+
+            def slow_read():
+                value = original_read()
+                first_read.set()
+                time.sleep(0.5)
+                return value
+
+            first._read = slow_read
+            errors = []
+            results = {}
+
+            def import_first():
+                try:
+                    results["prog-a"] = first.import_manual_pair("prog-a", "a-token-1", "a-token-2")
+                except Exception as exc:  # noqa: BLE001 - re-asserted in the main thread
+                    errors.append(exc)
+
+            thread = threading.Thread(target=import_first, daemon=True)
+            thread.start()
+            self.assertTrue(first_read.wait(5))
+            results["prog-b"] = second.import_manual_pair("prog-b", "b-token-1", "b-token-2")
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(results, {"prog-a": True, "prog-b": True})
+            check = AccountVault(path=path, key=key)
+            self.assertEqual(check.tokens("prog-a"), ("a-token-1", "a-token-2"))
+            self.assertEqual(check.tokens("prog-b"), ("b-token-1", "b-token-2"))
 
     def test_oversized_vault_update_does_not_replace_existing_credentials(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -207,6 +207,23 @@ def signup_permission_status(
     ):
         return "ACCOUNT_CREATION_PROHIBITED"
 
+    # A permission conditioned on written program authorization is not an
+    # unconditional allowance: no evidence of that authorization is checked
+    # here, so fail closed as UNCLEAR for every equivalent phrasing, not only
+    # the exact hCaptcha wording above ("allowed only with written
+    # authorization", "may create ... only after obtaining written approval",
+    # "permitted with prior written consent", "if the program approves in
+    # writing"). Prohibitions already returned above; the patterns cannot
+    # cross a period, so unconditional allowances that merely mention
+    # writing in another sentence are unaffected.
+    conditional_on_written_authorization = (
+        r"(?:only|provided that|subject to|conditionally on|if|after|upon|once|when)[^.]{0,80}?\bwritten (?:authorization|authorisation|approval|consent|permission)\b",
+        r"(?:only|provided that|subject to|if|after|upon|once|when)[^.]{0,80}?\bapproves? in writing\b",
+        r"(?:permitted|allowed|may|can)[^.]{0,60}?\bwith (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+    )
+    if any(re.search(pattern, text) for pattern in conditional_on_written_authorization):
+        return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
+
     signup = re.search(
         r"(?:account )?(?:registration|sign.?up|creation) (?:is |are |)(?:explicitly |)(?:permitted|allowed|enabled)",
         text,
