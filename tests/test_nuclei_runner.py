@@ -233,10 +233,9 @@ class NucleiRunnerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as home,
             tempfile.TemporaryDirectory() as config,
-            tempfile.TemporaryDirectory() as cache,
+            tempfile.TemporaryDirectory() as cache,patch.dict(os.environ, {"XDG_CONFIG_HOME": config, "XDG_CACHE_HOME": cache})
         ):
-            with patch.dict(os.environ, {"XDG_CONFIG_HOME": config, "XDG_CACHE_HOME": cache}):
-                env = _nuclei_process_env(home)
+            env = _nuclei_process_env(home)
         self.assertEqual(env["HOME"], home)
         self.assertEqual(env["XDG_CONFIG_HOME"], config)
         self.assertEqual(env["XDG_CACHE_HOME"], cache)
@@ -300,16 +299,15 @@ class NucleiRunnerTests(unittest.TestCase):
 
     def test_template_update_preserves_sanitized_failure_diagnostic(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
-            with patch.dict(os.environ, {
-                "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
-                "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
-            }), patch("hunter350.nuclei_runner.subprocess.run",
-                     return_value=SimpleNamespace(
-                         returncode=1, stdout="update failed",
-                         stderr="unable to fetch https://github.com/projectdiscovery/nuclei-templates?token=secret",
-                     )):
-                result = _template_update("/usr/bin/nuclei")
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates, patch.dict(os.environ, {
+            "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
+            "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
+        }), patch("hunter350.nuclei_runner.subprocess.run",
+                 return_value=SimpleNamespace(
+                     returncode=1, stdout="update failed",
+                     stderr="unable to fetch https://github.com/projectdiscovery/nuclei-templates?token=secret",
+                 )):
+            result = _template_update("/usr/bin/nuclei")
         self.assertEqual(result["status"], "UPDATE_FAILED")
         self.assertEqual(result["returncode"], 1)
         self.assertIn("unable to fetch", result["diagnostic"])
@@ -396,11 +394,7 @@ class NucleiRunnerTests(unittest.TestCase):
             self._write_safe_template(source, "dos.yaml", "GET", "dos, intrusive")
             self._write_safe_template(source, "fuzz-tag.yaml", "GET", "fuzz, intrusive")
             self._write_safe_template(source, "delete.yaml", "DELETE", "intrusive, xss")
-            Path(source, "external.yaml").write_text("\n".join([
-                "id: external", "info:", "  name: External host", "  author: test",
-                "  severity: info", "  tags: misconfig", "http:",
-                "  - method: GET", "    path:", '      - "https://outside.example/"',
-            ]), encoding="utf-8")
+            Path(source, "external.yaml").write_text('id: external\ninfo:\n  name: External host\n  author: test\n  severity: info\n  tags: misconfig\nhttp:\n  - method: GET\n    path:\n      - "https://outside.example/"', encoding="utf-8")
             Path(source, "safe-raw.yaml").write_text("""id: safe-raw
 info:
   name: Single safe raw request

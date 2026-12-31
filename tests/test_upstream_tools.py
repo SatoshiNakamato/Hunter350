@@ -51,6 +51,38 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertNotIn("HTTP_PROXY", env)
         self.assertNotIn("HTTPS_PROXY", env)
 
+    def test_temporary_streams_close_after_successful_child_completion(self):
+        real_temporary_file = tempfile.TemporaryFile
+        handles = []
+
+        def make_temporary_file(*args, **kwargs):
+            handle = real_temporary_file(*args, **kwargs)
+            handles.append(handle)
+            return handle
+
+        class CompletedProcess:
+            pid = 321
+            returncode = 0
+
+            def __init__(self, command, **kwargs):
+                self.stdin = kwargs["stdin"]
+                self.stdout = kwargs["stdout"]
+                self.stdout.write(b"bounded result")
+
+            def poll(self):
+                return 0
+
+        with (
+            patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"),
+            patch("hunter350.upstream_tools.tempfile.TemporaryFile", side_effect=make_temporary_file),
+            patch("hunter350.upstream_tools.subprocess.Popen", side_effect=CompletedProcess),
+        ):
+            result = _run("httpx", ["-version"], input_text="scoped target")
+
+        self.assertEqual(result, "bounded result")
+        self.assertEqual(len(handles), 2)
+        self.assertTrue(all(handle.closed for handle in handles))
+
     def test_authorization_revocation_is_not_downgraded_to_tool_error(self):
         from hunter350.upstream_tools import AuthorizationRevokedError
         checks = {"count": 0}
@@ -72,10 +104,9 @@ class UpstreamToolTests(unittest.TestCase):
             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process),
             patch("hunter350.upstream_tools.os.killpg"),
             patch("hunter350.upstream_tools.time.monotonic", side_effect=[0.0, 2.0]),
-            patch("hunter350.upstream_tools.time.sleep"),
+            patch("hunter350.upstream_tools.time.sleep"),self.assertRaises(AuthorizationRevokedError)
         ):
-            with self.assertRaises(AuthorizationRevokedError):
-                _run("httpx", ["-version"], authorization_check=revoked)
+            _run("httpx", ["-version"], authorization_check=revoked)
 
     def test_enrichment_stops_and_reports_authorization_revocation(self):
         from hunter350.upstream_tools import AuthorizationRevokedError
@@ -241,10 +272,9 @@ class UpstreamToolTests(unittest.TestCase):
              patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
              patch("hunter350.upstream_tools.os.killpg") as killpg, \
              patch("hunter350.upstream_tools.time.monotonic", side_effect=[0.0, 2.0]), \
-             patch("hunter350.upstream_tools.time.sleep"):
-            with self.assertRaisesRegex(UpstreamToolError, "authorization changed"):
-                _run("httpx", ["-version"], timeout=60,
-                     authorization_check=authorization_check)
+             patch("hunter350.upstream_tools.time.sleep"), self.assertRaisesRegex(UpstreamToolError, "authorization changed"):
+            _run("httpx", ["-version"], timeout=60,
+                 authorization_check=authorization_check)
         killpg.assert_called_once()
         self.assertEqual(checks["count"], 2)
 
@@ -267,9 +297,8 @@ class UpstreamToolTests(unittest.TestCase):
                  patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
                  patch("hunter350.upstream_tools.os.killpg") as killpg, \
                  patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
-                 patch("hunter350.upstream_tools.time.sleep"):
-                with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
-                    _run("amass", ["enum"], monitored_output_path=output.name)
+                 patch("hunter350.upstream_tools.time.sleep"), self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
+                _run("amass", ["enum"], monitored_output_path=output.name)
             killpg.assert_called_once()
 
     def test_bounded_inventory_adapters_run_concurrently(self):
@@ -302,9 +331,8 @@ class UpstreamToolTests(unittest.TestCase):
                 handle.write(b"x" * (MAX_OUTPUT_BYTES + 1))
             return ""
 
-        with patch("hunter350.upstream_tools._run", side_effect=write_oversized_output):
-            with self.assertRaisesRegex(UpstreamToolError, "amass output exceeded"):
-                run_passive_amass(self.wild)
+        with patch("hunter350.upstream_tools._run", side_effect=write_oversized_output), self.assertRaisesRegex(UpstreamToolError, "amass output exceeded"):
+            run_passive_amass(self.wild)
 
     def test_upstream_output_limit_terminates_process_before_reading_output(self):
         from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, _run
@@ -325,9 +353,8 @@ class UpstreamToolTests(unittest.TestCase):
              patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
              patch("hunter350.upstream_tools.os.killpg") as killpg, \
              patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
-             patch("hunter350.upstream_tools.time.sleep"):
-            with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
-                _run("httpx", ["-version"], timeout=60)
+             patch("hunter350.upstream_tools.time.sleep"), self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
+            _run("httpx", ["-version"], timeout=60)
         killpg.assert_called_once()
 
 

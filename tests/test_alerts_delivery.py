@@ -80,9 +80,8 @@ class SMTPDeliveryTests(unittest.TestCase):
     def test_authentication_failure_is_not_retried(self):
         failure = smtplib.SMTPAuthenticationError(535, b"denied")
         with patch("hunter350.alerts.smtplib.SMTP", side_effect=failure) as connect, \
-             patch("hunter350.alerts.time.sleep") as sleep:
-            with self.assertRaises(smtplib.SMTPAuthenticationError):
-                _send(self._message())
+             patch("hunter350.alerts.time.sleep") as sleep, self.assertRaises(smtplib.SMTPAuthenticationError):
+            _send(self._message())
         self.assertEqual(connect.call_count, 1)
         sleep.assert_not_called()
 
@@ -92,26 +91,23 @@ class SMTPDeliveryTests(unittest.TestCase):
                 raise smtplib.SMTPServerDisconnected("delivery outcome ambiguous")
 
         with patch("hunter350.alerts.smtplib.SMTP", return_value=FailingSend()) as connect, \
-             patch("hunter350.alerts.time.sleep") as sleep:
-            with self.assertRaises(SMTPDeliveryUncertain):
-                _send(self._message())
+             patch("hunter350.alerts.time.sleep") as sleep, self.assertRaises(SMTPDeliveryUncertain):
+            _send(self._message())
         self.assertEqual(connect.call_count, 1)
         sleep.assert_not_called()
 
     def test_invalid_port_is_rejected_before_connect(self):
         with patch.dict("os.environ", {"SMTP_PORT": "70000"}), \
-             patch("hunter350.alerts.smtplib.SMTP") as connect:
-            with self.assertRaisesRegex(RuntimeError, "SMTP_PORT"):
-                _send(self._message())
+             patch("hunter350.alerts.smtplib.SMTP") as connect, self.assertRaisesRegex(RuntimeError, "SMTP_PORT"):
+            _send(self._message())
         connect.assert_not_called()
 
     def test_attempt_count_is_bounded(self):
         with patch.dict("os.environ", {"HUNTER350_SMTP_ATTEMPTS": "100"}), \
              patch("hunter350.alerts.smtplib.SMTP",
                    side_effect=smtplib.SMTPServerDisconnected("temporary")) as connect, \
-             patch("hunter350.alerts.time.sleep"):
-            with self.assertRaises(smtplib.SMTPServerDisconnected):
-                _send(self._message())
+             patch("hunter350.alerts.time.sleep"), self.assertRaises(smtplib.SMTPServerDisconnected):
+            _send(self._message())
         self.assertEqual(connect.call_count, 5)
 
 
@@ -122,12 +118,10 @@ class SMTPDeliveryTests(unittest.TestCase):
     def test_multiple_or_malformed_recipients_are_rejected_before_connect(self):
         for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test",
                         "support@hcaptcha.com", "security@hcaptcha.com"):
-            with self.subTest(invalid=invalid):
-                with patch.dict("os.environ", {"ALERT_TO": invalid}):
-                    with patch("hunter350.alerts.smtplib.SMTP") as connect:
-                        with self.assertRaises(RuntimeError):
-                            _send(self._message())
-                        connect.assert_not_called()
+            with self.subTest(invalid=invalid), patch.dict("os.environ", {"ALERT_TO": invalid}), patch("hunter350.alerts.smtplib.SMTP") as connect:
+                with self.assertRaises(RuntimeError):
+                    _send(self._message())
+                connect.assert_not_called()
 
     def test_detailed_poc_report_always_routes_to_researcher_not_alert_override(self):
         smtp = _SMTP()

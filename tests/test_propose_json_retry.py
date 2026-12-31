@@ -27,9 +27,8 @@ class ProposeRetryTests(unittest.TestCase):
     def test_second_failure_raises_with_head_and_tail(self):
         bad = '{"summary":"unescaped " quote here' + "x" * 400
         with patch.object(agent, "_provider_call", return_value=(bad, "freepi")), \
-             patch.object(agent, "_emit_annotation", lambda *a: None):
-            with self.assertRaises(agent.EngineeringError) as ctx:
-                agent._propose_provider_call("PROMPT")
+             patch.object(agent, "_emit_annotation", lambda *a: None), self.assertRaises(agent.EngineeringError) as ctx:
+            agent._propose_provider_call("PROMPT")
         message = str(ctx.exception)
         self.assertIn("len=", message)
         self.assertIn("head:", message)

@@ -13,9 +13,8 @@ class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
          "hunter350/nuclei_runner.py", "hunter350/live_proof_registry.py",
          "hunter350/status_dashboard.py", "hunter350/capability_audit.py",
          "hunter350/research_resources.py", "hunter350/email_outbox.py", "hunter350/evidence_provenance.py"):
-            with self.subTest(path=path):
-                with self.assertRaises(MaintenanceError):
-                    allowed_change(path, "update")
+            with self.subTest(path=path), self.assertRaises(MaintenanceError):
+                allowed_change(path, "update")
 
     def test_symlink_alias_cannot_overwrite_a_protected_module(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -25,9 +24,8 @@ class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
             protected = package / "worker.py"
             protected.write_text("PROTECTED = True\n", encoding="utf-8")
             (package / "alias.py").symlink_to(protected)
-            with patch("hunter350.self_maintenance.ROOT", root):
-                with self.assertRaises(MaintenanceError):
-                    allowed_change("hunter350/alias.py", "update")
+            with patch("hunter350.self_maintenance.ROOT", root), self.assertRaises(MaintenanceError):
+                allowed_change("hunter350/alias.py", "update")
 
 
 if __name__ == "__main__":

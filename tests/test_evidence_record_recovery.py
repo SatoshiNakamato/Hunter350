@@ -47,9 +47,8 @@ class EvidenceRecordRecoveryTests(unittest.TestCase):
             "HUNTER350_EVIDENCE_PROVENANCE_PATH": str(Path(directory) / "provenance.jsonl"),
         }):
             with patch("hunter350.evidence_provenance.record_evidence_event",
-                       side_effect=OSError("simulated ledger interruption")):
-                with self.assertRaisesRegex(OSError, "ledger interruption"):
-                    _record_validated_evidence(package, result, duplicate)
+                       side_effect=OSError("simulated ledger interruption")), self.assertRaisesRegex(OSError, "ledger interruption"):
+                _record_validated_evidence(package, result, duplicate)
             root = Path(directory) / "evidence"
             artifact = next(root.rglob("*.json"))
             self.assertTrue(artifact.is_file())

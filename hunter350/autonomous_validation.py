@@ -1483,32 +1483,34 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if (_has_auth_fixture_hint(endpoint)
-                or any(h in {"authorization", "authentication", "api_exposure", "idor"}
-                       for h in endpoint["class_hints"])):
-            if active_allowed and permitted(endpoint):
-                if requests + 4 <= request_limit:
-                    wait_for_request_slot()
-                    auth_result = _run_owned_auth_fixture(program, endpoint)
-                    last_request_at = time.monotonic()
-                else:
-                    request_budget_hit = True
-                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
-                                   "proof_status": "NOT_PROVEN"}
-                if auth_result:
-                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
-                    if auth_result["status"] not in {
-                        "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
-                        "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
-                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
-                    }:
-                        requests += 4
-                else:
-                    results.append({
-                        "url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
-                        "status": "SKIPPED_NO_OWNED_FIXTURE",
-                        "proof_status": "NOT_PROVEN",
-                    })
+        if (
+            (_has_auth_fixture_hint(endpoint)
+             or any(h in {"authorization", "authentication", "api_exposure", "idor"}
+                    for h in endpoint["class_hints"]))
+            and active_allowed and permitted(endpoint)
+        ):
+            if requests + 4 <= request_limit:
+                wait_for_request_slot()
+                auth_result = _run_owned_auth_fixture(program, endpoint)
+                last_request_at = time.monotonic()
+            else:
+                request_budget_hit = True
+                auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
+                               "proof_status": "NOT_PROVEN"}
+            if auth_result:
+                results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
+                if auth_result["status"] not in {
+                    "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                    "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                    "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                }:
+                    requests += 4
+            else:
+                results.append({
+                    "url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                    "status": "SKIPPED_NO_OWNED_FIXTURE",
+                    "proof_status": "NOT_PROVEN",
+                })
 
         # If the request budget was reached while this endpoint was being
         # processed, leave its cursor in place so the next worker cycle retries it

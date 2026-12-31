@@ -17,20 +17,18 @@ class HeavyExecutorTests(TestCase):
     def test_remote_executor_keeps_nuclei_disabled_without_explicit_opt_in(self):
         with (
             mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
+            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),self.assertRaisesRegex(heavy.HeavyExecutorError, "Nuclei is disabled")
         ):
-            with self.assertRaisesRegex(heavy.HeavyExecutorError, "Nuclei is disabled"):
-                heavy.execute_nuclei_request("untrusted-request.json")
+            heavy.execute_nuclei_request("untrusted-request.json")
 
     def test_remote_executor_refuses_when_nuclei_is_disabled(self):
         with (
             mock.patch.dict(os.environ, {
                 "HUNTER350_NUCLEI_ENABLED": "false",
             }),
-            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
+            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),self.assertRaisesRegex(heavy.HeavyExecutorError, "Nuclei is disabled")
         ):
-            with self.assertRaisesRegex(heavy.HeavyExecutorError, "Nuclei is disabled"):
-                heavy.execute_nuclei_request("untrusted-request.json")
+            heavy.execute_nuclei_request("untrusted-request.json")
 
     def test_executor_result_key_does_not_require_dispatch_token(self):
         key = Fernet.generate_key()
@@ -65,9 +63,8 @@ class HeavyExecutorTests(TestCase):
         self.assertEqual(request["targets"][0]["url"], target)
 
     def test_dispatch_failure_is_fail_closed(self):
-        with mock.patch.object(heavy,"_api",side_effect=heavy.HeavyExecutorError("offline")):
-            with self.assertRaises(heavy.HeavyExecutorError):
-                heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],start_offset=0,target_digest="a"*64,scan_digest="b"*64)
+        with mock.patch.object(heavy,"_api",side_effect=heavy.HeavyExecutorError("offline")), self.assertRaises(heavy.HeavyExecutorError):
+            heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],start_offset=0,target_digest="a"*64,scan_digest="b"*64)
 
     def test_result_decrypts_and_matches_request(self):
         rid = "a" * 32
@@ -112,8 +109,7 @@ class HeavyExecutorTests(TestCase):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z: z.writestr("result.enc",b"bad-ciphertext")
         run={"id":1,"display_title":f"Heavy Nuclei {rid}","status":"completed","conclusion":"success"}
-        with mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
-            with self.assertRaises(heavy.HeavyExecutorError): heavy.poll_nuclei_job(rid)
+        with mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]), self.assertRaises(heavy.HeavyExecutorError): heavy.poll_nuclei_job(rid)
 
     def test_dispatch_rejects_sensitive_url_query_values(self):
         with self.assertRaisesRegex(heavy.HeavyExecutorError, "sensitive URL data"):
@@ -146,9 +142,8 @@ class HeavyExecutorTests(TestCase):
             with mock.patch.dict(os.environ, {
                 "HUNTER350_NUCLEI_ENABLED": "true",
                 "HUNTER350_HEAVY_RESULT_KEY": self.key.decode(),
-            }):
-                with self.assertRaisesRegex(heavy.HeavyExecutorError, "identity does not match"):
-                    heavy.execute_nuclei_request(handle.name)
+            }), self.assertRaisesRegex(heavy.HeavyExecutorError, "identity does not match"):
+                heavy.execute_nuclei_request(handle.name)
 
     def test_remote_executor_decrypts_valid_request_and_encrypts_result(self):
         from hashlib import sha256
@@ -195,9 +190,8 @@ class HeavyExecutorTests(TestCase):
             def __enter__(self): return self
             def __exit__(self, *args): return False
             def read(self, limit): return b"x" * limit
-        with mock.patch("urllib.request.urlopen", return_value=Response()):
-            with self.assertRaisesRegex(heavy.HeavyExecutorError, "safe size limit"):
-                heavy._api("GET", "/repos/example", "token", binary=True)
+        with mock.patch("urllib.request.urlopen", return_value=Response()), self.assertRaisesRegex(heavy.HeavyExecutorError, "safe size limit"):
+            heavy._api("GET", "/repos/example", "token", binary=True)
 
     def test_poll_rejects_extra_zip_entries(self):
         rid = "d" * 32

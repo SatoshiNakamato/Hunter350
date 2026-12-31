@@ -9,15 +9,13 @@ from hunter350.engineering_agent import _emit_annotation
 
 class AnnotationTests(unittest.TestCase):
     def test_annotation_prints_only_on_github_actions(self):
-        with patch("sys.stdout", new=StringIO()) as output:
-            with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
-                _emit_annotation("error", "engineering blocked: all providers failed")
+        with patch("sys.stdout", new=StringIO()) as output, patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            _emit_annotation("error", "engineering blocked: all providers failed")
         self.assertIn("::error::", output.getvalue())
         self.assertIn("all providers failed", output.getvalue())
 
-        with patch("sys.stdout", new=StringIO()) as output:
-            with patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
-                _emit_annotation("error", "local run is not annotated")
+        with patch("sys.stdout", new=StringIO()) as output, patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            _emit_annotation("error", "local run is not annotated")
         self.assertEqual(output.getvalue(), "")
 
     def test_annotation_redacts_secrets_and_collapses_lines(self):

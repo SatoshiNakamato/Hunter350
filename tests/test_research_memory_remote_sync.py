@@ -98,9 +98,8 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             research_state_sync.decode_remote_snapshot(FakeStateStore(), encoded + b"trailing")
 
     def test_rejects_oversized_uncompressed_input(self):
-        with mock.patch.object(research_state_sync, "MAX_REMOTE_RESTORE_BYTES", 32):
-            with self.assertRaises(research_state_sync.RemoteSnapshotError):
-                research_state_sync.encode_remote_snapshot(b"x" * 33)
+        with mock.patch.object(research_state_sync, "MAX_REMOTE_RESTORE_BYTES", 32), self.assertRaises(research_state_sync.RemoteSnapshotError):
+            research_state_sync.encode_remote_snapshot(b"x" * 33)
 
     def test_rejects_corrupt_or_missing_chunk(self):
         store = FakeStateStore()
@@ -317,7 +316,8 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             memory.state["programs"]["local"] = {}
             memory.save()
             self.assertTrue(os.path.isfile(path))
-            self.assertIn(b'"local"', open(path, "rb").read())
+            with open(path, "rb") as stream:
+                self.assertIn(b'"local"', stream.read())
             self.assertEqual(store.save.call_count, 1)
 
 

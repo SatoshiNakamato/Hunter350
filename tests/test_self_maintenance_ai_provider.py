@@ -16,26 +16,23 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
         clear.assert_called_once_with("freepi")
 
     def test_does_not_fall_back_after_freepi_failure(self):
-        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", "first-secret", "first-model")], "freepi")), patch("hunter350.ai_analysis._provider_available", return_value=True), patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=RuntimeError("temporary")), patch("hunter350.ai_analysis._record_provider_failure") as record, patch("hunter350.ai_analysis._clear_provider_failure") as clear:
-            with self.assertRaises(maintenance.MaintenanceError):
-                maintenance._ask_configured_ai("repository context")
+        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", "first-secret", "first-model")], "freepi")), patch("hunter350.ai_analysis._provider_available", return_value=True), patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=RuntimeError("temporary")), patch("hunter350.ai_analysis._record_provider_failure") as record, patch("hunter350.ai_analysis._clear_provider_failure") as clear, self.assertRaises(maintenance.MaintenanceError):
+            maintenance._ask_configured_ai("repository context")
         record.assert_called_once()
         self.assertEqual(record.call_args.args[0], "freepi")
         clear.assert_not_called()
 
     def test_provider_error_message_is_useful_and_redacts_secret(self):
         secret = "provider-secret-value-123"
-        with patch.dict("os.environ", {"FREEPI_API_KEY": secret}), patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", secret, "test-model")], "freepi")), patch("hunter350.ai_analysis._provider_available", return_value=True), patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=AttributeError("missing response field " + secret)), patch("hunter350.ai_analysis._record_provider_failure"):
-            with self.assertRaises(maintenance.MaintenanceError) as caught:
-                maintenance._ask_configured_ai("repository context")
+        with patch.dict("os.environ", {"FREEPI_API_KEY": secret}), patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", secret, "test-model")], "freepi")), patch("hunter350.ai_analysis._provider_available", return_value=True), patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=AttributeError("missing response field " + secret)), patch("hunter350.ai_analysis._record_provider_failure"), self.assertRaises(maintenance.MaintenanceError) as caught:
+            maintenance._ask_configured_ai("repository context")
         self.assertIn("AttributeError", str(caught.exception))
         self.assertIn("missing response field", str(caught.exception))
         self.assertNotIn(secret, str(caught.exception))
 
     def test_no_configured_provider_fails_without_modifying_files(self):
-        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "freepi")):
-            with self.assertRaises(maintenance.MaintenanceError):
-                maintenance._ask_configured_ai("repository context")
+        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "freepi")), self.assertRaises(maintenance.MaintenanceError):
+            maintenance._ask_configured_ai("repository context")
 
 
 if __name__ == "__main__":

@@ -94,9 +94,8 @@ class BoundedResearchMemoryTests(unittest.TestCase):
             memory.save()
             original = path.read_bytes()
             memory.state["oversized"] = "x" * 2048
-            with patch.object(research_memory, "MAX_RESEARCH_STATE_BYTES", 1024):
-                with self.assertRaises(MemoryError):
-                    memory.save()
+            with patch.object(research_memory, "MAX_RESEARCH_STATE_BYTES", 1024), self.assertRaises(MemoryError):
+                memory.save()
             self.assertEqual(path.read_bytes(), original)
 
     def test_streaming_reader_recovers_oversized_snapshot_and_keeps_newest_records(self):

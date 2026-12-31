@@ -102,14 +102,13 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertIn("It currently stalls.", task)
 
     def test_provider_defaults_to_freepi_deepseek_model(self):
-        with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True):
-            with patch("hunter350.ai_analysis._configured_ai_providers",
-                       return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")) as configured, \
+        with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True), patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")) as configured, \
                  patch("hunter350.ai_analysis._provider_available", return_value=True), \
                  patch("hunter350.ai_analysis._call_provider_with_retry",
-                       return_value=("proposal", 1, {})), \
+                   return_value=("proposal", 1, {})), \
                  patch("hunter350.ai_analysis._clear_provider_failure"):
-                response, provider = agent._provider_call("test prompt")
+            response, provider = agent._provider_call("test prompt")
         self.assertEqual(response, "proposal")
         self.assertEqual(provider, "freepi")
         configured.assert_called_once_with(None, "deepseek-v4.1-flash", None, None)
@@ -227,7 +226,6 @@ class PublicationDisabledTests(unittest.TestCase):
             self_maintenance.publish()
 
     def test_cli_does_not_offer_publish_mode(self):
-        with patch("sys.argv", ["engineering_agent.py", "publish"]):
-            with self.assertRaisesRegex(agent.EngineeringError, "Unknown command"):
-                agent.main()
+        with patch("sys.argv", ["engineering_agent.py", "publish"]), self.assertRaisesRegex(agent.EngineeringError, "Unknown command"):
+            agent.main()
 

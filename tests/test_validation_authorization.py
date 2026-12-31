@@ -28,9 +28,8 @@ class ValidationAuthorizationTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), "wickrvrpresearcher_iNeed2p")
 
     def test_request_is_not_sent_when_authorization_is_revoked(self):
-        with patch("hunter350.validation.safe_https_opener") as opener:
-            with self.assertRaises(ValidationError):
-                _request_once("https://example.com/resource", None, lambda: False)
+        with patch("hunter350.validation.safe_https_opener") as opener, self.assertRaises(ValidationError):
+            _request_once("https://example.com/resource", None, lambda: False)
         opener.assert_not_called()
 
     def test_auth_plan_ignores_obsolete_global_toggle_but_checks_live_scope(self):
@@ -47,9 +46,8 @@ class ValidationAuthorizationTests(unittest.TestCase):
         with patch("hunter350.validation.load_auth_plan", return_value=plan), \
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
              patch("hunter350.validation.fetch_program_details", return_value=program) as details, \
-             patch("hunter350.validation.fetch_structured_scopes", return_value=[]) as scopes:
-            with self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
-                run_auth_plan("unused.json")
+             patch("hunter350.validation.fetch_structured_scopes", return_value=[]) as scopes, self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
+            run_auth_plan("unused.json")
         details.assert_called_once_with("sample-program")
         scopes.assert_called_once_with("sample-program")
 
@@ -67,9 +65,8 @@ class ValidationAuthorizationTests(unittest.TestCase):
         }
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
              patch("hunter350.validation.fetch_program_details", return_value=program) as details, \
-             patch("hunter350.validation.fetch_structured_scopes", return_value=[]) as scopes:
-            with self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
-                run_validation_plan_data(plan)
+             patch("hunter350.validation.fetch_structured_scopes", return_value=[]) as scopes, self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
+            run_validation_plan_data(plan)
         details.assert_called_once_with("sample-program")
         scopes.assert_called_once_with("sample-program")
 

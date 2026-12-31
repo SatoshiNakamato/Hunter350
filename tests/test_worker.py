@@ -331,9 +331,8 @@ class WorkerLifecycleTests(unittest.TestCase):
             target.write_text("preserve", encoding="utf-8")
             link = Path(directory) / "worker.lock"
             link.symlink_to(target)
-            with patch.dict("os.environ", {"HUNTER350_WORKER_LOCK_PATH": str(link)}):
-                with self.assertRaises(OSError):
-                    worker._acquire_worker_lock()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_LOCK_PATH": str(link)}), self.assertRaises(OSError):
+                worker._acquire_worker_lock()
             self.assertEqual(target.read_text(encoding="utf-8"), "preserve")
 
     def test_stalled_main_thread_does_not_refresh_worker_heartbeat(self):

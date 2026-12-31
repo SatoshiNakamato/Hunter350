@@ -117,18 +117,7 @@ class TemplateBucketTests(unittest.TestCase):
             self.assertFalse((root / "template-bucket.json").exists())
 
 
-SAFE_TEMPLATE = "\n".join([
-    "id: safe-template",
-    "info:",
-    "  name: Safe test template",
-    "  author: Hunter350 tests",
-    "  severity: info",
-    "  tags: intrusive, xss",
-    "http:",
-    "  - method: GET",
-    "    path:",
-    '      - "{{BaseURL}}/"',
-])
+SAFE_TEMPLATE = 'id: safe-template\ninfo:\n  name: Safe test template\n  author: Hunter350 tests\n  severity: info\n  tags: intrusive, xss\nhttp:\n  - method: GET\n    path:\n      - "{{BaseURL}}/"'
 
 
 class StaleStageRestageTests(unittest.TestCase):

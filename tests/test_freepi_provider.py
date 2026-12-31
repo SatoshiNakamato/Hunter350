@@ -101,9 +101,8 @@ class FreePIProviderRoutingTests(unittest.TestCase):
         call.assert_called_once()
 
     def test_preflight_reports_missing_configuration(self):
-        with patch.dict(os.environ, {"FREEPI_API_KEY": ""}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED"):
-                ai_analysis.test_ai_provider_connections()
+        with patch.dict(os.environ, {"FREEPI_API_KEY": ""}, clear=True), self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED"):
+            ai_analysis.test_ai_provider_connections()
 
     def test_reasoning_effort_is_forwarded_to_freepi(self):
         opener = _opener_capturing(CHAT_OK)
@@ -134,9 +133,8 @@ class FreePIProviderRoutingTests(unittest.TestCase):
 
     def test_accepted_reasoning_levels(self):
         for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
-            with self.subTest(level=level):
-                with patch.dict(os.environ, {"HUNTER350_AI_REASONING_EFFORT": level}):
-                    self.assertEqual(ai_analysis._reasoning_effort(), level)
+            with self.subTest(level=level), patch.dict(os.environ, {"HUNTER350_AI_REASONING_EFFORT": level}):
+                self.assertEqual(ai_analysis._reasoning_effort(), level)
 
     def test_model_override_replaces_the_configured_worker_model(self):
         with patch.dict(os.environ, FREEPI_ENV, clear=True):
@@ -149,9 +147,8 @@ class FreePIProviderRoutingTests(unittest.TestCase):
         from hunter350 import engineering_agent
         with patch.dict(os.environ, {"HUNTER350_ENGINEERING_MODEL": "particle-1"}), \
              patch("hunter350.ai_analysis._configured_ai_providers",
-                   return_value=([], "freepi")) as mocked:
-            with self.assertRaises(engineering_agent.EngineeringError):
-                engineering_agent._provider_call("prompt")
+                   return_value=([], "freepi")) as mocked, self.assertRaises(engineering_agent.EngineeringError):
+            engineering_agent._provider_call("prompt")
         self.assertEqual(mocked.call_args.args[1], "particle-1")
 
     def test_signup_path_research_accepts_only_relative_safe_paths(self):
@@ -218,11 +215,10 @@ class TestModelFallback(unittest.TestCase):
         with (
             patch.dict(os.environ, env, clear=True),
             patch("hunter350.ai_analysis._call_freepi", side_effect=fake_call),
-            patch("hunter350.ai_analysis.time.sleep"),
+            patch("hunter350.ai_analysis.time.sleep"),self.assertRaises(HTTPError) as ctx
         ):
-            with self.assertRaises(HTTPError) as ctx:
-                ai_analysis._call_provider_with_retry(
-                    "freepi", "prompt", "key", "deepseek-v4.1-flash")
+            ai_analysis._call_provider_with_retry(
+                "freepi", "prompt", "key", "deepseek-v4.1-flash")
         self.assertEqual(ctx.exception.code, 503)
         self.assertEqual(len(calls), 2)
 

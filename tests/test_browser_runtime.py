@@ -394,8 +394,8 @@ class BrowserRuntimeTests(unittest.TestCase):
                     deadline = time.monotonic() + 3
                     while time.monotonic() < deadline:
                         current = _browser_process_counts()
-                        for name in peak:
-                            peak[name] = max(peak[name], current[name])
+                        for name, value in peak.items():
+                            peak[name] = max(value, current[name])
                         if (peak["headless_shell"] - baseline["headless_shell"] >= 2
                                 and peak["node"] - baseline["node"] >= 1):
                             break

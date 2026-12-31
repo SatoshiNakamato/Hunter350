@@ -44,7 +44,7 @@ def _route_identity(value: object) -> tuple[str, str, str]:
             else:
                 segments.append("{segment}")
         path = "/" + "/".join(segments) if segments else "/"
-        identity = "|".join((parsed.scheme.lower(), host, path))
+        identity = f"{parsed.scheme.lower()}|{host}|{path}"
         fingerprint = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         return fingerprint, host, path
     except (TypeError, ValueError):

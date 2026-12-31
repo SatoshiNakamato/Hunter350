@@ -278,11 +278,10 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         class OversizedOpener:
             def open(self, _request, timeout):
                 return OversizedResponse()
-        with patch("hunter350.state_repository.urllib.request.build_opener", return_value=OversizedOpener()):
-            with self.assertRaisesRegex(StateRepositoryError, "size limit"):
-                self.store._url_transport(
-                    "GET", "https://api.github.com/repos/owner/private-state", {}, None
-                )
+        with patch("hunter350.state_repository.urllib.request.build_opener", return_value=OversizedOpener()), self.assertRaisesRegex(StateRepositoryError, "size limit"):
+            self.store._url_transport(
+                "GET", "https://api.github.com/repos/owner/private-state", {}, None
+            )
 
     def test_branch_name_rejects_query_and_fragment_injection(self):
         with self.assertRaisesRegex(StateRepositoryError, "branch"):
