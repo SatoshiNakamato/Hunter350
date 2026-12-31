@@ -30,6 +30,9 @@ class LiveProofRegistryTests(unittest.TestCase):
 
     def test_only_explicit_adapter_class_pairs_are_trusted(self):
         self.assertTrue(trusted_live_adapter("owned_callback_ssrf.v1", "ssrf"))
+        self.assertTrue(trusted_live_adapter(
+            "owned_callback_ssrf_redirect_chain.v1", "ssrf_open_redirect_chain",
+        ))
         self.assertTrue(trusted_live_adapter("owned_synthetic_authorization.v1", "authorization"))
         self.assertTrue(trusted_live_adapter("owned_synthetic_authorization.v1", "idor"))
         self.assertTrue(trusted_live_adapter("owned_synthetic_authorization.v1", "api_exposure"))
@@ -113,7 +116,7 @@ class LiveChainEdgeProofTests(unittest.TestCase):
         self.assertTrue(result["rejected_edge_claims"])
         self.assertFalse(result["rejected_edge_claims"][0]["checks"]["registered_edge_adapter"])
 
-    def test_registered_ssrf_redirect_chain_adapter_cannot_replace_independent_component_proofs(self):
+    def test_registered_ssrf_redirect_chain_adapter_proves_redirector_hop_with_independent_source(self):
         program = {"handle": "sample-program"}
         fetch_url = "https://app.example.test/fetch"
         redirect_url = "https://app.example.test/redirect"
@@ -122,7 +125,7 @@ class LiveChainEdgeProofTests(unittest.TestCase):
             "program": "sample-program",
             "target": fetch_url,
             "validator": "ssrf_open_redirect_chain",
-            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
             "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "scope_reference": "scope-a",
             "evidence": {"reproducible": True},
@@ -146,7 +149,7 @@ class LiveChainEdgeProofTests(unittest.TestCase):
         }
         row = {
             "proof_status": "EVIDENCE_CAPTURED",
-            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
             "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "scope_reference": "scope-a",
             "target_url": fetch_url,
@@ -160,15 +163,28 @@ class LiveChainEdgeProofTests(unittest.TestCase):
                 {"endpoint": redirect_url, "class": "open_redirect", "scope_reference": "scope-b"},
             ],
         }]
-        # A chain adapter proves the dependency edge only. It cannot silently
-        # stand in for independent live proof of both component vulnerabilities.
-        result = assess_chain_edges(program, plans, [row], [])
-        self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
-        self.assertEqual(result["proven_edges"], [])
-        self.assertTrue(result["rejected_edge_claims"])
-        checks = result["rejected_edge_claims"][0]["checks"]
+        # The chain adapter establishes the redirector hop only through its
+        # registered, repeatable two-token contract. The source SSRF remains an
+        # independently trusted component proof; no unrelated class is inferred.
+        source_component = {
+            "url": fetch_url, "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "target": fetch_url, "validator": "ssrf",
+                "vulnerability_class": "ssrf", "scope_reference": "scope-a",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            },
+        }
+        result = assess_chain_edges(program, plans, [row], [source_component])
+        self.assertEqual(result["status"], "CHAIN_EDGE_PROVEN")
+        self.assertEqual(len(result["proven_edges"]), 1)
+        checks = result["proven_edges"][0]["checks"]
         self.assertTrue(checks["registered_edge_adapter"])
-        self.assertFalse(checks["both_components_independently_proven"])
+        self.assertTrue(checks["source_component_independently_proven"])
+        self.assertTrue(checks["registered_adapter_proves_target_hop"])
 
     def test_fixture_only_components_cannot_prove_live_edge(self):
         program, plans, edges, components = self._inputs()
