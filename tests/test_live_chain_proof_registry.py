@@ -205,6 +205,70 @@ class LiveChainEdgeProofTests(unittest.TestCase):
         self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
         self.assertEqual(result["proven_edges"], [])
 
+    def test_malformed_endpoint_port_fails_closed_without_raising(self):
+        # urlsplit/port parsing raises on out-of-range ports; at this
+        # boundary that must read as "not a valid HTTPS endpoint", never an
+        # exception escaping the (unwrapped) autonomous caller.
+        program, plans, edges, components = self._inputs()
+        bad = "https://app.example.test:99999/fetch"
+        plans[0]["components"][0]["endpoint"] = bad
+        edges[0]["evidence_package"]["chain_edge"]["from_endpoint"] = bad
+        result = assess_chain_edges(program, plans, edges, components)
+        self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
+        self.assertEqual(result["proven_edges"], [])
+
+    def test_malformed_reproduction_count_fails_closed_without_raising(self):
+        obs = [{
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program", "validator": "ssrf_open_redirect_chain",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "evidence": {"reproducible": True},
+                "class_proof": {"independent_token_matches": [2]},
+                "chain_evidence": {
+                    "components": [
+                        {"target": "https://app.example.test/fetch", "class": "ssrf",
+                         "scope_reference": "scope-a"},
+                        {"target": "https://app.example.test/redirect", "class": "open_redirect",
+                         "scope_reference": "scope-b"},
+                    ],
+                    "dependency_proven": True, "combined_impact_reproduced": True,
+                    "evidence_artifact": "art", "evidence_sha256": "0" * 64,
+                },
+            },
+        }]
+        result = assess_chain_edges({"handle": "sample-program"}, [], obs, [])
+        self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
+        self.assertEqual(result["proven_edges"], [])
+
+    def test_non_dict_component_fails_closed_without_raising(self):
+        obs = [{
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program", "validator": "ssrf_open_redirect_chain",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "evidence": {"reproducible": True},
+                "class_proof": {"independent_token_matches": 2},
+                "chain_evidence": {
+                    "components": [
+                        "not-a-dict",
+                        {"target": "https://app.example.test/redirect", "class": "open_redirect"},
+                    ],
+                    "dependency_proven": True, "combined_impact_reproduced": True,
+                    "evidence_artifact": "art", "evidence_sha256": "0" * 64,
+                },
+            },
+        }]
+        result = assess_chain_edges({"handle": "sample-program"}, [], obs, [])
+        self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
+        self.assertEqual(result["proven_edges"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

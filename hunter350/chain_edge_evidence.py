@@ -20,9 +20,21 @@ _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _https(value):
-    p = urlsplit(str(value or ""))
-    return bool(p.scheme == "https" and p.hostname and not p.username and not p.password
-                and p.port in (None, 443))
+    try:
+        p = urlsplit(str(value or ""))
+        return bool(p.scheme == "https" and p.hostname and not p.username and not p.password
+                    and p.port in (None, 443))
+    except (TypeError, ValueError):
+        # Malformed bracketed hosts and out-of-range ports raise on parse;
+        # at this boundary they are simply not valid HTTPS endpoints.
+        return False
+
+
+def _reproduction_count(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict], component_observations: list[dict] | None = None) -> dict:
@@ -49,7 +61,8 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             proof = package.get("class_proof") if isinstance(package.get("class_proof"), dict) else {}
             evidence = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
             if isinstance(chain, dict) and isinstance(components, list) and len(components) >= 2:
-                source, target = components[0], components[1]
+                source = components[0] if isinstance(components[0], dict) else {}
+                target = components[1] if isinstance(components[1], dict) else {}
                 aliases = {"server_side_request_forgery": "ssrf", "ssrf": "ssrf", "open_redirect": "open_redirect"}
                 artifact = str(chain.get("evidence_artifact") or "")
                 edge = {
@@ -66,7 +79,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     "combined_impact": chain.get("combined_impact"),
                     "evidence_artifact": artifact,
                     "evidence_sha256": chain.get("evidence_sha256"),
-                    "independent_reproduction_count": int(proof.get("independent_token_matches", 0) or 0),
+                    "independent_reproduction_count": _reproduction_count(proof.get("independent_token_matches", 0)),
                     "class_proof_verified": source_proof_trusted,
                     "chain_contract": str(package.get("validator") or ""),
                     "proof_adapter": str(chain.get("proof_adapter") or ""),
