@@ -68,17 +68,37 @@ def _redact(text: str, secrets: list[str]) -> str:
 
 def _capture(response, secrets: list[str]) -> dict:
     try:
-        body = response.read(MAX_BODY_BYTES) if hasattr(response, "read") else b""
-        if isinstance(body, str):
-            body = body.encode("utf-8", errors="replace")
-        elif not isinstance(body, bytes):
-            body = bytes(body or b"")
+        chunks: list[bytes] = []
+        total = 0
+        while hasattr(response, "read") and total <= MAX_BODY_BYTES:
+            piece = response.read(min(8192, MAX_BODY_BYTES + 1 - total))
+            if isinstance(piece, str):
+                piece = piece.encode("utf-8", errors="replace")
+            elif not isinstance(piece, bytes):
+                piece = bytes(piece or b"")
+            if not piece:
+                break
+            chunks.append(piece)
+            total += len(piece)
+        truncated = total > MAX_BODY_BYTES
+        body = b"".join(chunks)[:MAX_BODY_BYTES]
+        if not truncated:
+            # http.client.read(amt) silently short-reads at premature EOF (a
+            # dropped connection with an unfulfilled Content-Length), leaving
+            # a positive remaining length: that capture is a partial body,
+            # not complete evidence. Chunked premature EOF raises
+            # IncompleteRead instead and lands in the except below. HEAD and
+            # no-body statuses report length 0; close-delimited bodies report
+            # None, where EOF is authoritative.
+            remaining = getattr(response, "length", None)
+            if isinstance(remaining, int) and remaining > 0:
+                raise ValueError("incomplete body at EOF")
         content_type = str(
             (getattr(response, "headers", None) or {}).get("Content-Type", "") or ""
         )
     except Exception:  # noqa: BLE001 - transport boundary; a mid-body drop must not abort the diff
         # Empty hash: divergence checks require a truthy hash, so an unreadable
-        # body can never manufacture a false body-divergence hypothesis.
+        # or partial body can never manufacture a false body-divergence.
         return {
             "body_sha256": "",
             "body_length": 0,
@@ -87,7 +107,7 @@ def _capture(response, secrets: list[str]) -> dict:
             "content_type": "",
             "capture_error": "BODY_READ_FAILED",
         }
-    truncated = len(body) >= MAX_BODY_BYTES
+    truncated = total > MAX_BODY_BYTES
     text = body.decode("utf-8", errors="replace")
     return {
         "body_sha256": hashlib.sha256(body).hexdigest(),
