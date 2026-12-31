@@ -9,6 +9,7 @@ from unittest.mock import patch
 from hunter350.ai_analysis import _operator_tips_section
 from hunter350.research_tips import (
     load_research_tips,
+    refresh_public_research_tips,
     tips_for_classes,
     tips_prompt_block,
 )
@@ -221,6 +222,55 @@ class VendoredSkillRuntimeTests(unittest.TestCase):
         self.assertIn("VERBATIM VENDORED SKILLS", prompt)
         self.assertIn("BEGIN VENDORED SKILL: graphql-audit", prompt)
 
+
+
+class RefreshTransportTests(unittest.TestCase):
+    def test_refresh_uses_explicit_no_redirect_handler(self):
+        from urllib.request import HTTPRedirectHandler
+
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def read(self, limit=-1):
+                return json.dumps({"tips": []}).encode()
+
+        class FakeOpener:
+            def open(self, request, timeout=None):
+                captured["request_url"] = request.full_url
+                return FakeResponse()
+
+        def fake_safe_opener(url, *handlers):
+            captured["url"] = url
+            captured["handlers"] = handlers
+            return FakeOpener()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = root / "sources.json"
+            sources.write_text(json.dumps({"sources": [
+                {"url": "https://tips.example.com/tips.json", "kind": "json_tips"},
+            ]}), encoding="utf-8")
+            with (
+                patch("hunter350.research_tips._external_tips_dir", return_value=root),
+                patch("hunter350.safe_http.safe_https_opener", fake_safe_opener),
+            ):
+                result = refresh_public_research_tips(force=True, sources_file=sources)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(result["sources_checked"], 1)
+        self.assertEqual(captured["url"], "https://tips.example.com/tips.json")
+        self.assertEqual(captured["request_url"], "https://tips.example.com/tips.json")
+        self.assertEqual(len(captured["handlers"]), 1)
+        handler = captured["handlers"][0]
+        self.assertIsInstance(handler, HTTPRedirectHandler)
+        self.assertIsNone(
+            handler.redirect_request(None, None, 302, None, {}, "https://evil.example/tips.json")
+        )
 
 
 if __name__ == "__main__":

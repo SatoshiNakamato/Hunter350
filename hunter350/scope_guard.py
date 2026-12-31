@@ -68,6 +68,15 @@ class ScopeAuthorizationGuard:
             self._authorized = False
             self.reason = "MISSING_PROGRAM_HANDLE"
             return False
+        if self.asset is None or not hasattr(self.asset, "scope_reference"):
+            # An authorization callable must fail closed, never raise into
+            # request paths (browser/engine loops catch OSError/ValueError,
+            # not AttributeError). Current callers pass a real asset; this
+            # keeps the boundary safe against future callers and bad rows.
+            self._last_check = now
+            self._authorized = False
+            self.reason = "MISSING_SCOPE_ASSET"
+            return False
 
         cache_key = (handle, self.required_permission)
         with _LOCK:

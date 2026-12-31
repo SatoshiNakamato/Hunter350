@@ -336,6 +336,17 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         self.assertFalse(first())
         self.assertEqual(first.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
+    def test_missing_scope_asset_fails_closed_without_raising(self):
+        patches = self._patch_allowed()
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            for missing_asset in (None, object()):
+                with self.subTest(missing_asset=type(missing_asset).__name__):
+                    guard = ScopeAuthorizationGuard(
+                        self.program, missing_asset, "https://example.com/api/v1"
+                    )
+                    self.assertFalse(guard(force=True))
+                    self.assertEqual(guard.reason, "MISSING_SCOPE_ASSET")
+
     def test_repeated_requests_use_five_second_refresh_cache(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         patches = self._patch_allowed()

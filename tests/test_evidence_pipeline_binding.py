@@ -537,6 +537,120 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertFalse(result["email_sent"])
         validate.assert_not_called()
 
+    def test_live_email_survives_program_file_edited_mid_run(self):
+        # fetch_program_details re-reads the local policy file on every call;
+        # an operator edit between the authorization fetch and the email-loop
+        # fetch must not abort delivery of already-persisted validated
+        # evidence (the program URL in the report is decorative).
+        from hunter350.program_library import ProgramLibraryError
+
+        class Memory:
+            def record_finding(self, finding):
+                return {"fingerprint": "test-fingerprint", "duplicate": False}
+            def save(self):
+                return None
+
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "scope_reference": "scope-a",
+                "title": "Validated SSRF proof",
+            },
+        }
+        current_scope = {
+            "id": "scope-a",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "app.example",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "critical",
+                "reference": "scope-a",
+            },
+        }
+        good = {
+            "handle": "sample-program", "policy": "automated testing allowed",
+            "research_eligible": True,
+        }
+        with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+             patch("hunter350.evidence_pipeline.fetch_program_details",
+                   side_effect=[good, ProgramLibraryError("edited mid-run")]), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package",
+                   return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
+             patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC") as render, \
+             patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
+                 "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+                 "sequence": 1, "event_hash": "b" * 64,
+             }), \
+             patch("hunter350.evidence_pipeline.send_detailed_report", return_value={"state": "SENT"}) as send:
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
+        self.assertEqual(result["validated"], 1)
+        self.assertTrue(result["email_sent"])
+        self.assertEqual(render.call_args.kwargs.get("program_url"), "")
+        send.assert_called_once()
+
+    def test_imported_package_email_survives_program_file_edited_mid_run(self):
+        from hunter350.program_library import ProgramLibraryError
+
+        class Memory:
+            def record_finding(self, finding):
+                return {"fingerprint": "test-fingerprint", "disposition": "NEW"}
+            def record_run(self, _event, _details):
+                return None
+
+        package = {
+            "program": "sample-program",
+            "target": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "validator": "ssrf",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence": {"scope_confirmed": True, "policy_allows_test": True},
+        }
+        scope = {"id": "scope-a", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "max_severity": "critical", "reference": "scope-a",
+        }}
+        good = {
+            "handle": "sample-program", "policy": "Automated security testing is permitted.",
+            "research_eligible": True, "url": "https://example.test/program",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "package.json"
+            path.write_text(json.dumps({"packages": [package]}), encoding="utf-8")
+            with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+                 patch("hunter350.evidence_pipeline.fetch_program_details",
+                       side_effect=[good, ProgramLibraryError("edited mid-run")]), \
+                 patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]), \
+                 patch("hunter350.evidence_pipeline.validate_evidence_package",
+                       return_value=SimpleNamespace(
+                           reportable=True, status="REPORTABLE", validator="ssrf",
+                           impact_type="ssrf")), \
+                 patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC") as render, \
+                 patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
+                     "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+                     "sequence": 1, "event_hash": "b" * 64,
+                 }), \
+                 patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+                validated_count = process_evidence_package(str(path))
+        self.assertEqual(validated_count, 1)
+        self.assertEqual(render.call_args.kwargs.get("program_url"), "")
+        send.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,10 +14,18 @@ TOKEN_B = "token-bbb-222"
 ENV_TOKENS = {"H350_ACCOUNT_A_TOKEN": TOKEN_A, "H350_ACCOUNT_B_TOKEN": TOKEN_B}
 
 
+class _FlakyBody(io.BytesIO):
+    """Body stream that fails mid-read, like a dropped connection."""
+
+    def read(self, size=-1):
+        raise ConnectionResetError("connection reset by peer mid-body")
+
+
 class _Resp:
     def __init__(self, status, body, content_type="application/json"):
         self.status = status
         self._body = body
+        self._pos = 0
         self.headers = {"Content-Type": content_type}
 
     def __enter__(self): return self
@@ -25,7 +33,21 @@ class _Resp:
     def __exit__(self, *_args): return False
 
     def read(self, size=-1):
-        return self._body if size == -1 else self._body[:size]
+        if size == -1:
+            chunk = self._body[self._pos:]
+        else:
+            chunk = self._body[self._pos:self._pos + size]
+        self._pos += len(chunk)
+        return chunk
+
+
+class _PartialResp(_Resp):
+    """Short body at EOF with bytes still owed, like http.client after a
+    premature close against an unfulfilled Content-Length."""
+
+    def __init__(self, status, body, remaining):
+        super().__init__(status, body)
+        self.length = remaining
 
 
 def _opener(dispatch):
@@ -139,6 +161,101 @@ class AuthzMatrixTests(unittest.TestCase):
         self.assertEqual(
             dispatch.seen_headers["account_a"]["Authorization"], "Bearer " + TOKEN_A
         )
+
+    def test_http_error_with_unreadable_body_still_diffs_all_identities(self):
+        # Regression: an HTTPError body that fails mid-read (dropped
+        # connection) previously escaped diff_identities entirely, aborting
+        # the remaining identities instead of reporting a structured capture.
+        dispatch = _dispatch_by_identity(
+            lambda request: (_ for _ in ()).throw(
+                HTTPError(request.full_url, 500, "Server Error", {}, _FlakyBody(b"partial"))
+            ),
+            lambda request: _Resp(200, b'{"invoice":"mine"}'),
+            lambda request: _Resp(200, b'{"invoice":"mine"}'),
+        )
+        with patch.dict(os.environ, ENV_TOKENS), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://app.target.test/api/invoices/1", allowed_hosts=["app.target.test"]
+            )
+        self.assertEqual(result["status"], "DIFFED")
+        self.assertEqual(result["identities_attempted"], ["anonymous", "account_a", "account_b"])
+        self.assertEqual(result["anonymous_statuses"], [500])
+        anonymous = result["captures"]["anonymous"]
+        self.assertEqual(anonymous["capture_error"], "BODY_READ_FAILED")
+        self.assertEqual(anonymous["body_sha256"], "")
+        # Identical A/B bodies: the unreadable anonymous body must not
+        # manufacture a body-divergence / IDOR hypothesis.
+        self.assertEqual(result["candidate_class"], "authorization")
+
+    def test_failed_account_capture_cannot_manufacture_idor_candidate(self):
+        # A failed A capture (empty hash) must be excluded from body
+        # comparison: B's successful body alone can never yield a
+        # body-divergence / IDOR hypothesis.
+        dispatch = _dispatch_by_identity(
+            lambda request: (_ for _ in ()).throw(
+                HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"denied"))
+            ),
+            lambda request: (_ for _ in ()).throw(
+                HTTPError(request.full_url, 403, "Forbidden", {}, _FlakyBody(b"partial"))
+            ),
+            lambda request: _Resp(200, b'{"invoice":"theirs"}'),
+        )
+        with patch.dict(os.environ, ENV_TOKENS), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://app.target.test/api/invoices/1", allowed_hosts=["app.target.test"]
+            )
+        self.assertEqual(result["status"], "DIFFED")
+        self.assertEqual(result["identities_attempted"], ["anonymous", "account_a", "account_b"])
+        kinds = [row["kind"] for row in result["divergences"]]
+        self.assertNotIn("body_divergence_account_a_vs_b", kinds)
+        self.assertEqual(result["candidate_class"], "authorization")
+        self.assertEqual(result["captures"]["account_a"]["capture_error"], "BODY_READ_FAILED")
+        self.assertEqual(result["captures"]["account_a"]["body_sha256"], "")
+        self.assertNotIn(TOKEN_A, json.dumps(result))
+        self.assertNotIn(TOKEN_B, json.dumps(result))
+
+    def test_successful_empty_body_is_distinguishable_from_failed_capture(self):
+        import hashlib
+
+        dispatch = _dispatch_by_identity(
+            lambda request: _Resp(200, b""),
+            lambda request: _Resp(200, b""),
+            lambda request: _Resp(200, b""),
+        )
+        with patch.dict(os.environ, ENV_TOKENS), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://app.target.test/x", allowed_hosts=["app.target.test"]
+            )
+        empty_hash = hashlib.sha256(b"").hexdigest()
+        for name in ("anonymous", "account_a", "account_b"):
+            capture = result["captures"][name]
+            self.assertEqual(capture["body_sha256"], empty_hash)
+            self.assertNotIn("capture_error", capture)
+
+    def test_incomplete_content_length_body_is_failed_capture_not_evidence(self):
+        # http.client.read(amt) silently short-reads at premature EOF with a
+        # positive remaining length. The partial body must be discarded as a
+        # failed capture, never hashed as complete evidence or diffed.
+        dispatch = _dispatch_by_identity(
+            lambda request: (_ for _ in ()).throw(
+                HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"denied"))
+            ),
+            lambda request: _PartialResp(200, b'{"invoice":"mine","trunc', remaining=730),
+            lambda request: _Resp(200, b'{"invoice":"mine","truncated-tail"}'),
+        )
+        with patch.dict(os.environ, ENV_TOKENS), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://app.target.test/api/invoices/1", allowed_hosts=["app.target.test"]
+            )
+        self.assertEqual(result["captures"]["account_a"]["capture_error"], "BODY_READ_FAILED")
+        self.assertEqual(result["captures"]["account_a"]["body_sha256"], "")
+        kinds = [row["kind"] for row in result["divergences"]]
+        self.assertNotIn("body_divergence_account_a_vs_b", kinds)
+        self.assertNotEqual(result["candidate_class"], "idor_or_exposure")
 
     def test_cli_prints_json_and_signals_blocked_runs(self):
         with patch.dict(os.environ, ENV_TOKENS), \

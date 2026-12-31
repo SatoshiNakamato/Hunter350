@@ -356,7 +356,10 @@ def process_evidence_package(path: str) -> int:
         ]
         for row in validated:
             item, result, dup = row["package"], row["result"], row["duplicate"]
-            program_url = str(fetch_program_details(str(item.get("program") or "")).get("url") or "")
+            try:
+                program_url = str(fetch_program_details(str(item.get("program") or "")).get("url") or "")
+            except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
+                program_url = ""
             lines.extend([
                 render_poc_report(item, result, dup, program_url=program_url),
                 "Evidence record: " + row["provenance"]["relative_path"],
@@ -542,7 +545,10 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             "",
         ]
         for package, result, duplicate, provenance in validated:
-            program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
+            try:
+                program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
+            except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
+                program_url = ""
             lines.extend([
                 render_poc_report(package, result, duplicate, program_url=program_url),
                 "Evidence record: " + provenance["relative_path"],

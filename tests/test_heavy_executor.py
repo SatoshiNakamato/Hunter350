@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import time
+import urllib.error
 import zipfile
 from unittest import TestCase, main, mock
 
@@ -11,6 +12,40 @@ from cryptography.fernet import Fernet
 
 from hunter350 import heavy_executor as heavy
 from hunter350.research_memory import ResearchMemory
+
+
+class _Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+class _FakeOpener:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests = []
+        self.kwargs = []
+
+    def open(self, request, timeout=None):
+        self.requests.append(request)
+        self.kwargs.append({"timeout": timeout})
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def _redirect_error(location, code=302):
+    request = urllib.request.Request("https://api.github.com/test")
+    return urllib.error.HTTPError(
+        request.full_url,
+        code,
+        "Found",
+        {"Location": location},
+        io.BytesIO(b""),
+    )
 
 
 class HeavyExecutorTests(TestCase):
@@ -186,12 +221,113 @@ class HeavyExecutorTests(TestCase):
         self.assertEqual(result["outcome"]["status"], "COMPLETED")
 
     def test_api_artifact_download_is_size_bounded(self):
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): return False
-            def read(self, limit): return b"x" * limit
-        with mock.patch("urllib.request.urlopen", return_value=Response()), self.assertRaisesRegex(heavy.HeavyExecutorError, "safe size limit"):
-            heavy._api("GET", "/repos/example", "token", binary=True)
+        opener = _FakeOpener(_Response(b"x" * (heavy.MAX_ARTIFACT_BYTES + 1)))
+        opened = []
+
+        def fake_safe_opener(url, handler):
+            opened.append((url, handler))
+            return opener
+
+        with (
+            mock.patch.object(heavy, "safe_https_opener", fake_safe_opener),
+            self.assertRaisesRegex(heavy.HeavyExecutorError, "safe size limit"),
+        ):
+            heavy._api("GET", "/repos/x/y/actions/artifacts/1/zip", "token", binary=True)
+        self.assertEqual(opener.kwargs, [{"timeout": 30}])
+        self.assertEqual(opened[0][0], "https://api.github.com/repos/x/y/actions/artifacts/1/zip")
+        self.assertIsInstance(opened[0][1], heavy._NoRedirect)
+
+    def test_artifact_redirect_strips_credentials_and_uses_new_pinned_opener(self):
+        redirect_url = (
+            "https://abc.blob.core.windows.net/container/result.zip"
+            "?sv=2024-11-04&sig=signed"
+        )
+        artifact_opener = _FakeOpener(_Response(b"zip-bytes"))
+        openers = {
+            "https://api.github.com/repos/x/y/actions/artifacts/1/zip": _FakeOpener(
+                _redirect_error(redirect_url)
+            ),
+            redirect_url: artifact_opener,
+        }
+        opened = []
+
+        def fake_safe_opener(url, handler):
+            opened.append((url, handler))
+            return openers[url]
+
+        with mock.patch.object(heavy, "safe_https_opener", fake_safe_opener):
+            result = heavy._api(
+                "GET", "/repos/x/y/actions/artifacts/1/zip", "secret-token", binary=True
+            )
+        self.assertEqual(result, b"zip-bytes")
+        self.assertEqual([url for url, _ in opened], [
+            "https://api.github.com/repos/x/y/actions/artifacts/1/zip",
+            redirect_url,
+        ])
+        self.assertTrue(all(isinstance(handler, heavy._NoRedirect) for _, handler in opened))
+        redirect_request = artifact_opener.requests[0]
+        self.assertEqual(redirect_request.full_url, redirect_url)
+        self.assertEqual(redirect_request.get_method(), "GET")
+        self.assertNotIn("Authorization", redirect_request.headers)
+        self.assertNotIn("X-github-api-version", redirect_request.headers)
+        self.assertEqual(redirect_request.headers.get("Accept"), "application/zip")
+        self.assertEqual(artifact_opener.kwargs, [{"timeout": 30}])
+
+    def test_non_allowlisted_artifact_redirect_is_rejected(self):
+        opener = _FakeOpener(_redirect_error("https://evil.example/result.zip"))
+        with (
+            mock.patch.object(heavy, "safe_https_opener", return_value=opener),
+            self.assertRaisesRegex(heavy.HeavyExecutorError, "not allowlisted"),
+        ):
+            heavy._api("GET", "/repos/x/y/actions/artifacts/1/zip", "token", binary=True)
+        self.assertEqual(len(opener.requests), 1)
+
+    def test_malformed_artifact_redirects_are_rejected_sanitized(self):
+        # Malformed server-supplied URLs must fail closed as a sanitized
+        # HeavyExecutorError, never leak a raw ValueError (whose message can
+        # echo attacker-controlled text) through _api.
+        for location in (
+            "https://[::1/c/result.zip",
+            "https://abc.blob.core.windows.net:99999/c/result.zip",
+            "https://user@abc.blob.core.windows.net/c/result.zip",
+            "https://abc.blob.core.windows.net/c/result.zip#fragment",
+            "/relative/result.zip",
+        ):
+            with self.subTest(location=location):
+                opener = _FakeOpener(_redirect_error(location))
+                with (
+                    mock.patch.object(heavy, "safe_https_opener", return_value=opener),
+                    self.assertRaisesRegex(heavy.HeavyExecutorError, "not allowlisted"),
+                ):
+                    heavy._api("GET", "/repos/x/y/actions/artifacts/1/zip", "token", binary=True)
+                self.assertEqual(len(opener.requests), 1)
+
+    def test_second_artifact_redirect_is_not_followed(self):
+        first_url = "https://one.blob.core.windows.net/a/result.zip"
+        second_url = "https://two.blob.core.windows.net/b/result.zip"
+        api_opener = _FakeOpener(_redirect_error(first_url))
+        artifact_opener = _FakeOpener(_redirect_error(second_url))
+        openers = iter([api_opener, artifact_opener])
+        with (
+            mock.patch.object(
+                heavy, "safe_https_opener", side_effect=lambda *_args: next(openers)
+            ),
+            self.assertRaisesRegex(heavy.HeavyExecutorError, "HTTP 302"),
+        ):
+            heavy._api("GET", "/repos/x/y/actions/artifacts/1/zip", "token", binary=True)
+        self.assertEqual(len(api_opener.requests), 1)
+        self.assertEqual(len(artifact_opener.requests), 1)
+
+    def test_json_redirect_is_not_followed(self):
+        opener = _FakeOpener(
+            _redirect_error("https://one.blob.core.windows.net/a/result.json")
+        )
+        with (
+            mock.patch.object(heavy, "safe_https_opener", return_value=opener),
+            self.assertRaisesRegex(heavy.HeavyExecutorError, "HTTP 302"),
+        ):
+            heavy._api("GET", "/repos/x/y", "token")
+        self.assertEqual(len(opener.requests), 1)
 
     def test_poll_rejects_extra_zip_entries(self):
         rid = "d" * 32

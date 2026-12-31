@@ -13,8 +13,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
+from urllib.request import HTTPRedirectHandler
 
 from cryptography.fernet import Fernet, InvalidToken
+
+from .safe_http import safe_https_opener
 
 API = "https://api.github.com"
 REPO = "SatoshiNakamato/Hunter350"
@@ -27,6 +30,9 @@ MAX_REQUEST_JSON_BYTES = 35500
 MAX_API_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 MAX_RESULT_BYTES = 8 * 1024 * 1024
+_API_TIMEOUT_SECONDS = 30
+_ARTIFACT_REDIRECT_HOST_SUFFIX = ".blob.core.windows.net"
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 SENSITIVE_QUERY_NAME = re.compile(
     r"(?:token|secret|password|passwd|authorization|auth|session|api[_-]?key|"
     r"credential|signature|access[_-]?key|reset[_-]?code|verification[_-]?code)",
@@ -51,6 +57,77 @@ def _credentials():
         raise HeavyExecutorError("GitHub heavy executor token is not configured.")
     return token,_result_key()
 
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _validated_artifact_redirect_url(url):
+    if (
+        not isinstance(url, str)
+        or not url
+        or "\\" in url
+        or any(ord(char) <= 32 or ord(char) == 127 for char in url)
+    ):
+        raise HeavyExecutorError("GitHub artifact redirect destination is not allowlisted.")
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+        username = parsed.username
+        password = parsed.password
+        fragment = parsed.fragment
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError:
+        # urlsplit itself raises on malformed bracketed hosts; every parse
+        # must fail closed as a sanitized HeavyExecutorError, never leak a
+        # raw ValueError (with server-supplied text) through _api.
+        raise HeavyExecutorError("GitHub artifact redirect destination is not allowlisted.") from None
+    if (
+        parsed.scheme.lower() != "https"
+        or not host.endswith(_ARTIFACT_REDIRECT_HOST_SUFFIX)
+        or username is not None
+        or password is not None
+        or fragment
+        or port not in (None, 443)
+    ):
+        raise HeavyExecutorError("GitHub artifact redirect destination is not allowlisted.")
+    return url
+
+
+def _open_github_api(req, *, binary):
+    opener = safe_https_opener(req.full_url, _NoRedirect())
+    try:
+        return opener.open(req, timeout=_API_TIMEOUT_SECONDS)
+    except urllib.error.HTTPError as exc:
+        location = exc.headers.get("Location") if exc.headers else None
+        if (
+            not binary
+            or req.get_method() != "GET"
+            or exc.code not in _REDIRECT_STATUS_CODES
+            or not location
+        ):
+            raise
+        try:
+            exc.close()
+        except Exception:  # noqa: BLE001 - redirect response body is not used
+            pass
+        redirect_url = _validated_artifact_redirect_url(str(location).strip())
+        # Never forward GitHub credentials or API-version headers to the
+        # short-lived signed blob URL. Each hop is separately DNS-pinned by
+        # safe_https_opener, and only one artifact redirect is followed.
+        redirect_req = urllib.request.Request(
+            redirect_url,
+            headers={
+                "Accept": "application/zip",
+                "User-Agent": "Hunter350-heavy-executor",
+            },
+            method="GET",
+        )
+        redirect_opener = safe_https_opener(redirect_url, _NoRedirect())
+        return redirect_opener.open(redirect_req, timeout=_API_TIMEOUT_SECONDS)
+
+
 def _api(method,path,token,payload=None,binary=False):
     body=json.dumps(payload).encode() if payload is not None else None
     req=urllib.request.Request(API+path,data=body,method=method,headers={
@@ -58,12 +135,14 @@ def _api(method,path,token,payload=None,binary=False):
         "X-GitHub-Api-Version":"2022-11-28",
         **({"Content-Type":"application/json"} if body is not None else {})})
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:  # nosec B310: fixed GitHub API hostname; path IDs are validated or sourced from GitHub.
+        with _open_github_api(req, binary=binary) as response:
             limit = MAX_ARTIFACT_BYTES if binary else MAX_API_RESPONSE_BYTES
             data = response.read(limit + 1)
             if len(data) > limit:
                 raise HeavyExecutorError("GitHub API response exceeds the safe size limit.")
             return data if binary else (json.loads(data) if data else {})
+    except HeavyExecutorError:
+        raise
     except urllib.error.HTTPError as exc:
         raise HeavyExecutorError(f"GitHub API request failed (HTTP {exc.code}).") from None
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
