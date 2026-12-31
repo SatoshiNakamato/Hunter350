@@ -644,6 +644,16 @@ def run_worker(
                     exception_type=type(exc).__name__, error_at=_exception_location(exc),
                     detail=suffix.lstrip("; ") or "unavailable",
                 )
+                try:
+                    from .cycle_events import append_cycle_event as _append_trail_event
+                    from .research_memory import DEFAULT_PATH as _STATE_DEFAULT_PATH
+
+                    _append_trail_event(
+                        os.getenv("HUNTER350_RESEARCH_STATE", _STATE_DEFAULT_PATH),
+                        "cycle_finished", outcome="FAILED",
+                        exception_type=type(exc).__name__)
+                except Exception:  # noqa: BLE001 - diagnostics must never block the worker
+                    pass
             try:
                 reclaimed = release_process_memory()
                 _mark_worker_progress()

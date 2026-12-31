@@ -42,6 +42,7 @@ PROTECTED_MODULES = frozenset({
     'class_validators.py',
     'contextual_learning.py',
     'correlation.py',
+    'cycle_events.py',
     'deployment_provenance.py',
     'email_outbox.py',
     'engine.py',
