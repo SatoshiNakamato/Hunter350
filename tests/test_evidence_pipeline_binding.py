@@ -1145,5 +1145,166 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                     started.stop()
 
 
+    def test_concurrent_workers_same_finding_delivered_once(self):
+        # Both workers pass the partition pre-check seeing no queued finding
+        # (barrier-synchronized), then race to enqueue different batch
+        # compositions containing finding A. The outbox transaction must
+        # still deliver A exactly once; B exactly once.
+        import threading
+
+        sent = []
+        sent_lock = threading.Lock()
+
+        def sender(body, subject):
+            with sent_lock:
+                sent.append(body)
+
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(directory, sender)
+            barrier = threading.Barrier(2)
+            import hunter350.evidence_pipeline as pipeline
+
+            real_partition = pipeline._already_queued_finding_states
+
+            def racing_partition(hashes):
+                states = real_partition(hashes)
+                barrier.wait(timeout=15)
+                return states
+
+            patches.append(patch.object(
+                pipeline, "_already_queued_finding_states",
+                side_effect=racing_partition))
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+
+                def row(title, target):
+                    return self._genuine_ssrf_row(
+                        self._genuine_ssrf_package(title=title, target=target))
+
+                results = {}
+
+                def worker(name, rows):
+                    results[name] = process_live_evidence_results(
+                        rows, "sample-program", program=program)
+
+                threads = [
+                    threading.Thread(target=worker, args=(
+                        "w1", [row("Finding A proof", "https://app.example/api/a")])),
+                    threading.Thread(target=worker, args=(
+                        "w2", [row("Finding A proof", "https://app.example/api/a"),
+                               row("Finding B proof", "https://app.example/api/b")])),
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(30)
+                    self.assertFalse(thread.is_alive())
+            finally:
+                for started in patches:
+                    started.stop()
+        self.assertEqual(results["w1"]["validated"], 1)
+        self.assertEqual(results["w2"]["validated"], 2)
+        self.assertEqual(sum("Finding A proof" in body for body in sent), 1)
+        self.assertEqual(sum("Finding B proof" in body for body in sent), 1)
+
+    def test_concurrent_uncertain_finding_not_resent_by_other_worker(self):
+        # Worker 1 queues A and hits SMTP UNCERTAIN. Worker 2 (which passed
+        # its pre-check before A's row existed) must conflict transactionally,
+        # recompose with only B, and leave A quarantined unsent.
+        import threading
+
+        from hunter350.alerts import SMTPDeliveryUncertain
+        from hunter350.poc_report import render_poc_report as real_render
+
+        a_settled = threading.Event()
+        attempts = []
+        attempts_lock = threading.Lock()
+
+        def sender(body, subject):
+            with attempts_lock:
+                attempts.append(body)
+            try:
+                if "Finding A proof" in body and "Finding B proof" not in body:
+                    raise SMTPDeliveryUncertain("disconnected mid-send")
+            finally:
+                a_settled.set()
+
+        def gating_render(package, result, duplicate=None, **kwargs):
+            outbox_path = Path(os.environ["HUNTER350_EMAIL_OUTBOX_PATH"])
+            if str(package.get("title") or "").startswith("Finding B"):
+                # Hold worker 2 until worker 1's A delivery has settled out
+                # of SENDING (sender raised; deliver_pending then records
+                # UNCERTAIN), so enqueue order is deterministic: A first.
+                a_settled.wait(timeout=15)
+                import time as _time
+
+                from hunter350.email_outbox import outbox_summary
+
+                deadline = _time.monotonic() + 15
+                while _time.monotonic() < deadline:
+                    if outbox_summary(path=outbox_path)["sending"] == 0:
+                        break
+                    _time.sleep(0.01)
+            return real_render(package, result, duplicate, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            patches = self._replay_harness(directory, sender)
+            barrier = threading.Barrier(2)
+            import hunter350.evidence_pipeline as pipeline
+
+            real_partition = pipeline._already_queued_finding_states
+
+            def racing_partition(hashes):
+                states = real_partition(hashes)
+                barrier.wait(timeout=15)
+                return states
+
+            patches.append(patch.object(
+                pipeline, "_already_queued_finding_states",
+                side_effect=racing_partition))
+            patches.append(patch.object(
+                pipeline, "render_poc_report", side_effect=gating_render))
+            for started in patches:
+                started.start()
+            try:
+                program = {"handle": "sample-program", "policy": "automated testing allowed"}
+
+                def row(title, target):
+                    return self._genuine_ssrf_row(
+                        self._genuine_ssrf_package(title=title, target=target))
+
+                results = {}
+
+                def worker(name, rows):
+                    results[name] = process_live_evidence_results(
+                        rows, "sample-program", program=program)
+
+                threads = [
+                    threading.Thread(target=worker, args=(
+                        "w1", [row("Finding A proof", "https://app.example/api/a")])),
+                    threading.Thread(target=worker, args=(
+                        "w2", [row("Finding A proof", "https://app.example/api/a"),
+                               row("Finding B proof", "https://app.example/api/b")])),
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(30)
+                    self.assertFalse(thread.is_alive())
+            finally:
+                for started in patches:
+                    started.stop()
+        self.assertEqual(results["w1"]["email_status"], "UNCERTAIN")
+        self.assertEqual(results["w2"]["email_status"], "UNCERTAIN")
+        self.assertFalse(results["w2"]["email_sent"])
+        a_attempts = [body for body in attempts if "Finding A proof" in body]
+        b_attempts = [body for body in attempts if "Finding B proof" in body]
+        self.assertEqual(len(a_attempts), 1)  # the single UNCERTAIN attempt
+        self.assertEqual(len(b_attempts), 1)
+        self.assertNotIn("Finding A proof", b_attempts[0])
+
+
 if __name__ == "__main__":
     unittest.main()

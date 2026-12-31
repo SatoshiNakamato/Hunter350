@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import smtplib
 import sqlite3
 import time
@@ -17,6 +18,22 @@ LEASE_SECONDS = 300
 
 class EmailOutboxError(RuntimeError):
     """Raised when a report cannot be persisted safely before delivery."""
+
+
+class FindingConflictError(EmailOutboxError):
+    """A finding in this report is already indexed under another report row.
+
+    Raised inside the enqueue transaction when the database proves a
+    concurrent worker queued the same finding first (possibly in a
+    different batch composition). Carries the conflicting finding keys and
+    their durable states so the caller can recompose with only the
+    genuinely new findings and retry; nothing was inserted.
+    """
+
+    def __init__(self, conflicting_keys, states=None):
+        super().__init__("Finding already queued under another report.")
+        self.conflicting_keys = set(conflicting_keys)
+        self.states = dict(states or {})
 
 
 def _database_path(path: str | os.PathLike[str] | None = None) -> Path:
@@ -54,12 +71,18 @@ def _connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
                     last_error_type TEXT NOT NULL DEFAULT ''
                 )
             """)
+        dedupe_existed = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table'"
+            " AND name='report_finding_dedupe'"
+        ).fetchone() is not None
         connection.execute("""
             CREATE TABLE IF NOT EXISTS report_finding_dedupe (
                 finding_key TEXT PRIMARY KEY,
                 report_key TEXT NOT NULL
             )
         """)
+        if not dedupe_existed:
+            _backfill_finding_dedupe(connection)
         try:
             os.chmod(target, 0o600)
         except OSError:
@@ -69,6 +92,28 @@ def _connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         if isinstance(exc, EmailOutboxError):
             raise
         raise EmailOutboxError("Persistent email outbox is unavailable.") from exc
+
+
+_PROVENANCE_EVENT_RE = re.compile(r"Provenance event SHA-256: ([0-9a-f]{64})")
+
+
+def _backfill_finding_dedupe(connection) -> None:
+    """Index finding event hashes from reports queued before the dedupe table.
+
+    Pipeline report bodies cite each finding's provenance event hash, so a
+    pre-existing row can be indexed after the fact and the documented
+    one-time replay window closed. Idempotent (INSERT OR IGNORE) and only
+    run when the dedupe table is first created.
+    """
+    rows = connection.execute(
+        "SELECT idempotency_key, body FROM report_emails").fetchall()
+    for row in rows:
+        for event_hash in _PROVENANCE_EVENT_RE.findall(str(row["body"] or "")):
+            connection.execute(
+                "INSERT OR IGNORE INTO report_finding_dedupe"
+                " (finding_key, report_key) VALUES (?, ?)",
+                (event_hash, str(row["idempotency_key"])),
+            )
 
 
 @contextmanager
@@ -112,8 +157,47 @@ def enqueue_report(
     else:
         key = hashlib.sha256((subject_text + "\0" + body_text).encode("utf-8")).hexdigest()
     now = time.time()
+    cleaned_keys = []
+    for finding_key in finding_keys or ():
+        cleaned = str(finding_key or "").strip()[:256]
+        if cleaned and cleaned not in cleaned_keys:
+            cleaned_keys.append(cleaned)
     try:
         with _connection(path) as connection:
+            # Serialize writers so the conflict check and the inserts are
+            # atomic: the database, not the application's pre-check,
+            # enforces one queued report per finding.
+            connection.execute("BEGIN IMMEDIATE")
+            if cleaned_keys:
+                placeholders = ",".join("?" for _ in cleaned_keys)
+                existing = connection.execute(
+                    f"SELECT finding_key, report_key FROM report_finding_dedupe"
+                    f" WHERE finding_key IN ({placeholders})",
+                    cleaned_keys,
+                ).fetchall()
+                conflicting = {
+                    str(row["finding_key"]) for row in existing
+                    if str(row["report_key"]) != key
+                }
+                if conflicting:
+                    states = {}
+                    for finding_key in conflicting:
+                        state_row = connection.execute(
+                            """SELECT r.state, r.last_error_type, d.report_key
+                               FROM report_finding_dedupe d
+                               JOIN report_emails r
+                                 ON r.idempotency_key = d.report_key
+                               WHERE d.finding_key = ?""",
+                            (finding_key,),
+                        ).fetchone()
+                        if state_row is not None:
+                            states[finding_key] = {
+                                "state": str(state_row["state"]),
+                                "last_error_type": str(state_row["last_error_type"] or ""),
+                                "idempotency_key": str(state_row["report_key"]),
+                            }
+                    connection.execute("ROLLBACK")
+                    raise FindingConflictError(conflicting, states)
             connection.execute(
                 """INSERT OR IGNORE INTO report_emails
                    (idempotency_key, subject, body, state, attempts, created_at, updated_at)
@@ -123,14 +207,14 @@ def enqueue_report(
             # Index each finding in this report so a later batch containing
             # an already-queued finding plus a new one cannot re-email the
             # already-queued finding merely because the batch key changed.
-            for finding_key in finding_keys or ():
-                cleaned = str(finding_key or "").strip()[:256]
-                if cleaned:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO report_finding_dedupe"
-                        " (finding_key, report_key) VALUES (?, ?)",
-                        (cleaned, key),
-                    )
+            for cleaned in cleaned_keys:
+                connection.execute(
+                    "INSERT OR IGNORE INTO report_finding_dedupe"
+                    " (finding_key, report_key) VALUES (?, ?)",
+                    (cleaned, key),
+                )
+    except FindingConflictError:
+        raise
     except sqlite3.Error as exc:
         raise EmailOutboxError("Report email could not be queued safely.") from exc
     return key

@@ -9,11 +9,13 @@ from unittest.mock import patch
 
 from hunter350.alerts import SMTPDeliveryUncertain
 from hunter350.email_outbox import (
+    FindingConflictError,
     _connection,
     deliver_pending,
     enqueue_report,
     outbox_summary,
     queue_and_deliver,
+    report_finding_status,
     report_status,
 )
 
@@ -42,6 +44,93 @@ class EmailOutboxTests(unittest.TestCase):
         second_pass = deliver_pending(path=self.database, sender=sender, now=2000)
         self.assertEqual(second_pass["attempted"], 0)
         self.assertEqual(len(sent), 1)
+
+    def test_concurrent_enqueue_same_finding_one_row_wins(self):
+        # Two workers racing with different batch compositions containing
+        # finding A: the database transaction enforces exactly one queued
+        # report per finding; the loser gets FindingConflictError and
+        # inserts nothing.
+        import threading
+
+        finding_a = "a" * 64
+        finding_b = "b" * 64
+        barrier = threading.Barrier(2)
+        outcomes = {}
+
+        def attempt(name, key, findings):
+            barrier.wait(timeout=10)
+            try:
+                outcomes[name] = ("ok", enqueue_report(
+                    "Subject", f"body-{name}", path=self.database,
+                    idempotency_key=key, finding_keys=findings))
+            except FindingConflictError as exc:
+                outcomes[name] = ("conflict", set(exc.conflicting_keys))
+
+        threads = [
+            threading.Thread(target=attempt, args=("w1", "key-a-only", [finding_a])),
+            threading.Thread(target=attempt, args=("w2", "key-a-b", [finding_a, finding_b])),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(15)
+            self.assertFalse(thread.is_alive())
+        kinds = sorted(value[0] for value in outcomes.values())
+        self.assertEqual(kinds, ["conflict", "ok"])
+        conflict = next(v for v in outcomes.values() if v[0] == "conflict")
+        self.assertEqual(conflict[1], {finding_a})
+        # Exactly one dedupe mapping for A; whoever won, A is indexed once.
+        status = report_finding_status(finding_a, path=self.database)
+        self.assertIsNotNone(status)
+        self.assertEqual(status["state"], "PENDING")
+        with _connection(self.database) as connection:
+            total = connection.execute(
+                "SELECT COUNT(*) AS n FROM report_emails").fetchone()["n"]
+            indexed = connection.execute(
+                "SELECT COUNT(*) AS n FROM report_finding_dedupe"
+                " WHERE finding_key = ?", (finding_a,)).fetchone()["n"]
+        self.assertEqual(indexed, 1)
+        self.assertEqual(total, 1)
+
+    def test_migration_backfills_finding_index_for_preexisting_rows(self):
+        # An outbox created before the dedupe table existed: first connect
+        # with new code creates the table and backfills finding keys from
+        # the provenance event hashes cited in existing bodies.
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "old-outbox.sqlite3"
+        connection = sqlite3.connect(str(db_path))
+        connection.execute(
+            """CREATE TABLE report_emails (
+                   idempotency_key TEXT PRIMARY KEY,
+                   subject TEXT NOT NULL,
+                   body TEXT NOT NULL,
+                   state TEXT NOT NULL,
+                   attempts INTEGER NOT NULL DEFAULT 0,
+                   created_at REAL NOT NULL,
+                   updated_at REAL NOT NULL,
+                   next_attempt_at REAL NOT NULL DEFAULT 0,
+                   lease_until REAL NOT NULL DEFAULT 0,
+                   last_error_type TEXT NOT NULL DEFAULT ''
+               )""")
+        event_hash = "c" * 64
+        connection.execute(
+            "INSERT INTO report_emails VALUES (?, ?, ?, 'SENT', 1, 0, 0, 0, 0, '')",
+            ("legacy-key", "Legacy subject",
+             f"Evidence record: x/y.json\nProvenance event SHA-256: {event_hash}\n"),
+        )
+        connection.commit()
+        connection.close()
+        status = report_finding_status(event_hash, path=db_path)
+        self.assertIsNotNone(status)
+        self.assertEqual(status["state"], "SENT")
+        self.assertEqual(status["idempotency_key"], "legacy-key")
+        # Backfilled protection: a new batch containing the same finding
+        # conflicts transactionally instead of duplicating delivery.
+        with self.assertRaises(FindingConflictError):
+            enqueue_report("New subject", "new body", path=db_path,
+                           idempotency_key="new-key", finding_keys=[event_hash])
+        self.assertEqual(outbox_summary(path=db_path)["sent"], 1)
 
     def test_transient_pre_send_failure_is_retried_after_backoff(self):
         key = enqueue_report("Finding", "body", path=self.database)

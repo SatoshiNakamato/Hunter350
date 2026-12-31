@@ -6,10 +6,12 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
+from .email_outbox import FindingConflictError
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
@@ -282,8 +284,14 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     except FileExistsError as exc:
         if target.is_symlink() or not target.is_file():
             raise EvidencePackageError("Existing evidence record is not a regular file.") from exc
-        existing = _read_regular_bytes(target, "Existing evidence record", 64 * 1024)
-        if hashlib.sha256(existing).hexdigest() != digest:
+        # A concurrent worker may have created the file but not finished
+        # writing it; bounded settle-retry, final hash must still match.
+        for _attempt in range(50):
+            existing = _read_regular_bytes(target, "Existing evidence record", 64 * 1024)
+            if hashlib.sha256(existing).hexdigest() == digest:
+                break
+            time.sleep(0.01)
+        else:
             raise EvidencePackageError("Existing evidence record failed its content hash.") from exc
     else:
         try:
@@ -458,7 +466,7 @@ def process_evidence_package(path: str) -> int:
         [row["provenance"]["event_hash"] for row in validated]) if validated else {}
     new_rows = [row for row in validated
                 if row["provenance"]["event_hash"] not in queued_states]
-    if new_rows:
+    def _compose_manual(subset):
         lines = [
             "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
             "Manual review only. No report was submitted to any external platform.",
@@ -466,7 +474,7 @@ def process_evidence_package(path: str) -> int:
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
             f"Evidence-backed chains: {len(chains)}", "",
         ]
-        for row in new_rows:
+        for row in subset:
             item, result, dup = row["package"], row["result"], row["duplicate"]
             try:
                 program_url = str(fetch_program_details(str(item.get("program") or "")).get("url") or "")
@@ -498,13 +506,27 @@ def process_evidence_package(path: str) -> int:
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
                 lines.append("**Dependency-edge evidence:**")
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
-        send_detailed_report(
-            "\n".join(lines),
-            idempotency_key=_delivery_idempotency_key(
-                "[Hunter-350] Validated vulnerability report — manual review",
-                [row["provenance"]["event_hash"] for row in new_rows]),
-            finding_keys=[row["provenance"]["event_hash"] for row in new_rows],
-        )
+        return "\n".join(lines)
+
+    # As in the live path, a concurrent worker may queue an overlapping
+    # finding between the partition pre-check and enqueue; the outbox
+    # transaction then inserts nothing and reports the conflict, and we
+    # recompose with only the genuinely new findings.
+    attempt_rows = list(new_rows)
+    while attempt_rows:
+        try:
+            send_detailed_report(
+                _compose_manual(attempt_rows),
+                idempotency_key=_delivery_idempotency_key(
+                    "[Hunter-350] Validated vulnerability report — manual review",
+                    [row["provenance"]["event_hash"] for row in attempt_rows]),
+                finding_keys=[row["provenance"]["event_hash"] for row in attempt_rows],
+            )
+            break
+        except FindingConflictError as conflict:
+            attempt_rows = [row for row in attempt_rows
+                            if row["provenance"]["event_hash"]
+                            not in conflict.conflicting_keys]
     return len(validated)
 
 def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
@@ -673,40 +695,69 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             new_validated = [item for item in validated
                              if item[3]["event_hash"] not in queued_states]
     if new_validated:
-        lines = [
-            "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
-            "",
-            "Manual review only. No report was submitted to any external platform.",
-            f"Program: {_safe_text(program_handle, 120)}",
-            f"Evidence packages passed: {len(validated)}",
-            f"Incomplete or unbound packages withheld: {pending}",
-            "",
-        ]
-        for package, result, duplicate, provenance in new_validated:
-            try:
-                program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
-            except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
-                program_url = ""
-            lines.extend([
-                render_poc_report(package, result, duplicate, program_url=program_url),
-                "Evidence record: " + provenance["relative_path"],
-                "Evidence record SHA-256: " + provenance["sha256"],
-                "Provenance event: #" + str(provenance["sequence"]),
-                "Provenance event SHA-256: " + provenance["event_hash"],
-                "Record type: normalized validator record, not raw HTTP capture.",
-                "", "---", "",
-            ])
-        lines.append(
-            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
-            "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
-        )
-        subject = f"[Hunter350] {len(new_validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
+        def _compose_live(subset):
+            lines = [
+                "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
+                "",
+                "Manual review only. No report was submitted to any external platform.",
+                f"Program: {_safe_text(program_handle, 120)}",
+                f"Evidence packages passed: {len(validated)}",
+                f"Incomplete or unbound packages withheld: {pending}",
+                "",
+            ]
+            for package, result, duplicate, provenance in subset:
+                try:
+                    program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
+                except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
+                    program_url = ""
+                lines.extend([
+                    render_poc_report(package, result, duplicate, program_url=program_url),
+                    "Evidence record: " + provenance["relative_path"],
+                    "Evidence record SHA-256: " + provenance["sha256"],
+                    "Provenance event: #" + str(provenance["sequence"]),
+                    "Provenance event SHA-256: " + provenance["event_hash"],
+                    "Record type: normalized validator record, not raw HTTP capture.",
+                    "", "---", "",
+                ])
+            lines.append(
+                "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
+                "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
+            )
+            subject = f"[Hunter350] {len(subset)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
+            return "\n".join(lines), subject
+
+        # A concurrent worker may queue an overlapping finding between the
+        # partition pre-check above and enqueue. The outbox transaction
+        # detects that (FindingConflictError) and inserted nothing; drop
+        # the conflicting findings, recompose with the remainder, and
+        # retry. Genuinely new findings are never dropped by a conflict
+        # on a different finding.
+        attempt = list(new_validated)
+        delivery = _NO_DELIVERY = object()
         try:
-            delivery = send_detailed_report(
-                "\n".join(lines), subject=subject,
-                idempotency_key=_delivery_idempotency_key(
-                    subject, [item[3]["event_hash"] for item in new_validated]),
-                finding_keys=[item[3]["event_hash"] for item in new_validated])
+            while attempt:
+                body_text, subject = _compose_live(attempt)
+                try:
+                    delivery = send_detailed_report(
+                        body_text, subject=subject,
+                        idempotency_key=_delivery_idempotency_key(
+                            subject, [item[3]["event_hash"] for item in attempt]),
+                        finding_keys=[item[3]["event_hash"] for item in attempt])
+                    break
+                except FindingConflictError as conflict:
+                    for finding_key, state_row in conflict.states.items():
+                        queued_states[finding_key] = (
+                            str(state_row.get("state") or "UNKNOWN"),
+                            str(state_row.get("last_error_type") or ""),
+                        )
+                    for finding_key in conflict.conflicting_keys:
+                        queued_states.setdefault(finding_key, ("UNKNOWN", ""))
+                    attempt = [item for item in attempt
+                               if item[3]["event_hash"] not in conflict.conflicting_keys]
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            error_type = type(exc).__name__
+            email_status = "OUTBOX_ERROR"
+        if delivery is not _NO_DELIVERY:
             print(
                 "Evidence report email outbox: "
                 + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
@@ -718,10 +769,16 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             else:
                 email_status = "UNKNOWN"
                 email_sent = False
-        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            error_type = type(exc).__name__
-            email_status = "OUTBOX_ERROR"
-        if queued_states:
+        elif not attempt and queued_states and email_status != "OUTBOX_ERROR":
+            email_status = _worst_delivery_state(
+                [state for state, _error in queued_states.values()])
+            email_sent = email_status == "SENT"
+            error_type = next(
+                (err for state, err in queued_states.values()
+                 if state == email_status and err), "")
+            print(f"Evidence report email outbox: {email_status} "
+                  "(all validated findings already queued; not resent).")
+        if queued_states and delivery is not _NO_DELIVERY:
             overall = _worst_delivery_state(
                 [state for state, _error in queued_states.values()] + [email_status])
             if overall != email_status:
