@@ -182,6 +182,57 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("executable_exists=True", log)
         self.assertIn("uid=10001", log)
 
+    def test_nonzero_research_result_is_failed_and_logs_correlated_cycle(self):
+        import json
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks", return_value=True),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+                "HUNTER350_BUILD_REPOSITORY": "SatoshiNakamato/Hunter350",
+                "HUNTER350_BUILD_BRANCH": "main",
+                "HUNTER350_BUILD_REVISION": "a" * 40,
+            }, clear=True),
+            redirect_stdout(output),
+        ):
+            result = worker.run_worker(max_cycles=1, hunt_fn=lambda: 1)
+        self.assertEqual(result, 1)
+        events = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith("{")]
+        cycle = next(row for row in events if row.get("event") == "research_cycle_finished")
+        self.assertEqual(cycle["cycle_status"], "FAILED")
+        self.assertEqual(cycle["deployment_revision"], "a" * 40)
+        self.assertEqual(cycle["program_handle"], "none")
+        self.assertTrue(cycle["boot_id"])
+        self.assertIn(cycle["cycle_id"], output.getvalue())
+
+    def test_deferred_research_result_is_not_success_or_failure_and_quiets_cycle(self):
+        waits = []
+        import json
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks", return_value=True),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+            }, clear=True),
+            redirect_stdout(output),
+        ):
+            result = worker.run_worker(max_cycles=2, sleep_fn=waits.append, hunt_fn=lambda: 2)
+        self.assertEqual(result, 0)
+        self.assertEqual(waits, [300])
+        events = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith("{")]
+        finished = [row for row in events if row.get("event") == "research_cycle_finished"]
+        self.assertEqual([row["cycle_status"] for row in finished], ["DEFERRED", "DEFERRED"])
+
     def test_program_library_backoff_is_exponential_and_bounded(self):
         with patch.dict(os.environ, {"HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "180"}):
             self.assertEqual(worker._program_library_backoff(0), 60)

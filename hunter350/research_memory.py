@@ -860,7 +860,10 @@ class ResearchMemory:
         }
         return {"failure_attempts": attempts, "retry_after_minutes": delay, "retry_at": retry_iso}
 
-    def record_program(self, program: dict, status: str, scope_count: int = 0):
+    def record_program(
+        self, program: dict, status: str, scope_count: int = 0, *,
+        preserve_failure_backoff: bool = False,
+    ):
         handle = str(program.get("handle") or "")
         if not handle:
             raise MemoryError("Program handle is required.")
@@ -874,6 +877,10 @@ class ResearchMemory:
             "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
+            **({
+                "failure_attempts": max(0, int(previous.get("failure_attempts", 0) or 0)),
+                "retry_at": str(previous.get("retry_at") or ""),
+            } if preserve_failure_backoff else {}),
         }
 
     def set_program_rate_limit(self, program: str, retry_after_seconds: int,
@@ -910,6 +917,21 @@ class ResearchMemory:
 
     def program_rate_limited(self, program: str) -> bool:
         return self.program_rate_limit_info(program).get("rate_limited") is True
+
+    def program_retry_info(self, program: str, *, now: float | None = None) -> dict:
+        """Report the bounded exponential research-failure cooldown, if active."""
+        row = self.state.setdefault("programs", {}).get(str(program or ""), {})
+        value = str(row.get("retry_at") or "") if isinstance(row, dict) else ""
+        if not value:
+            return {"retry_pending": False, "retry_after_seconds": 0}
+        try:
+            deadline = datetime.fromisoformat(value)
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=UTC)
+            remaining = max(0, int(deadline.timestamp() - (time.time() if now is None else now)))
+            return {"retry_pending": remaining > 0, "retry_after_seconds": remaining}
+        except (TypeError, ValueError, OverflowError):
+            return {"retry_pending": False, "retry_after_seconds": 0}
 
     @staticmethod
     def _work_rate_limit_keys(phase: str, asset: str = "", scope_reference: str = "") -> list[str]:

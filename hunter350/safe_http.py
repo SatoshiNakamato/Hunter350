@@ -6,10 +6,13 @@ normal certificate validation and hostname SNI; HTTP uses the same pinned IP.
 """
 from __future__ import annotations
 
+import errno
 import http.client
 import ipaddress
+import re
 import socket
-from urllib.error import URLError
+import ssl
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import (
     HTTPDefaultErrorHandler,
@@ -18,6 +21,71 @@ from urllib.request import (
     HTTPSHandler,
     OpenerDirector,
 )
+
+_SAFE_DNS_DIAGNOSTICS = {
+    "Name or service not known", "Temporary failure in name resolution",
+    "Non-recoverable failure in name resolution", "No address associated with hostname",
+    "nodename nor servname provided, or not known", "getaddrinfo failed",
+}
+
+
+def _safe_dns_reason(exc: socket.gaierror) -> str | None:
+    value = getattr(exc, "strerror", None)
+    if not isinstance(value, str) and len(getattr(exc, "args", ())) == 1:
+        value = str(exc)
+    return value if value in _SAFE_DNS_DIAGNOSTICS else None
+
+
+def transport_error_fields(exc: BaseException) -> dict[str, object]:
+    """Classify transport errors without exposing URLs, headers, or exception text."""
+    cause = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(exc, HTTPError):
+        category = "redirect" if 300 <= exc.code < 400 else "http_response"
+        return {"error_class": category, "exception_type": type(exc).__name__, "http_status": exc.code}
+    if isinstance(cause, socket.gaierror):
+        error_class = "dns"
+    elif isinstance(cause, ssl.SSLError):
+        error_class = "tls"
+    elif isinstance(cause, (TimeoutError, socket.timeout)):
+        error_class = "timeout"
+    elif isinstance(cause, (ConnectionError, OSError)):
+        error_class = "connection"
+    elif isinstance(cause, ValueError):
+        error_class = "destination_validation"
+    else:
+        error_class = "other"
+    fields: dict[str, object] = {
+        "error_class": error_class,
+        "exception_type": type(cause).__name__,
+    }
+    code = getattr(cause, "errno", None)
+    if isinstance(code, int):
+        fields["errno"] = code
+    if isinstance(cause, socket.gaierror):
+        fields["os_error"] = {
+            getattr(socket, "EAI_AGAIN", object()): "dns_temporary_failure",
+            getattr(socket, "EAI_NONAME", object()): "dns_name_not_found",
+            getattr(socket, "EAI_FAIL", object()): "dns_server_failure",
+        }.get(code, "dns_resolution_failure")
+        reason = _safe_dns_reason(cause)
+        if reason:
+            fields["os_error_detail"] = reason
+    elif isinstance(cause, ssl.SSLError):
+        reason = getattr(cause, "reason", None)
+        if isinstance(reason, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", reason):
+            fields["tls_reason"] = reason
+    elif isinstance(cause, OSError):
+        fields["os_error"] = {
+            getattr(errno, name, object()): value
+            for name, value in (
+                ("ECONNREFUSED", "connection_refused"), ("ECONNRESET", "connection_reset"),
+                ("ETIMEDOUT", "connection_timed_out"), ("ENETUNREACH", "network_unreachable"),
+                ("EHOSTUNREACH", "host_unreachable"),
+            )
+        }.get(code, "socket_os_error")
+    if isinstance(exc, HTTPError):
+        fields["http_status"] = exc.code
+    return fields
 
 
 def _is_public_ip(value: str) -> bool:
@@ -73,11 +141,27 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
             raise ValueError("hostname resolves to a non-public or mixed address set")
         return host, addresses[0], port
     except (OSError, ValueError, TypeError) as exc:
-        # Preserve the safe, non-secret resolver/validation reason. Provider
-        # callers use this to distinguish a local preflight block (no HTTP
-        # request was sent) from an HTTP response returned by the provider.
-        detail = f"{type(exc).__name__}: {exc!s}"[:180]
+        # Log only stable error class/errno plus cycle correlation. The exception
+        # text and destination are omitted because either can contain user data.
+        from .log_context import emit
+        emit("transport_failure", phase="dns_preflight", **transport_error_fields(exc))
+        # Preserve a bounded low-level cause for callers that need diagnosis;
+        # sanitized logs remain the only operator-facing detail by default.
+        safe_reason = _safe_dns_reason(exc) if isinstance(exc, socket.gaierror) else None
+        if not safe_reason:
+            safe_reason = "unavailable"
+        detail = f"{type(exc).__name__}: {getattr(exc, 'errno', '')}; {safe_reason}"[:140]
         raise URLError(f"Blocked unsafe or unresolved HTTP(S) destination ({detail})") from exc
+
+
+class _DiagnosticOpenerDirector(OpenerDirector):
+    def open(self, fullurl, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
+        try:
+            return super().open(fullurl, data=data, timeout=timeout)
+        except (HTTPError, URLError, OSError, TimeoutError, ssl.SSLError) as exc:
+            from .log_context import emit
+            emit("transport_failure", phase="http_request", **transport_error_fields(exc))
+            raise
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -183,7 +267,7 @@ def safe_https_opener(url: str, *handlers):
     # handlers plus FTP/file/data handlers. A redirect could otherwise escape
     # the one-host DNS pin. Register only the handlers needed for urllib's
     # response/error processing and this pinned scheme.
-    opener = OpenerDirector()
+    opener = _DiagnosticOpenerDirector()
     for handler in (
         HTTPDefaultErrorHandler(),
         HTTPErrorProcessor(),

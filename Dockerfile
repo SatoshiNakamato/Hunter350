@@ -18,6 +18,31 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 
 FROM python:3.12-slim
 
+# The release builder must pass these from its immutable source/build metadata.
+# `unknown` is intentionally visible when a platform does not supply a field;
+# the running application will not describe incomplete provenance as verified.
+ARG HUNTER350_BUILD_REPOSITORY=unknown
+ARG HUNTER350_BUILD_BRANCH=unknown
+ARG HUNTER350_BUILD_REVISION=unknown
+ARG HUNTER350_BUILD_ID=unknown
+# Refuse to publish an image that cannot be traced to its source/build. Runtime
+# still reports unknown values defensively for platforms that bypass this build.
+RUN printf '%s' "$HUNTER350_BUILD_REPOSITORY" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
+    && printf '%s' "$HUNTER350_BUILD_BRANCH" | grep -Eq '^[A-Za-z0-9_./-]{1,160}$' \
+    && printf '%s' "$HUNTER350_BUILD_REVISION" | grep -Eq '^[0-9a-fA-F]{40}$' \
+    && printf '%s' "$HUNTER350_BUILD_ID" | grep -Eq '^[A-Za-z0-9_.:/-]{1,160}$' \
+    && mkdir -p /usr/share/hunter350 \
+    && printf '{"repository":"%s","branch":"%s","revision":"%s","build_id":"%s"}\n' \
+        "$HUNTER350_BUILD_REPOSITORY" "$HUNTER350_BUILD_BRANCH" \
+        "$HUNTER350_BUILD_REVISION" "$HUNTER350_BUILD_ID" \
+        > /usr/share/hunter350/build-provenance.json \
+    && chmod 0444 /usr/share/hunter350/build-provenance.json
+LABEL org.opencontainers.image.source="https://github.com/SatoshiNakamato/Hunter350" \
+      org.opencontainers.image.revision="${HUNTER350_BUILD_REVISION}" \
+      io.hunter350.build.repository="${HUNTER350_BUILD_REPOSITORY}" \
+      org.opencontainers.image.ref.name="${HUNTER350_BUILD_BRANCH}" \
+      io.hunter350.build.id="${HUNTER350_BUILD_ID}"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     MALLOC_ARENA_MAX=2 \
     HUNTER350_TIPS_DIR=/data/hunter350-tips \

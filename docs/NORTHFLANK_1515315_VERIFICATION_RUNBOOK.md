@@ -1,10 +1,16 @@
-# Northflank production verification — image built from `1515315d7975d8ffaf9728a884e22704c3eb9cf5`
+# Northflank production verification — release provenance and worker health
 
-This is an operator-executed verification plan for the **existing** production image at the exact requested source SHA. It does not assert that a deployment exists or passed. No credentials belong in the terminal transcript or in the evidence returned to the engineering team.
+This is an operator-executed verification plan. It does not assert that a deployment exists or passed. The source SHA must be read from the selected build's immutable provenance; do not pin this procedure to an older SHA when `main` advances. No credentials belong in the terminal transcript or in the evidence returned to the engineering team.
+
+## Build and runtime provenance fields
+
+The production Dockerfile accepts `HUNTER350_BUILD_REPOSITORY`, `HUNTER350_BUILD_BRANCH`, `HUNTER350_BUILD_REVISION` (full 40-character commit), and `HUNTER350_BUILD_ID` as Docker build arguments. The GitHub production-image CI build supplies these from the actual checkout and run. Configure the Northflank service's image build to pass the corresponding values from that build's own source/build metadata; do not copy a SHA or build ID from an earlier deployment. If the Northflank build configuration cannot pass them, the image will show `unknown` and provenance is incomplete; do not mark it verified.
+
+At startup, the worker emits one JSON `worker_startup_identity` event. `build_*` values came from a read-only image metadata file written from build arguments and corroborating OCI labels; `deployment_*` values came from runtime platform metadata. `status=MISMATCH` means revision sources conflict; `status=INCOMPLETE` means required identity fields were unavailable; only `status=VERIFIED` with a full revision and matching platform commit prefix is acceptable. The output includes module fingerprint and Python runtime version. `image_digest` is `unavailable` unless the platform supplies a valid immutable `sha256:<64 hex>` digest at runtime. A final image's digest is computed after image creation and is not embedded as its own build-time label; confirm it in Northflank's build/deployment artifact details and correlate it with the deployment ID. Never infer the digest from a tag.
 
 ## Safety and evidence rules
 
-- Verify the current Northflank deployment is the image built from `1515315d7975d8ffaf9728a884e22704c3eb9cf5`. A branch name, mutable tag, or matching version string alone is insufficient.
+- Verify the current Northflank deployment is the image built from the exact full source commit authorized for that release. A branch name, mutable tag, or matching version string alone is insufficient.
 - Do not change authorization variables, program scope, hCaptcha behavior, provider keys, or target settings for this exercise. Do not add programs, create accounts, submit reports, or manually launch a target scan.
 - Observe a normal worker cycle against the already configured, explicitly authorized program set. The only manual worker command below is a duplicate-lock probe with a no-op hunt callback; it cannot run research work.
 - Never paste environment-variable values, secret-manager screens, request headers, tokens, account data, target URLs, raw research JSON, or full application state into the evidence. The commands below emit only bounded counters and file metadata.
@@ -15,13 +21,7 @@ This is an operator-executed verification plan for the **existing** production i
 1. Open the Northflank console and select the **workspace** that owns Hunter350.
 2. Open **Projects** → the Hunter350 project → **Services** → the continuous Hunter350 worker service. Do not use a one-off job, preview service, or the fixture service.
 3. Open the service's **Builds** (or **Builds & Deployments**) view. Select the build/deployment intended for production and open its build details.
-4. Confirm the source repository is `SatoshiNakamato/Hunter350`, the source ref is `main`, and the immutable source commit is exactly:
-
-   ```text
-   1515315d7975d8ffaf9728a884e22704c3eb9cf5
-   ```
-
-   Record the build ID, deployment ID, image digest (not just a mutable tag), and commit shown by Northflank. The worker logs also print `runtime identity: revision=...; source_sha256=...`; if Northflank injects the commit variable, `revision` must equal the requested SHA. If it prints `not-provided-by-platform`, use the Northflank build's source-commit provenance and immutable image digest. If neither proves the source commit, stop: image identity is **unverified**.
+4. Confirm the source repository is `SatoshiNakamato/Hunter350`, source ref is the intended release branch, and the full 40-character source commit matches the approved release record for this deployment. Do not use an old runbook SHA as the expected release revision. Record the build ID, deployment ID, image digest (not just a mutable tag), and full source commit shown by Northflank. Compare these against the `worker_startup_identity` JSON event. The build-time revision and deployment-supplied revision must agree (a short platform commit may prefix-match the full build SHA); `status` must be `VERIFIED`. `MISMATCH`, `INCOMPLETE`, a short-only runtime identity, or unavailable build details means image identity is **unverified**.
 5. In **Runtime/Resources** (sometimes shown under service configuration), confirm the service memory limit is **512 MiB** (536,870,912 bytes), with no larger sidecar/container limit being substituted for the worker limit. Record CPU and replica count too. Use exactly one worker replica for this check.
 6. In **Volumes/Storage**, confirm a persistent writable volume is attached at `/data` to this service. Record the volume identity and mount path, but do not share storage credentials. A container writable layer is not an acceptable substitute.
 7. If the service exposes environment configuration, inspect it by variable *name/presence only*. Do not screenshot or copy values. The image defaults relevant here are `HUNTER350_RESEARCH_STATE=/data/research.json`, `HUNTER350_STATE_SYNC_REQUIRED=true`, `HUNTER350_STATE_REPOSITORY`, `HUNTER350_STATE_GITHUB_TOKEN`, `HUNTER350_STATE_ENCRYPTION_KEY`, and active provider `FREEPI_API_KEY` (optional model override `FREEPI_MODEL`). The three state-sync settings must be configured together when required; never disclose their values. Legacy provider keys are not used by the active provider selector. Confirm configuration only inside the secured console against the service's approved settings; do not change anything for this check.
@@ -33,13 +33,17 @@ Repository review confirms the Docker image sets `/data/research.json`, requires
 
 In the service's **Logs** view, select the newly started replica and capture the following bounded startup lines (redact any unrelated target/program information):
 
-- `runtime identity` — exact `revision` if available, source hash, Python version;
-- `Worker scheduler` — `single_instance_lock=HELD`, `research_concurrency=1`;
+- `worker_startup_identity` JSON — build-time `build_*`, deployment-supplied `deployment_*`, status, selected revision, image digest availability, source module fingerprint and Python version;
+- `worker_scheduler_ready` JSON — `single_instance_lock=HELD`, `research_concurrency=1`, boot ID and deployment revision;
+- `research_cycle_started`, `program_research_started`, `program_research_finished`, and `research_cycle_summary` JSON events — correlate on deployment revision, boot ID, cycle ID, and program handle;
+- `transport_failure` JSON — `error_class` (`dns`, `tls`, `timeout`, `connection`, `redirect`, `http_response`, or `destination_validation`), safe OS diagnostic/errno, and the same correlation fields; no target URL, request path, headers, or secret is logged;
 - `Worker cgroup memory diagnostic` — current, peak, limit and `memory_events`;
 - `Startup memory stage [...]` rows — startup cgroup deltas and errors;
 - `Research storage` — writable and `/data mount active=True`;
-- worker-cycle starting/finished status;
+- `research_cycle_finished`/`research_cycle_summary` — `SUCCEEDED`, `FAILED`, or `DEFERRED`, nonzero failure status, and per-program outcomes keyed by handle;
 - any `Worker lock unavailable`, `Worker heartbeat write failed`, `Research memory unavailable`, `Research storage ... ready=False`, or browser/resource guard failure.
+
+Transport failures now emit one sanitized `transport_failure` JSON event with category and safe OS error detail; correlate by `deployment_revision`, `boot_id`, `cycle_id`, and `program_handle`. Persistent incomplete cycles remain incomplete, schedule a capped exponential program retry (1, 2, 4, 8, then 15 minutes), and are not marked terminally complete. During a program retry hold, the worker emits `DEFERRED` and rechecks no more often than every five minutes; a failed cycle is not logged as success.
 
 From **Terminal/Console** attached to the *running replica* (not a new standalone container), run the liveness probe:
 
