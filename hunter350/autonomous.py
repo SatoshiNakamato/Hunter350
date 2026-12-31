@@ -372,6 +372,23 @@ def _nuclei_stage_enabled() -> bool:
     return _nuclei_executor_readiness()[0]
 
 
+def _mirror_cycle_event_to_stdout(event_type: str, **fields: object) -> None:
+    """Mirror a durable trail event to structured stdout logs (best-effort).
+
+    The JSONL trail is the durable record; this mirror makes the same
+    sanitized facts (actual handle, cycle ID from log context, decision
+    or defer reason, retry deadline, remaining seconds) greppable in live
+    logs next to the existing cycle events. Logging failures are swallowed
+    so diagnostics can never interrupt research.
+    """
+    try:
+        from .cycle_events import sanitize_cycle_fields
+
+        emit_log(event_type, **sanitize_cycle_fields(fields))
+    except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
+        return
+
+
 class _NucleiStageError(RuntimeError):
     """Sanitized stage marker for Nuclei wrapper failures."""
 
@@ -3374,7 +3391,10 @@ def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[
 
 def run_autonomous_hunt() -> int:
     """Process one due program and one scoped asset per cycle; cursors resume remaining work."""
+    _cycle_started_at = time.monotonic()
     memory = research_memory.ResearchMemory()
+    # Durable diagnostic trail (best-effort; never affects research flow).
+    memory.append_cycle_event("cycle_started")
     storage = memory.storage_status()
     print(
         f"Research storage: path={storage['path']}; writable={storage['writable']}; "
@@ -3382,6 +3402,9 @@ def run_autonomous_hunt() -> int:
     )
     if not storage["ready"]:
         print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
+        memory.append_cycle_event(
+            "cycle_finished", outcome="STORAGE_UNAVAILABLE", exit_code=0,
+            duration_seconds=time.monotonic() - _cycle_started_at)
         return 0
 
     # Recover any completion notice whose previous queue attempt was interrupted.
@@ -3435,6 +3458,9 @@ def run_autonomous_hunt() -> int:
             "add a program folder under programs/ to begin scoped research.",
             flush=True,
         )
+        memory.append_cycle_event(
+            "cycle_finished", outcome="NO_PROGRAMS_CONFIGURED", exit_code=0,
+            duration_seconds=time.monotonic() - _cycle_started_at)
         return 0
 
     # Queue every currently research-eligible program. Policy interpretation
@@ -3447,6 +3473,42 @@ def run_autonomous_hunt() -> int:
     selected_batch, due, rate_limited_handles = _select_due_programs(
         memory, active_programs,
     )
+    _due_handles = {str(row.get("handle") or "") for row in due}
+    _rate_limited_set = {str(handle) for handle in rate_limited_handles}
+    for _candidate in active_programs:
+        _candidate_handle = str(_candidate.get("handle") or "")
+        _candidate_row = (memory.state.get("programs") or {}).get(_candidate_handle) or {}
+        _candidate_retry = memory.program_retry_info(_candidate_handle)
+        if _candidate_handle in _due_handles:
+            _decision = "DUE"
+            _decision_reason = "due"
+        elif _candidate_handle in _rate_limited_set:
+            _decision = "SERVER_RATE_LIMITED"
+            _decision_reason = "server_rate_limit_window"
+        elif _candidate_retry.get("retry_pending"):
+            _decision = "RETRY_WAITING"
+            _decision_reason = "failure_retry_backoff"
+        else:
+            _decision = "DUE"
+            _decision_reason = "due"
+        memory.append_cycle_event(
+            "program_selection_evaluated", handle=_candidate_handle,
+            decision=_decision, decision_reason=_decision_reason,
+            previous_status=str(_candidate_row.get("last_status") or ""),
+            retry_at=str(_candidate_row.get("retry_at") or ""),
+            retry_after_seconds=int(_candidate_retry.get("retry_after_seconds", 0) or 0),
+            rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+            rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+        )
+        _mirror_cycle_event_to_stdout(
+            "program_selection_evaluated", program_handle=_candidate_handle,
+            decision=_decision, decision_reason=_decision_reason,
+            previous_status=str(_candidate_row.get("last_status") or ""),
+            retry_at=str(_candidate_row.get("retry_at") or ""),
+            retry_after_seconds=int(_candidate_retry.get("retry_after_seconds", 0) or 0),
+            rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+            rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+        )
     selection_reason = "FAIR_ROTATING_DUE_QUEUE"
     retry_waiting_count = max(0, len(active_programs) - len(due) - len(rate_limited_handles))
     if not due:
@@ -3483,38 +3545,42 @@ def run_autonomous_hunt() -> int:
             _retry_info = memory.program_retry_info(_candidate_handle)
             if _rate_info.get("rate_limited"):
                 _rate_limited_waiting_handles.append(_candidate_handle)
-                emit_log(
-                    "program_rate_limited_waiting",
-                    program_handle=_candidate_handle,
-                    rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
-                    rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
-                    retry_after_seconds=int(_rate_info.get("retry_after_seconds", 0) or 0),
-                    failure_attempts=_candidate_attempts,
-                    last_status=str(_candidate_row.get("last_status") or ""),
-                    waiting_status=waiting_status,
-                )
+                # Same sanitization as the trail mirrors: persisted status
+                # and reason strings must never leak URLs/secrets to stdout.
+                from .cycle_events import sanitize_cycle_fields as _sanitize_diag
+
+                emit_log("program_rate_limited_waiting", **_sanitize_diag({
+                    "program_handle": _candidate_handle,
+                    "rate_limit_until": str(_candidate_row.get("rate_limit_until") or ""),
+                    "rate_limit_reason": str(_candidate_row.get("rate_limit_reason") or ""),
+                    "retry_after_seconds": int(_rate_info.get("retry_after_seconds", 0) or 0),
+                    "failure_attempts": _candidate_attempts,
+                    "last_status": str(_candidate_row.get("last_status") or ""),
+                    "waiting_status": waiting_status,
+                }))
             elif _retry_info.get("retry_pending"):
                 _retry_waiting_handles.append(_candidate_handle)
                 _http_status = _candidate_diag.get("http_status")
-                emit_log(
-                    "program_retry_waiting",
-                    program_handle=_candidate_handle,
-                    retry_at=str(_candidate_row.get("retry_at") or ""),
-                    retry_after_seconds=int(_retry_info.get("retry_after_seconds", 0) or 0),
-                    failure_attempts=_candidate_attempts,
-                    last_status=str(_candidate_row.get("last_status") or ""),
-                    failure_stage=str(_candidate_diag.get("stage") or ""),
-                    failure_error_class=str(_candidate_diag.get("error_class") or ""),
-                    failure_exception_type=str(
+                from .cycle_events import sanitize_cycle_fields as _sanitize_diag
+
+                emit_log("program_retry_waiting", **_sanitize_diag({
+                    "program_handle": _candidate_handle,
+                    "retry_at": str(_candidate_row.get("retry_at") or ""),
+                    "retry_after_seconds": int(_retry_info.get("retry_after_seconds", 0) or 0),
+                    "failure_attempts": _candidate_attempts,
+                    "last_status": str(_candidate_row.get("last_status") or ""),
+                    "failure_stage": str(_candidate_diag.get("stage") or ""),
+                    "failure_error_class": str(_candidate_diag.get("error_class") or ""),
+                    "failure_exception_type": str(
                         _candidate_diag.get("exception_type") or ""),
-                    failure_error_at=str(_candidate_diag.get("error_at") or ""),
-                    failure_http_status=(
+                    "failure_error_at": str(_candidate_diag.get("error_at") or ""),
+                    "failure_http_status": (
                         _http_status
                         if isinstance(_http_status, int)
                         and not isinstance(_http_status, bool)
                         else ""),
-                    waiting_status=waiting_status,
-                )
+                    "waiting_status": waiting_status,
+                }))
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
@@ -3550,6 +3616,41 @@ def run_autonomous_hunt() -> int:
             retry_waiting_handles=_retry_waiting_handles,
             server_rate_limited_handles=_rate_limited_waiting_handles,
         )
+        for _candidate in active_programs:
+            _candidate_handle = str(_candidate.get("handle") or "")
+            _candidate_row = (memory.state.get("programs") or {}).get(_candidate_handle) or {}
+            _candidate_retry = memory.program_retry_info(_candidate_handle)
+            if _candidate_handle in _rate_limited_set:
+                _defer_reason = "SERVER_RATE_LIMITED"
+            elif _candidate_retry.get("retry_pending"):
+                _defer_reason = "RETRY_WAITING"
+            else:
+                continue
+            memory.append_cycle_event(
+                "program_deferred", handle=_candidate_handle,
+                defer_reason=_defer_reason, waiting_status=waiting_status,
+                previous_status=str(_candidate_row.get("last_status") or ""),
+                retry_at=str(_candidate_row.get("retry_at") or ""),
+                retry_after_seconds=int(_candidate_retry.get("retry_after_seconds", 0) or 0),
+                rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+                rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+            )
+            _mirror_cycle_event_to_stdout(
+                "program_deferred", program_handle=_candidate_handle,
+                defer_reason=_defer_reason, waiting_status=waiting_status,
+                previous_status=str(_candidate_row.get("last_status") or ""),
+                retry_at=str(_candidate_row.get("retry_at") or ""),
+                retry_after_seconds=int(_candidate_retry.get("retry_after_seconds", 0) or 0),
+                rate_limit_until=str(_candidate_row.get("rate_limit_until") or ""),
+                rate_limit_reason=str(_candidate_row.get("rate_limit_reason") or ""),
+            )
+        memory.append_cycle_event(
+            "cycle_finished",
+            outcome="DEFERRED" if deferred else "IDLE",
+            waiting_status=waiting_status, exit_code=2 if deferred else 0,
+            retry_waiting_programs=retry_waiting_count,
+            server_rate_limited_programs=len(rate_limited_handles),
+            duration_seconds=time.monotonic() - _cycle_started_at)
         return 2 if deferred else 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
@@ -3579,9 +3680,16 @@ def run_autonomous_hunt() -> int:
         selected_handle = str(selected.get("handle") or "")
         set_log_fields(program_handle=selected_handle or "unknown")
         emit_log("program_research_started", sequence_number=programs.index(selected) + 1)
+        memory.append_cycle_event(
+            "program_selected", handle=selected_handle,
+            sequence_number=programs.index(selected) + 1)
+        memory.append_cycle_event(
+            "program_research_started", handle=selected_handle,
+            sequence_number=programs.index(selected) + 1)
         memory.mark_program_attempted(selected_handle)
         memory.set_program_queue_cursor(selected_handle)
         sequence_number = programs.index(selected) + 1
+        _research_started_at = time.monotonic()
         outcome = _research_program(
             memory, selected, sequence_number, len(programs), len(due),
         )
@@ -3612,6 +3720,13 @@ def run_autonomous_hunt() -> int:
             outcome = {**outcome, "status": "RETRY_SCHEDULED",
                        "retry_after_minutes": retry["retry_after_minutes"]}
         outcomes.append(outcome)
+        memory.append_cycle_event(
+            "program_research_finished", handle=selected_handle,
+            status=str(outcome.get("status", "unknown")),
+            disposition=str(outcome.get("disposition", "unavailable")),
+            retry_after_minutes=int(outcome.get("retry_after_minutes", 0) or 0),
+            previous_status=str(outcome.get("previous_status") or ""),
+            duration_seconds=time.monotonic() - _research_started_at)
         emit_log(
             "program_research_finished", status=outcome.get("status", "unknown"),
             disposition=outcome.get("disposition", "unavailable"),
@@ -3661,4 +3776,11 @@ def run_autonomous_hunt() -> int:
         program_outcomes=summary["outcomes"],
         remaining_due=summary["remaining_due"],
     )
+    memory.append_cycle_event(
+        "cycle_finished",
+        outcome="FAILED" if cycle_failed else "SUCCEEDED",
+        exit_code=1 if cycle_failed else 0,
+        processed_programs=len(selected_batch),
+        failed_program_count=sum(_program_outcome_failed(row) for row in outcomes),
+        duration_seconds=time.monotonic() - _cycle_started_at)
     return 1 if cycle_failed else 0

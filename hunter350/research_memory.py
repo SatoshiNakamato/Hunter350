@@ -944,6 +944,15 @@ class ResearchMemory:
         finally:
             os.close(directory_fd)
 
+    def append_cycle_event(self, event_type: str, **fields: object) -> bool:
+        """Best-effort durable research-cycle trail append; never raises."""
+        try:
+            from . import cycle_events
+
+            return cycle_events.append_cycle_event(self.path, event_type, **fields)
+        except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
+            return False
+
     def _append_failure_journal(self, entry: dict) -> None:
         """Append one bounded failure marker and fsync it (best-effort).
 
@@ -1147,6 +1156,40 @@ class ResearchMemory:
             "last_status": last_status,
             "last_failure": sanitized,
         })
+        # Durable cycle trail: every scheduled retry is reconstructable
+        # with its actual reason, deadline, and attempt count.
+        self.append_cycle_event(
+            "retry_scheduled", handle=handle, failure_attempts=attempts,
+            retry_after_minutes=delay, retry_at=retry_iso,
+            last_status=last_status,
+            failure_stage=str(sanitized.get("stage") or ""),
+            failure_error_class=str(sanitized.get("error_class") or ""),
+            failure_exception_type=str(sanitized.get("exception_type") or ""),
+            failure_error_at=str(sanitized.get("error_at") or ""),
+            failure_http_status=sanitized.get("http_status"),
+        )
+        # Structured-log mirror of the same sanitized facts (best-effort):
+        # actual handle, deadline, attempts, and failure category greppable
+        # in live logs alongside the durable trail record above.
+        try:
+            from .cycle_events import sanitize_cycle_fields as _sanitize_mirror
+            from .log_context import emit as _emit_retry_scheduled
+
+            _emit_retry_scheduled("retry_scheduled", **_sanitize_mirror({
+                "program_handle": handle,
+                "failure_attempts": attempts,
+                "retry_after_minutes": delay,
+                "retry_at": retry_iso,
+                "last_status": last_status,
+                "failure_stage": str(sanitized.get("stage") or ""),
+                "failure_error_class": str(sanitized.get("error_class") or ""),
+                "failure_exception_type": str(
+                    sanitized.get("exception_type") or ""),
+                "failure_error_at": str(sanitized.get("error_at") or ""),
+                "failure_http_status": sanitized.get("http_status"),
+            }))
+        except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
+            pass
         return {"failure_attempts": attempts, "retry_after_minutes": delay, "retry_at": retry_iso}
 
     def record_program(
