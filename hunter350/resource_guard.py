@@ -128,6 +128,28 @@ def memory_snapshot() -> dict:
     # remain fully charged in the effective estimate.
     reclaimable_credit = reclaimable_bytes * 3 // 4
     effective_current = max(0, current - reclaimable_credit) if current is not None else None
+    # Resident working set: pages the kernel cannot reclaim without evicting
+    # live data (anonymous memory, active file cache, shared memory, and the
+    # non-reclaimable part of kernel memory). This is the same definition the
+    # browser watchdog enforces at runtime.
+    # Inactive file cache is deliberately excluded, and so is reclaimable
+    # slab: cgroup v2 reports slab_reclaimable as a component of the "kernel"
+    # counter (kernel >= slab >= slab_reclaimable), and shrinkers reclaim it
+    # under pressure just like inactive file cache. Charging the whole kernel
+    # counter here would count reclaimable slab as resident -- contradicting
+    # the effective estimate above, which credits 75% of it -- and could
+    # defer heavy stages over memory the kernel can drop on demand.
+    # slab_unreclaimable and the rest of kernel memory (stacks, page tables,
+    # sockets) stay charged; when slab_reclaimable is absent the whole kernel
+    # counter is charged (conservative fallback for older kernels).
+    working_set = None
+    if all(key in stats for key in ("anon", "active_file", "shmem", "kernel")):
+        kernel_resident = max(
+            0, stats["kernel"] - max(0, stats.get("slab_reclaimable", 0))
+        )
+        working_set = (
+            stats["anon"] + stats["active_file"] + stats["shmem"] + kernel_resident
+        ) // (1024 * 1024)
     memory_peak = _read_int_file(f"{root}/memory.peak")
     snapshot: dict = {
         "current_mb": current // (1024 * 1024) if current is not None else None,
@@ -151,6 +173,7 @@ def memory_snapshot() -> dict:
         "shmem_mb": stats.get("shmem", 0) // (1024 * 1024),
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
+        "working_set_mb": working_set,
         "memory_peak_mb": (
             memory_peak // (1024 * 1024) if memory_peak is not None else None
         ),
@@ -173,6 +196,60 @@ def memory_snapshot() -> dict:
             snapshot["available_mb"] = fallback
             snapshot["effective_available_mb"] = fallback
     return snapshot
+
+
+def working_set_mb(snapshot: dict) -> int | None:
+    """Resident working set in MB.
+
+    anon + active_file + shmem + resident kernel, where resident kernel is
+    the "kernel" counter minus its reclaimable-slab component (cgroup v2:
+    kernel >= slab >= slab_reclaimable), clamped at zero. When
+    slab_reclaimable is absent the whole kernel counter is charged.
+    Derived from memory.stat when the snapshot carries the per-key values
+    (tests and older snapshots). Returns None when any component is missing.
+    """
+    value = snapshot.get("working_set_mb")
+    if isinstance(value, int):
+        return value
+    stats = snapshot.get("memory_stat_mb")
+    if isinstance(stats, dict) and all(
+        isinstance(stats.get(key), int)
+        for key in ("anon", "active_file", "shmem", "kernel")
+    ):
+        kernel_resident = max(0, int(stats["kernel"]))
+        slab_reclaimable = stats.get("slab_reclaimable")
+        if isinstance(slab_reclaimable, int):
+            kernel_resident = max(
+                0, kernel_resident - max(0, int(slab_reclaimable))
+            )
+        return (
+            max(0, int(stats["anon"]))
+            + max(0, int(stats["active_file"]))
+            + max(0, int(stats["shmem"]))
+            + kernel_resident
+        )
+    return None
+
+
+def memory_headroom_mb(snapshot: dict) -> int | None:
+    """Headroom above the resident working set, in MB (None when unknown).
+
+    Prefer limit-minus-working-set: inactive page cache charged to
+    memory.current is reclaimable by the kernel on demand, so raw
+    limit-minus-current understates the room a new allocation actually
+    has and permanently deferred heavy stages after I/O-heavy stages
+    (surface discovery) populated cache on the 512-MiB worker. Fall back
+    to cache-adjusted effective availability, then to raw availability.
+    """
+    limit = snapshot.get("limit_mb")
+    working_set = working_set_mb(snapshot)
+    if isinstance(limit, int) and isinstance(working_set, int):
+        return max(0, limit - working_set)
+    effective = snapshot.get("effective_available_mb")
+    if isinstance(effective, int):
+        return effective
+    available = snapshot.get("available_mb")
+    return available if isinstance(available, int) else None
 
 
 def process_memory_top(limit: int = 6) -> list[dict[str, int | str]]:
@@ -391,15 +468,21 @@ def heavy_stage_deferred(
             f"memory_available={admission_available}MB{suffix}<floor={floor}MB"
         )
     # Cache credit never removes the kernel-headroom backstop. This independent
-    # raw reserve protects against a sudden allocation spike or non-reclaimable
-    # pages being misclassified by a container/runtime.
+    # reserve protects against a sudden allocation spike or non-reclaimable
+    # pages being misclassified by a container/runtime. It is measured as
+    # headroom above the resident working set (falling back to cache-adjusted
+    # effective headroom): measuring limit-minus-current instead double-counts
+    # inactive page cache the kernel reclaims on demand and permanently
+    # deferred heavy stages after I/O-heavy stages populated cache. The
+    # reserve value itself is unchanged.
     raw_floor = (
         raw_memory_floor_mb() if raw_floor_mb is None
         else max(0, min(int(raw_floor_mb), 4096))
     )
-    if raw_floor and raw_available is not None and raw_available < raw_floor:
+    headroom = memory_headroom_mb(pressure)
+    if raw_floor and headroom is not None and headroom < raw_floor:
         reasons.append(
-            f"memory_available={raw_available}MB(raw_floor={raw_floor}MB)"
+            f"memory_available={headroom}MB(raw_floor={raw_floor}MB)"
             f"<raw_floor={raw_floor}MB"
         )
     cpu_ceiling_value = cpu_ceiling()
@@ -433,14 +516,21 @@ class _StageCoordinator:
         return _int_setting("HUNTER350_RESOURCE_GUARD_CONCURRENT_SLOTS", 3, 1, 8)
 
     def _shared_memory_admitted(self) -> bool:
-        """Keep a raw cgroup reserve; fail back to one slot if usage is unknown."""
-        available = memory_snapshot().get("available_mb")
-        if not isinstance(available, int):
+        """Keep a reclaim-adjusted reserve; fail back to one slot if usage is unknown.
+
+        Headroom is measured above the resident working set: raw
+        limit-minus-current would stall shared stages indefinitely after
+        cache-heavy work, because userspace trimming cannot shrink page
+        cache -- only kernel reclaim under allocation pressure can, and
+        a waiting stage applies no pressure.
+        """
+        headroom = memory_headroom_mb(memory_snapshot())
+        if not isinstance(headroom, int):
             return self._active_shared == 0
         floor = _int_setting(
             "HUNTER350_RESOURCE_GUARD_SHARED_RAW_FLOOR_MB", 96, 0, 4096
         )
-        return not floor or available >= floor
+        return not floor or headroom >= floor
 
     @contextmanager
     def slot(self, *, exclusive: bool):

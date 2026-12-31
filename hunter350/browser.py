@@ -136,11 +136,14 @@ def _browser_memory_pressure(memory_state: dict):
     ):
         # memory.current includes inactive page cache, which can be reclaimed.
         # Use resident working-set categories and PSI to distinguish real
-        # pressure from a cache-heavy but healthy cgroup. Kernel includes slab,
-        # page tables and socket memory; do not double-count those subcategories.
-        working_set = sum(max(0, int(stats[key])) for key in (
-            "anon", "active_file", "shmem", "kernel",
-        ))
+        # pressure from a cache-heavy but healthy cgroup. The kernel counter
+        # includes slab, page tables and socket memory; do not double-count
+        # subcategories, but do exclude slab_reclaimable from it -- shrinkers
+        # reclaim that component under pressure like inactive file cache.
+        # resource_guard.working_set_mb is the single definition shared with
+        # pre-launch admission, so the two gates cannot drift apart.
+        from .resource_guard import working_set_mb as _snapshot_working_set_mb
+        working_set = _snapshot_working_set_mb({"memory_stat_mb": stats})
         memory_state["working_set_mb"] = working_set
         limit = memory_state.get("limit_mb")
         working_set_limit = (
@@ -1642,42 +1645,49 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
 
 
 def _browser_memory_admission() -> dict:
-    """Require a large raw reserve before Chromium starts; unknown cgroups fail closed."""
+    """Require measured headroom above the resident working set before Chromium starts.
+
+    Inactive page cache is charged to memory.current but reclaimed by the
+    kernel on demand when Chromium's anonymous growth needs room, and the
+    runtime watchdog aborts pages on real working-set/PSI pressure. The
+    admission therefore measures the same quantity the watchdog enforces
+    -- headroom above the resident working set (limit - working_set, with
+    cache-adjusted effective headroom as fallback) -- instead of raw
+    limit-minus-current, which permanently deferred the browser after
+    I/O-heavy surface discovery populated reclaimable cache on the
+    512-MiB worker (observed: raw headroom 133 MB, working-set headroom
+    ~343 MB). The required headroom value is unchanged; unknown cgroup
+    metrics fail closed.
+    """
     try:
-        from .resource_guard import memory_snapshot
+        from .resource_guard import (
+            memory_headroom_mb,
+            memory_snapshot,
+            release_process_memory,
+            working_set_mb,
+        )
+        release_process_memory()
         snapshot = memory_snapshot()
     except Exception as exc:  # noqa: BLE001 - no unmeasured browser launch
         return {"admitted": False, "reason": f"CGROUP_MEMORY_SAMPLE_FAILED:{type(exc).__name__}"}
     limit = snapshot.get("limit_mb")
-    raw_available = snapshot.get("available_mb")
-    effective_available = snapshot.get("effective_available_mb")
-    if not isinstance(limit, int) or not isinstance(raw_available, int):
+    if not isinstance(limit, int):
         return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
-    # The raw counter includes inactive page cache, which can be reclaimed by
-    # the kernel but is not guaranteed to disappear instantly. Keep a separate
-    # hard raw reserve, while using the conservative cache-adjusted estimate for
-    # the larger working-set requirement. Requiring 75% raw headroom caused a
-    # permanent deferral pattern after discovery populated reclaimable cache.
-    # Require a 192-MB raw reserve plus substantial cache-adjusted headroom.
-    # A larger raw threshold permanently starves the browser when passive
-    # discovery has populated reclaimable page cache (observed raw headroom:
-    # 207 MB; effective headroom: 355 MB on the 488-MB worker).
-    raw_required = min(192, max(96, int(limit * 0.40)))
-    effective_required = min(320, max(192, int(limit * 0.65)))
-    if raw_available < raw_required:
+    required = min(320, max(192, int(limit * 0.65)))
+    headroom = memory_headroom_mb(snapshot)
+    if not isinstance(headroom, int):
+        return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
+    if headroom < required:
         return {"admitted": False,
-                "reason": f"RAW_HEADROOM_{raw_available}MB_BELOW_{raw_required}MB",
-                "required_raw_headroom_mb": raw_required,
-                "required_effective_headroom_mb": effective_required}
-    if not isinstance(effective_available, int) or effective_available < effective_required:
-        return {"admitted": False,
-                "reason": f"EFFECTIVE_HEADROOM_{effective_available if isinstance(effective_available, int) else 'UNKNOWN'}MB_BELOW_{effective_required}MB",
-                "required_raw_headroom_mb": raw_required,
-                "required_effective_headroom_mb": effective_required}
-    return {"admitted": True, "reason": "", "raw_available_mb": raw_available,
-            "effective_available_mb": effective_available,
-            "required_raw_headroom_mb": raw_required,
-            "required_effective_headroom_mb": effective_required}
+                "reason": f"HEADROOM_{headroom}MB_BELOW_{required}MB",
+                "headroom_mb": headroom,
+                "working_set_mb": working_set_mb(snapshot),
+                "required_headroom_mb": required}
+    return {"admitted": True, "reason": "", "headroom_mb": headroom,
+            "working_set_mb": working_set_mb(snapshot),
+            "required_headroom_mb": required,
+            "raw_available_mb": snapshot.get("available_mb"),
+            "effective_available_mb": snapshot.get("effective_available_mb")}
 
 
 @_serialized_browser_service
