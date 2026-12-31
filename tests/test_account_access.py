@@ -85,6 +85,12 @@ class AccountAccessTests(unittest.TestCase):
             "Account registration is allowed. Multiple accounts are permitted with prior written consent.",
             "Multiple accounts are allowed only with written authorization from the program.",
             "Account registration is allowed only with written authorization.",
+            "Written authorization is required before researchers may create multiple accounts. Account registration is permitted.",
+            "Prior written authorization is required for multiple accounts. Account registration is permitted. Multiple accounts are permitted.",
+            "Account registration is permitted. Multiple accounts are permitted. Researchers must obtain written authorization first.",
+            "Researchers may create multiple accounts. Written authorization must be obtained before creating them.",
+            "Researchers may create multiple accounts with the program's written approval.",
+            "Creating multiple accounts requires written authorization from the program.",
         ):
             with self.subTest(policy_text=policy_text):
                 self.assertEqual(
@@ -97,6 +103,16 @@ class AccountAccessTests(unittest.TestCase):
             account_access.signup_permission_status(
                 "Account registration is permitted. Researchers may create two separate test accounts. "
                 "Questions about the program may be submitted in writing.",
+                requires_multiple_accounts=True,
+            ),
+            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+        )
+        # Explicitly unconditional phrasing stays open.
+        self.assertEqual(
+            account_access.signup_permission_status(
+                "Account registration is permitted. Multiple accounts are permitted; "
+                "written authorization is not required for test accounts, and the program "
+                "does not require written authorization for researcher test accounts.",
                 requires_multiple_accounts=True,
             ),
             "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",

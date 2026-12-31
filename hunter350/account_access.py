@@ -219,7 +219,16 @@ def signup_permission_status(
     conditional_on_written_authorization = (
         r"(?:only|provided that|subject to|conditionally on|if|after|upon|once|when)[^.]{0,80}?\bwritten (?:authorization|authorisation|approval|consent|permission)\b",
         r"(?:only|provided that|subject to|if|after|upon|once|when)[^.]{0,80}?\bapproves? in writing\b",
-        r"(?:permitted|allowed|may|can)[^.]{0,60}?\bwith (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+        r"(?:permitted|allowed|may|can)[^.]{0,60}?\bwith [^.]{0,30}?written (?:authorization|authorisation|approval|consent|permission)\b",
+        # Requirement statements in their own sentence ("Written authorization
+        # is required before ...", "must obtain written authorization first",
+        # "must be obtained before creating them") condition any allowance
+        # elsewhere in the policy just as much. The negative lookbehinds keep
+        # explicit "does not require written authorization" allowances open.
+        r"\bwritten (?:authorization|authorisation|approval|consent|permission) (?:is )?(?:required|necessary|needed|mandatory|must be obtained)\b",
+        r"(?:must|shall|need to|required to) (?:obtain|have|receive|get) (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+        r"(?<!not )(?<!never )(?<!no )\brequires? (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
+        r"(?<!not )(?<!never )(?<!no )\brequiring (?:prior )?written (?:authorization|authorisation|approval|consent|permission)\b",
     )
     if any(re.search(pattern, text) for pattern in conditional_on_written_authorization):
         return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"

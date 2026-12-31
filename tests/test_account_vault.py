@@ -108,6 +108,49 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(check.tokens("prog-a"), ("a-token-1", "a-token-2"))
             self.assertEqual(check.tokens("prog-b"), ("b-token-1", "b-token-2"))
 
+    def test_symlinked_vault_lock_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            lock_path = Path(path + ".lock")
+            lock_path.unlink()
+            target = Path(directory) / "lock-target"
+            target.write_text("x", encoding="utf-8")
+            lock_path.symlink_to(target)
+            with self.assertRaisesRegex(AccountVaultError, "lock"):
+                vault.put("sample-program", "B", {"status": "CREATED", "access_token": "token-b"})
+            # Reads do not need the lock and still return the intact state.
+            self.assertEqual(vault.get("sample-program", "A")["access_token"], "token-a")
+            self.assertEqual(vault.get("sample-program", "B"), {})
+
+    def test_vault_lock_is_released_when_an_update_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            with self.assertRaisesRegex(AccountVaultError, "size limit"):
+                vault.put("sample-program", "A", {
+                    "status": "CREATED", "access_token": "replacement",
+                    "metadata": "x" * (700 * 1024),
+                })
+            errors = []
+
+            def write_b():
+                try:
+                    vault.put("sample-program", "B", {"status": "CREATED", "access_token": "token-b"})
+                except Exception as exc:  # noqa: BLE001 - re-asserted in the main thread
+                    errors.append(exc)
+
+            thread = threading.Thread(target=write_b, daemon=True)
+            thread.start()
+            thread.join(10)
+            self.assertFalse(thread.is_alive(), "vault lock was not released after a failed update")
+            self.assertEqual(errors, [])
+            self.assertEqual(vault.tokens("sample-program"), ("token-a", "token-b"))
+
     def test_oversized_vault_update_does_not_replace_existing_credentials(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")

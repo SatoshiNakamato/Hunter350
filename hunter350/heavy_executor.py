@@ -71,17 +71,24 @@ def _validated_artifact_redirect_url(url):
         or any(ord(char) <= 32 or ord(char) == 127 for char in url)
     ):
         raise HeavyExecutorError("GitHub artifact redirect destination is not allowlisted.")
-    parsed = urlsplit(url)
     try:
+        parsed = urlsplit(url)
         port = parsed.port
+        username = parsed.username
+        password = parsed.password
+        fragment = parsed.fragment
+        host = (parsed.hostname or "").lower().rstrip(".")
     except ValueError:
+        # urlsplit itself raises on malformed bracketed hosts; every parse
+        # must fail closed as a sanitized HeavyExecutorError, never leak a
+        # raw ValueError (with server-supplied text) through _api.
         raise HeavyExecutorError("GitHub artifact redirect destination is not allowlisted.") from None
-    host = (parsed.hostname or "").lower().rstrip(".")
     if (
         parsed.scheme.lower() != "https"
         or not host.endswith(_ARTIFACT_REDIRECT_HOST_SUFFIX)
-        or parsed.username is not None
-        or parsed.password is not None
+        or username is not None
+        or password is not None
+        or fragment
         or port not in (None, 443)
     ):
         raise HeavyExecutorError("GitHub artifact redirect destination is not allowlisted.")

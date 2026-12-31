@@ -282,6 +282,26 @@ class HeavyExecutorTests(TestCase):
             heavy._api("GET", "/repos/x/y/actions/artifacts/1/zip", "token", binary=True)
         self.assertEqual(len(opener.requests), 1)
 
+    def test_malformed_artifact_redirects_are_rejected_sanitized(self):
+        # Malformed server-supplied URLs must fail closed as a sanitized
+        # HeavyExecutorError, never leak a raw ValueError (whose message can
+        # echo attacker-controlled text) through _api.
+        for location in (
+            "https://[::1/c/result.zip",
+            "https://abc.blob.core.windows.net:99999/c/result.zip",
+            "https://user@abc.blob.core.windows.net/c/result.zip",
+            "https://abc.blob.core.windows.net/c/result.zip#fragment",
+            "/relative/result.zip",
+        ):
+            with self.subTest(location=location):
+                opener = _FakeOpener(_redirect_error(location))
+                with (
+                    mock.patch.object(heavy, "safe_https_opener", return_value=opener),
+                    self.assertRaisesRegex(heavy.HeavyExecutorError, "not allowlisted"),
+                ):
+                    heavy._api("GET", "/repos/x/y/actions/artifacts/1/zip", "token", binary=True)
+                self.assertEqual(len(opener.requests), 1)
+
     def test_second_artifact_redirect_is_not_followed(self):
         first_url = "https://one.blob.core.windows.net/a/result.zip"
         second_url = "https://two.blob.core.windows.net/b/result.zip"
