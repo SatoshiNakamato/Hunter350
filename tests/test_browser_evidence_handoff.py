@@ -126,6 +126,7 @@ class BrowserEvidenceHandoffTests(unittest.TestCase):
                 "sequence": 1,
                 "event_hash": "b" * 64,
             }),
+            patch("hunter350.evidence_pipeline._provenance_delivery_check", return_value=(True, "VERIFIED")),
             patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"),
             patch("hunter350.evidence_pipeline.send_detailed_report", return_value={"state": "SENT"}),
         ):

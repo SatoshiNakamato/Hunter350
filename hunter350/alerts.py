@@ -146,11 +146,15 @@ def _send_detailed_report_now(
 def send_detailed_report(
     body: str,
     subject: str = "[Hunter-350] Validated vulnerability report — manual review",
+    *,
+    idempotency_key: str | None = None,
+    finding_keys=(),
 ) -> dict:
     """Persist a deduplicated report before attempting SMTP delivery."""
     from .email_outbox import queue_and_deliver
 
-    return queue_and_deliver(subject, body)
+    return queue_and_deliver(subject, body, idempotency_key=idempotency_key,
+                             finding_keys=finding_keys)
 
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""

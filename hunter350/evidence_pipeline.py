@@ -6,10 +6,12 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
+from .email_outbox import FindingConflictError
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
@@ -78,18 +80,26 @@ def _evidence_storage_paths() -> tuple[Path, Path]:
     return root, manifest
 
 
-def _provenance_delivery_check() -> tuple[bool, str]:
+def _provenance_delivery_check(expected_event_hashes=()) -> tuple[bool, str]:
     """Verify the full provenance ledger before any report email cites it.
 
     Recording already revalidates the ledger hash chain on every append, but
     recorded artifact files are never re-hashed afterwards; this check closes
     that gap at the exact point of reliance (delivery). Failure withholds the
     email while retaining persisted records for operator repair and re-ingest.
-    An absent ledger means nothing has been persisted in this storage view
+
+    When the caller expects specific just-recorded events, an absent ledger
+    or a ledger missing those events (deleted or replaced between recording
+    and delivery) fails closed: the email would otherwise cite provenance
+    hashes that no intact ledger contains. With no expected events, an
+    absent ledger means nothing has been persisted in this storage view
     (fresh install), so there is nothing to verify.
     """
     root, manifest = _evidence_storage_paths()
+    expected = {str(item or "") for item in expected_event_hashes if str(item or "")}
     if not manifest.exists():
+        if expected:
+            return False, "LEDGER_MISSING"
         return True, "NO_LEDGER_RECORDED"
     from .evidence_provenance import verify_provenance
 
@@ -98,7 +108,71 @@ def _provenance_delivery_check() -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001 - fail closed at the delivery boundary
         return False, type(exc).__name__
     status = str(result.get("status") or "UNKNOWN")
-    return status == "VERIFIED", status
+    if status != "VERIFIED":
+        return False, status
+    if expected:
+        try:
+            ledger = _read_regular_bytes(manifest, "Provenance ledger", 16 * 1024 * 1024)
+            present = set()
+            for line in ledger.splitlines():
+                if line.strip():
+                    present.add(str(json.loads(line).get("event_hash") or ""))
+        except Exception:  # noqa: BLE001 - fail closed at the delivery boundary
+            return False, "LEDGER_UNREADABLE"
+        if not expected <= present:
+            return False, "LEDGER_EVENT_MISSING"
+    return True, status
+
+
+def _delivery_idempotency_key(subject: str, event_hashes) -> str:
+    """Stable outbox key from provenance identity, immune to re-render drift.
+
+    Rendered bodies contain volatile lines (generation timestamp, duplicate
+    disposition) that change on replay; keying the outbox on those would
+    resend the same finding, including after an UNCERTAIN SMTP outcome.
+    """
+    material = str(subject or "") + "\0" + "\0".join(
+        sorted({str(item or "") for item in event_hashes if str(item or "")}))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+_DELIVERY_STATE_PRIORITY = ("UNCERTAIN", "FAILED", "PENDING", "SENDING", "UNKNOWN", "SENT")
+
+
+def _worst_delivery_state(states) -> str:
+    """Most conservative overall state across per-finding delivery rows."""
+    present = {str(state or "UNKNOWN").upper() for state in states if str(state or "")}
+    for candidate in _DELIVERY_STATE_PRIORITY:
+        if candidate in present:
+            return candidate
+    return "UNKNOWN"
+
+
+def _already_queued_finding_states(event_hashes) -> dict[str, tuple[str, str]]:
+    """Map provenance event hash -> (state, last_error_type) for queued findings.
+
+    A finding already present in the durable outbox — in any state,
+    including SENT or quarantined UNCERTAIN — must never be emailed again
+    merely because a later batch changed composition around it. Lookup
+    failures fail open for dedup only: enqueueing re-checks the outbox and
+    fails closed before any send.
+    """
+    from .email_outbox import report_finding_status
+
+    states: dict[str, tuple[str, str]] = {}
+    for event_hash in dict.fromkeys(
+            str(item or "") for item in event_hashes if str(item or "")):
+        try:
+            row = report_finding_status(event_hash)
+        except Exception as exc:  # noqa: BLE001 - dedup lookup only; enqueue revalidates
+            print(f"Evidence outbox finding lookup unavailable: {type(exc).__name__}")
+            continue
+        if row is not None:
+            states[event_hash] = (
+                str(row.get("state") or "UNKNOWN"),
+                str(row.get("last_error_type") or ""),
+            )
+    return states
 
 
 def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
@@ -210,8 +284,14 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     except FileExistsError as exc:
         if target.is_symlink() or not target.is_file():
             raise EvidencePackageError("Existing evidence record is not a regular file.") from exc
-        existing = _read_regular_bytes(target, "Existing evidence record", 64 * 1024)
-        if hashlib.sha256(existing).hexdigest() != digest:
+        # A concurrent worker may have created the file but not finished
+        # writing it; bounded settle-retry, final hash must still match.
+        for _attempt in range(50):
+            existing = _read_regular_bytes(target, "Existing evidence record", 64 * 1024)
+            if hashlib.sha256(existing).hexdigest() == digest:
+                break
+            time.sleep(0.01)
+        else:
             raise EvidencePackageError("Existing evidence record failed its content hash.") from exc
     else:
         try:
@@ -337,7 +417,8 @@ def process_evidence_package(path: str) -> int:
             pending.append(summary)
 
     if validated:
-        provenance_ok, provenance_status = _provenance_delivery_check()
+        provenance_ok, provenance_status = _provenance_delivery_check(
+            [row["provenance"]["event_hash"] for row in validated])
         if not provenance_ok:
             for row in validated:
                 row["provenance_error"] = "PROVENANCE_" + provenance_status
@@ -378,7 +459,14 @@ def process_evidence_package(path: str) -> int:
     })
 
     # Do not email weak or unauthorized leads. Only current, trusted, validated packages are sent.
-    if validated:
+    # Findings already queued in the durable outbox (including SENT and
+    # quarantined UNCERTAIN) are excluded so a changed batch composition
+    # cannot re-email them alongside genuinely new findings.
+    queued_states = _already_queued_finding_states(
+        [row["provenance"]["event_hash"] for row in validated]) if validated else {}
+    new_rows = [row for row in validated
+                if row["provenance"]["event_hash"] not in queued_states]
+    def _compose_manual(subset):
         lines = [
             "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
             "Manual review only. No report was submitted to any external platform.",
@@ -386,7 +474,7 @@ def process_evidence_package(path: str) -> int:
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
             f"Evidence-backed chains: {len(chains)}", "",
         ]
-        for row in validated:
+        for row in subset:
             item, result, dup = row["package"], row["result"], row["duplicate"]
             try:
                 program_url = str(fetch_program_details(str(item.get("program") or "")).get("url") or "")
@@ -418,7 +506,27 @@ def process_evidence_package(path: str) -> int:
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
                 lines.append("**Dependency-edge evidence:**")
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
-        send_detailed_report("\n".join(lines))
+        return "\n".join(lines)
+
+    # As in the live path, a concurrent worker may queue an overlapping
+    # finding between the partition pre-check and enqueue; the outbox
+    # transaction then inserts nothing and reports the conflict, and we
+    # recompose with only the genuinely new findings.
+    attempt_rows = list(new_rows)
+    while attempt_rows:
+        try:
+            send_detailed_report(
+                _compose_manual(attempt_rows),
+                idempotency_key=_delivery_idempotency_key(
+                    "[Hunter-350] Validated vulnerability report — manual review",
+                    [row["provenance"]["event_hash"] for row in attempt_rows]),
+                finding_keys=[row["provenance"]["event_hash"] for row in attempt_rows],
+            )
+            break
+        except FindingConflictError as conflict:
+            attempt_rows = [row for row in attempt_rows
+                            if row["provenance"]["event_hash"]
+                            not in conflict.conflicting_keys]
     return len(validated)
 
 def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
@@ -567,43 +675,89 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     error_type = ""
     if validated:
         memory.save()
-        provenance_ok, provenance_status = _provenance_delivery_check()
+        provenance_ok, provenance_status = _provenance_delivery_check(
+            [item[3]["event_hash"] for item in validated])
         if not provenance_ok:
             pending += len(validated)
             validated = []
             email_status = "WITHHELD_PROVENANCE_" + provenance_status
             error_type = provenance_status
+    # Exclude findings already in the durable outbox (any state): a later
+    # batch must not re-email them merely because composition changed, and
+    # an UNCERTAIN finding stays quarantined. Only genuinely new findings
+    # are composed/sent below; the batch key is derived from that subset.
+    queued_states: dict[str, tuple[str, str]] = {}
+    new_validated = validated
     if validated:
-        lines = [
-            "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
-            "",
-            "Manual review only. No report was submitted to any external platform.",
-            f"Program: {_safe_text(program_handle, 120)}",
-            f"Evidence packages passed: {len(validated)}",
-            f"Incomplete or unbound packages withheld: {pending}",
-            "",
-        ]
-        for package, result, duplicate, provenance in validated:
-            try:
-                program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
-            except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
-                program_url = ""
-            lines.extend([
-                render_poc_report(package, result, duplicate, program_url=program_url),
-                "Evidence record: " + provenance["relative_path"],
-                "Evidence record SHA-256: " + provenance["sha256"],
-                "Provenance event: #" + str(provenance["sequence"]),
-                "Provenance event SHA-256: " + provenance["event_hash"],
-                "Record type: normalized validator record, not raw HTTP capture.",
-                "", "---", "",
-            ])
-        lines.append(
-            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
-            "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
-        )
-        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
+        queued_states = _already_queued_finding_states(
+            [item[3]["event_hash"] for item in validated])
+        if queued_states:
+            new_validated = [item for item in validated
+                             if item[3]["event_hash"] not in queued_states]
+    if new_validated:
+        def _compose_live(subset):
+            lines = [
+                "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
+                "",
+                "Manual review only. No report was submitted to any external platform.",
+                f"Program: {_safe_text(program_handle, 120)}",
+                f"Evidence packages passed: {len(validated)}",
+                f"Incomplete or unbound packages withheld: {pending}",
+                "",
+            ]
+            for package, result, duplicate, provenance in subset:
+                try:
+                    program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
+                except Exception:  # noqa: BLE001 - link is decorative; authorization already re-verified above
+                    program_url = ""
+                lines.extend([
+                    render_poc_report(package, result, duplicate, program_url=program_url),
+                    "Evidence record: " + provenance["relative_path"],
+                    "Evidence record SHA-256: " + provenance["sha256"],
+                    "Provenance event: #" + str(provenance["sequence"]),
+                    "Provenance event SHA-256: " + provenance["event_hash"],
+                    "Record type: normalized validator record, not raw HTTP capture.",
+                    "", "---", "",
+                ])
+            lines.append(
+                "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
+                "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
+            )
+            subject = f"[Hunter350] {len(subset)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
+            return "\n".join(lines), subject
+
+        # A concurrent worker may queue an overlapping finding between the
+        # partition pre-check above and enqueue. The outbox transaction
+        # detects that (FindingConflictError) and inserted nothing; drop
+        # the conflicting findings, recompose with the remainder, and
+        # retry. Genuinely new findings are never dropped by a conflict
+        # on a different finding.
+        attempt = list(new_validated)
+        delivery = _NO_DELIVERY = object()
         try:
-            delivery = send_detailed_report("\n".join(lines), subject=subject)
+            while attempt:
+                body_text, subject = _compose_live(attempt)
+                try:
+                    delivery = send_detailed_report(
+                        body_text, subject=subject,
+                        idempotency_key=_delivery_idempotency_key(
+                            subject, [item[3]["event_hash"] for item in attempt]),
+                        finding_keys=[item[3]["event_hash"] for item in attempt])
+                    break
+                except FindingConflictError as conflict:
+                    for finding_key, state_row in conflict.states.items():
+                        queued_states[finding_key] = (
+                            str(state_row.get("state") or "UNKNOWN"),
+                            str(state_row.get("last_error_type") or ""),
+                        )
+                    for finding_key in conflict.conflicting_keys:
+                        queued_states.setdefault(finding_key, ("UNKNOWN", ""))
+                    attempt = [item for item in attempt
+                               if item[3]["event_hash"] not in conflict.conflicting_keys]
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            error_type = type(exc).__name__
+            email_status = "OUTBOX_ERROR"
+        if delivery is not _NO_DELIVERY:
             print(
                 "Evidence report email outbox: "
                 + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
@@ -615,9 +769,34 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             else:
                 email_status = "UNKNOWN"
                 email_sent = False
-        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            error_type = type(exc).__name__
-            email_status = "OUTBOX_ERROR"
+        elif not attempt and queued_states and email_status != "OUTBOX_ERROR":
+            email_status = _worst_delivery_state(
+                [state for state, _error in queued_states.values()])
+            email_sent = email_status == "SENT"
+            error_type = next(
+                (err for state, err in queued_states.values()
+                 if state == email_status and err), "")
+            print(f"Evidence report email outbox: {email_status} "
+                  "(all validated findings already queued; not resent).")
+        if queued_states and delivery is not _NO_DELIVERY:
+            overall = _worst_delivery_state(
+                [state for state, _error in queued_states.values()] + [email_status])
+            if overall != email_status:
+                email_status = overall
+                email_sent = overall == "SENT"
+                if not error_type:
+                    error_type = next(
+                        (err for state, err in queued_states.values()
+                         if state == overall and err), "")
+    elif queued_states:
+        email_status = _worst_delivery_state(
+            [state for state, _error in queued_states.values()])
+        email_sent = email_status == "SENT"
+        error_type = next(
+            (err for state, err in queued_states.values()
+             if state == email_status and err), "")
+        print(f"Evidence report email outbox: {email_status} "
+              "(all validated findings already queued; not resent).")
     elif error_type:
         print(f"Evidence report email: {email_status} (validated evidence retained; repair provenance to deliver).")
     else:
