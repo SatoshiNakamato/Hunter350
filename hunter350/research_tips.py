@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import Request
+from urllib.request import HTTPRedirectHandler, Request
 
 TIPS_DIR = Path(__file__).resolve().parents[1] / "resources" / "research_tips"
 REFRESH_INTERVAL_SECONDS = 86_400
@@ -28,6 +28,15 @@ MAX_REFRESH_SOURCES = 8
 MAX_SOURCE_BYTES = 400_000
 
 _CACHE: dict[str, tuple[tuple[float, int], list[dict]]] = {}
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """Explicitly refuse redirects for tip ingestion (parity with other
+    Hunter350 transports): a redirecting source is a failed source, never a
+    reason to contact a different host than the operator configured."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _external_tips_dir() -> Path:
@@ -263,7 +272,7 @@ def refresh_public_research_tips(*, force: bool = False,
             continue
         try:
             request = Request(url, headers={"User-Agent": "Hunter350/4.0 (public technique-tips ingestion)"})
-            with safe_https_opener(url).open(request, timeout=10) as response:
+            with safe_https_opener(url, _NoRedirect()).open(request, timeout=10) as response:
                 raw = response.read(MAX_SOURCE_BYTES + 1)
         except Exception as exc:  # noqa: BLE001 - per-source boundary; one bad source never aborts
             statuses[url[:120]] = f"FETCH_FAILED_{type(exc).__name__}"
