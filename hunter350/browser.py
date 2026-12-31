@@ -1264,13 +1264,16 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                                     ))
                                     if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
-                                    # Reuse the sole anonymous context and sole page. Clear
-                                    # cookies and install the stricter proof sandbox before the
-                                    # next navigation; never fan out another Chromium renderer.
+                                    # Reuse this seed's page (discarded after the seed).
+                                    # The stricter proof sandbox is installed on the PAGE,
+                                    # never the shared browser context: context init scripts
+                                    # persist for the context lifetime and would leak into
+                                    # later seeds' recon, disabling fetch/XHR there and
+                                    # silently degrading discovery. Page-scoped scripts die
+                                    # with the page; no second context/renderer is created.
                                     context.clear_cookies()
                                     page.unroute("**/*", route_request)
-                                    xss_context = context
-                                    xss_context.add_init_script("""
+                                    page.add_init_script("""
                                         (() => {
                                           try { Object.defineProperty(Document.prototype, 'cookie', {
                                             configurable: false, get: () => '', set: () => {}

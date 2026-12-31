@@ -111,6 +111,23 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertLess(source.index("rate_limited = False"),
                         source.index('"rate_limited": rate_limited'))
 
+    def test_xss_canary_sandbox_is_page_scoped_not_context_scoped(self):
+        # The strict canary sandbox (storage/fetch/XHR disabled) must be
+        # installed on the disposable per-seed page, never on the shared
+        # browser context: context init scripts persist for the context
+        # lifetime and would leak into later seeds' recon, disabling
+        # fetch/XHR there and silently degrading discovery.
+        import inspect
+
+        source = inspect.getsource(_run_browser_recon_locked)
+        self.assertIn("page.add_init_script(", source)
+        self.assertLess(source.index("page.add_init_script("),
+                        source.index("storage disabled"))
+        self.assertEqual(source.count("storage disabled"), 1)
+        self.assertNotIn("xss_context", source)
+        # Still exactly one browser context (no second-context fanout).
+        self.assertEqual(source.count(".new_context("), 1)
+
     def test_unresolved_dns_advances_browser_queue_without_claiming_coverage(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
