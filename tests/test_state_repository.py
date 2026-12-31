@@ -284,6 +284,56 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                 "GET", "https://api.github.com/repos/owner/private-state", {}, None
             )
 
+    def test_github_transport_error_body_read_failure_is_state_error(self):
+        # Regression: a mid-body failure while reading an HTTPError body
+        # (dropped connection / chunked IncompleteRead) escaped raw past the
+        # StateRepositoryError contract that callers catch.
+        import http.client
+        import io
+        from urllib.error import HTTPError
+
+        class ResetBody(io.BytesIO):
+            def read(self, size=-1):
+                raise ConnectionResetError("dropped mid-body")
+
+        class IncompleteBody(io.BytesIO):
+            def read(self, size=-1):
+                raise http.client.IncompleteRead(b"partial")
+
+        for body in (ResetBody(b"x"), IncompleteBody(b"x")):
+            class FailingOpener:
+                def open(self, _request, timeout, _body=body):
+                    raise HTTPError(
+                        "https://api.github.com/repos/owner/private-state",
+                        500, "Server Error", {}, _body,
+                    )
+            with patch("hunter350.state_repository.safe_https_opener", return_value=FailingOpener()), \
+                 self.assertRaisesRegex(StateRepositoryError, "error response could not be read"):
+                self.store._url_transport(
+                    "GET", "https://api.github.com/repos/owner/private-state", {}, None
+                )
+
+    def test_github_transport_incomplete_success_body_is_state_error(self):
+        import http.client
+
+        class IncompleteResponse:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def read(self, size=-1):
+                raise http.client.IncompleteRead(b"partial")
+
+        class IncompleteOpener:
+            def open(self, _request, timeout):
+                return IncompleteResponse()
+        with patch("hunter350.state_repository.safe_https_opener", return_value=IncompleteOpener()), \
+             self.assertRaisesRegex(StateRepositoryError, "network request failed"):
+            self.store._url_transport(
+                "GET", "https://api.github.com/repos/owner/private-state", {}, None
+            )
+
     def test_branch_name_rejects_query_and_fragment_injection(self):
         with self.assertRaisesRegex(StateRepositoryError, "branch"):
             GitHubEncryptedStateStore(
