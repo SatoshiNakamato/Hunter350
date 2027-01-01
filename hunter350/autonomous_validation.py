@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import wraps
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
@@ -282,7 +283,7 @@ def _validated_callback_destination(template: str, token: str) -> tuple[str, str
     if (parsed.scheme.lower() != "https" or not parsed.hostname
             or parsed.username is not None or parsed.password is not None
             or "@" in parsed.netloc or port not in (None, 443)
-            or resolved_port != 443 or parsed.fragment
+            or resolved_port != 443 or parsed.fragment or "#" in candidate
             or parsed.hostname.lower().rstrip(".") != resolved_host):
         return "", "", "REJECTED_UNSAFE_DESTINATION"
     return candidate, resolved_host, "VALIDATED_PUBLIC_HTTPS"
@@ -299,7 +300,7 @@ def _strict_redirect_location(location: str, base_url: str,
     caller additionally requires a 3xx status and, for the owned-callback
     signal, the unique token in the validated location.
     """
-    if (not location or "\\" in location
+    if (not location or "\\" in location or "#" in location
             or any(ord(char) <= 32 or ord(char) == 127 for char in location)):
         return False, None
     try:
@@ -361,7 +362,16 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
     except HTTPError as exc:
         with exc:
             status, response_headers = exc.code, exc.headers
-            payload = exc.read(MAX_BODY + 1)
+            try:
+                payload = exc.read(MAX_BODY + 1)
+            except (HTTPException, OSError):
+                # A malformed/truncated error body must not lose the
+                # already-received status and headers (e.g. Location).
+                payload = b""
+    except HTTPException as exc:
+        # Malformed HTTP responses (bad status line, incomplete reads)
+        # are transport failures, not fatal to the whole validation pass.
+        return {"status": None, "error": type(exc).__name__, "body_bytes": 0}
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": None, "error": type(exc).__name__, "body_bytes": 0}
     if len(payload) > MAX_BODY:

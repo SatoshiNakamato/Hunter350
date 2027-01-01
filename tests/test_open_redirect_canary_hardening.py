@@ -1,25 +1,40 @@
 """Regression tests for open-redirect canary callback/Location hardening.
 
-The owned-callback destination must be resolved and validated as a public
-HTTPS destination before it is sent (a callback template pointing at
-loopback/private/link-local/reserved hosts must fall back to the inert
-.invalid canary), and a returned redirect Location must strictly
-match the single permitted origin before it can be recorded as an owned
-callback signal. Redirects are never followed, and the callback token must
-never appear in evidence (only its SHA-256, as before).
+Network-path facts these tests are built around (verified in the code):
+
+* The only outbound connection Hunter350 makes for this canary is to the
+  in-scope target, via ``paced_request -> _request -> safe_https_opener``.
+  That opener resolves the target once and pins the connection to the
+  validated IP; TLS still uses the original hostname.
+* The callback URL is only a parameter value inside that target request.
+  Hunter350 never connects to the callback URL and never follows the
+  redirect, so it cannot pin (or control) any later resolution by the
+  target signer/browser. Callback *preflight* validation (separate test
+  class below) only establishes that the emitted destination resolved
+  exclusively to public HTTPS addresses at validation time.
+* Transport-level tests therefore fake only the socket boundary
+  (``getaddrinfo``, ``create_connection`` over a socketpair, and the TLS
+  handshake step of ``wrap_socket``, recording ``server_hostname``).
+  ``_request``, ``safe_https_opener``, the pinned handler/connection,
+  ``http.client`` request/response parsing, and the no-redirect response
+  processing are the real production code.
 """
 import hashlib
 import socket
+import ssl
+import threading
 import unittest
-from unittest.mock import Mock, patch
-from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+from urllib.error import URLError
+from urllib.parse import parse_qs, quote, urlsplit
 
 from hunter350.autonomous_validation import (
+    _request,
     _strict_redirect_location,
     _validated_callback_destination,
     run_autonomous_live_checks,
 )
-from hunter350.safe_http import _PinnedHTTPSConnection, resolve_public_https_target
+from hunter350.safe_http import resolve_public_https_target
 from hunter350.scope import ScopedAsset
 
 PUBLIC_IP = "93.184.216.34"
@@ -29,7 +44,13 @@ def _answer(ip, port=443):
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
 
 
-class CallbackDestinationValidationTests(unittest.TestCase):
+class CallbackPreflightValidationTests(unittest.TestCase):
+    """Preflight only: no connection to the callback is made on this path.
+
+    These tests establish which destinations may be *emitted* as the
+    canary parameter value; they do not claim any connection pinning.
+    """
+
     def _validate(self, template, ip=PUBLIC_IP):
         with patch("hunter350.safe_http.socket.getaddrinfo",
                    return_value=_answer(ip)):
@@ -56,7 +77,8 @@ class CallbackDestinationValidationTests(unittest.TestCase):
 
     def test_loopback_private_linklocal_reserved_rejected(self):
         for ip in ("127.0.0.1", "10.0.0.8", "192.168.1.2",
-                   "169.254.169.254", "192.0.2.10", "::1"):
+                   "169.254.169.254", "192.0.2.10", "224.0.0.1",
+                   "0.0.0.0", "::1"):
             with self.subTest(ip=ip):
                 destination, host, status = self._validate(
                     "https://callback.example/{{token}}", ip=ip)
@@ -72,6 +94,15 @@ class CallbackDestinationValidationTests(unittest.TestCase):
                 "https://callback.example/{{token}}", "unit-token")
         self.assertEqual(status, "REJECTED_UNSAFE_DESTINATION")
         self.assertEqual(destination, "")
+        answers_v6 = [
+            *_answer(PUBLIC_IP),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0)),
+        ]
+        with patch("hunter350.safe_http.socket.getaddrinfo",
+                   return_value=answers_v6):
+            _destination, _host, status = _validated_callback_destination(
+                "https://callback.example/{{token}}", "unit-token")
+        self.assertEqual(status, "REJECTED_UNSAFE_DESTINATION")
 
     def test_userinfo_port_fragment_and_malformed_templates_rejected(self):
         for template in (
@@ -80,7 +111,10 @@ class CallbackDestinationValidationTests(unittest.TestCase):
             "https://callback.example:8443/{{token}}",
             "https://callback.example:99999/{{token}}",
             "https://callback.example/{{token}}#fragment",
+            "https://callback.example/{{token}}#",
             "https://callback.example\\{{token}}",
+            "https://callback.example/{{token}} ",
+            "//callback.example/{{token}}",
         ):
             with self.subTest(template=template):
                 destination, _host, status = self._validate(template)
@@ -96,6 +130,8 @@ class CallbackDestinationValidationTests(unittest.TestCase):
 
 
 class StrictRedirectLocationTests(unittest.TestCase):
+    """Pure Location-shape parsing; classification also requires 3xx."""
+
     BASE = "https://example.com/redirect"
     HOST = "callback.example"
 
@@ -104,14 +140,20 @@ class StrictRedirectLocationTests(unittest.TestCase):
             "https://callback.example/token", self.BASE, self.HOST)
         self.assertTrue(valid)
         self.assertEqual(resolved.hostname, "callback.example")
+        valid, _resolved = _strict_redirect_location(
+            "//callback.example/token", self.BASE, self.HOST)
+        self.assertTrue(valid)
 
     def test_http_userinfo_port_fragment_malformed_rejected(self):
         for location in (
             "http://callback.example/token",
             "https://attacker@callback.example/token",
+            "https://@callback.example/token",
             "https://callback.example:8443/token",
             "https://callback.example:99999/token",
             "https://callback.example/token#fragment",
+            "https://callback.example/token#",
+            "https://callback.example/to\tken",
             "https://callback.example\\token",
             "https://evil.example/token",
             "//evil.example/token",
@@ -123,47 +165,197 @@ class StrictRedirectLocationTests(unittest.TestCase):
                 self.assertFalse(valid)
 
 
-class PinnedConnectionTests(unittest.TestCase):
-    def test_connection_uses_validated_ip_even_if_dns_changes(self):
-        """DNS rebinding: resolution flips public->private after validation.
+class _FakeSocketTransport:
+    """Socket-boundary fake driving the real production HTTP stack.
 
-        The actual outbound connection must still go to the validated
-        public IP (socket.create_connection destination), with no second
-        DNS resolution at connect time.
-        """
-        lookups = []
+    ``getaddrinfo`` supplies controlled (optionally flipping) DNS answers,
+    ``create_connection`` returns one end of a socketpair whose other end
+    is served by a thread emitting canned HTTP bytes, and ``wrap_socket``
+    records ``server_hostname`` and returns the socket unchanged (the TLS
+    handshake itself is the only skipped step; no real egress occurs).
+    """
 
-        def changing_dns(host, port, *args, **kwargs):
-            lookups.append(host)
-            ip = PUBLIC_IP if len(lookups) == 1 else "10.0.0.4"
-            return _answer(ip, port)
+    def __init__(self, *, target_ip=PUBLIC_IP, callback_ip=PUBLIC_IP,
+                 flip_target_dns_after_connect=False):
+        self.target_ip = target_ip
+        self.callback_ip = callback_ip
+        self.flip_target_dns_after_connect = flip_target_dns_after_connect
+        self.dns_calls = []
+        self.connections = []
+        self.tls_hostnames = []
+        self.requests = []
+        self._flipped = False
+        # callable(destination, token, target) -> (status, location|None)
+        #                                        | "DROP" | "GARBAGE"
+        self.canary_responder = None
 
-        with patch("hunter350.safe_http.socket.getaddrinfo",
-                   side_effect=changing_dns):
-            host, pinned_ip, port = resolve_public_https_target(
-                "https://callback.example/token")
-        self.assertEqual((host, pinned_ip, port),
-                         ("callback.example", PUBLIC_IP, 443))
-        self.assertEqual(lookups, ["callback.example"])
+    def getaddrinfo(self, host, port, *args, **kwargs):
+        self.dns_calls.append(host)
+        if host == "callback.example":
+            ip = self.callback_ip
+        elif host == "example.com" and self._flipped:
+            ip = "10.0.0.4"
+        else:
+            ip = self.target_ip
+        return _answer(ip, port)
 
-        context = Mock()
-        wrapped = Mock()
-        context.wrap_socket.return_value = wrapped
-        connection = _PinnedHTTPSConnection(
-            host, pinned_ip=pinned_ip, timeout=4, context=context)
-        raw_socket = Mock()
-        with patch("hunter350.safe_http.socket.getaddrinfo",
-                   side_effect=AssertionError("DNS re-resolved at connect time")), \
-             patch("hunter350.safe_http.socket.create_connection",
-                   return_value=raw_socket) as connect:
-            connection.connect()
-        connect.assert_called_once_with((PUBLIC_IP, 443), 4, None)
-        context.wrap_socket.assert_called_once_with(
-            raw_socket, server_hostname="callback.example")
-        self.assertIs(connection.sock, wrapped)
+    def create_connection(self, address, timeout=None, source_address=None):
+        self.connections.append(address)
+        if self.flip_target_dns_after_connect:
+            # DNS starts returning a private address immediately after
+            # the validated connection begins (rebinding attempt).
+            self._flipped = True
+        client, server = socket.socketpair()
+        client.settimeout(timeout or 10)
+        threading.Thread(target=self._serve, args=(server,),
+                         daemon=True).start()
+        return client
+
+    def wrap_socket(self, sock, server_hostname=None, **kwargs):
+        self.tls_hostnames.append(server_hostname)
+        return sock
+
+    def _serve(self, server):
+        try:
+            server.settimeout(10)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = server.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            text = data.decode("iso-8859-1")
+            self.requests.append(text)
+            first_line = text.split("\r\n", 1)[0]
+            parts = first_line.split(" ")
+            target = parts[1] if len(parts) > 1 else ""
+            destination = parse_qs(
+                urlsplit(target).query).get("next", [""])[0]
+            is_canary = (
+                destination.startswith("https://callback.example/")
+                or destination == "https://hunter350.invalid/")
+            if self.canary_responder is not None and is_canary:
+                token = (destination.rsplit("/", 1)[-1]
+                         if destination.startswith(
+                             "https://callback.example/") else "")
+                outcome = self.canary_responder(destination, token, target)
+                if outcome == "DROP":
+                    return
+                if outcome == "GARBAGE":
+                    server.sendall(b"NOTHTTP AT ALL\r\n\r\n")
+                    return
+                status, location = outcome
+            else:
+                status, location = 200, None
+            head = f"HTTP/1.1 {status} X\r\n".encode()
+            if location is not None:
+                head += f"Location: {location}\r\n".encode()
+            head += b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+            server.sendall(head)
+        except OSError:
+            pass
+        finally:
+            try:
+                server.close()
+            except OSError:
+                pass
+
+    def patches(self):
+        return (
+            patch("hunter350.safe_http.socket.getaddrinfo",
+                  side_effect=self.getaddrinfo),
+            patch("hunter350.safe_http.socket.create_connection",
+                  side_effect=self.create_connection),
+            patch.object(ssl.SSLContext, "wrap_socket", self.wrap_socket),
+        )
+
+    def dns_count(self, host):
+        return self.dns_calls.count(host)
+
+    def canary_destinations(self):
+        destinations = []
+        for text in self.requests:
+            target = text.split(" ")[1]
+            destination = parse_qs(
+                urlsplit(target).query).get("next", [""])[0]
+            if (destination.startswith("https://callback.example/")
+                    or destination == "https://hunter350.invalid/"):
+                destinations.append(destination)
+        return destinations
 
 
-class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
+class RealRequestTransportTests(unittest.TestCase):
+    """``_request`` (the production transport behind ``paced_request``)
+    over real ``http.client`` response processing."""
+
+    URL = ("https://example.com/redirect?next="
+           + quote("https://callback.example/TOKEN123", safe=""))
+
+    def test_request_pins_validated_ip_when_dns_flips_after_validation(self):
+        transport = _FakeSocketTransport(flip_target_dns_after_connect=True)
+        transport.canary_responder = (
+            lambda destination, token, target: (302, destination))
+        patches = transport.patches()
+        with patches[0], patches[1], patches[2]:
+            result = _request(self.URL)
+            # The flip is real: fresh validation now rejects the target.
+            with self.assertRaises(URLError):
+                resolve_public_https_target("https://example.com/")
+        self.assertEqual(result["status"], 302)
+        self.assertEqual(result["headers"]["Location"],
+                         "https://callback.example/TOKEN123")
+        # The actual connection went to the validated public IP exactly
+        # once and TLS used the original hostname. The target hostname
+        # was resolved once for opener validation during _request (the
+        # second lookup is the deliberate post-flip probe above); no
+        # resolution happened at connect time.
+        self.assertEqual(transport.connections, [(PUBLIC_IP, 443)])
+        self.assertEqual(transport.tls_hostnames, ["example.com"])
+        self.assertEqual(transport.dns_count("example.com"), 2)
+        self.assertTrue(transport._flipped)
+
+    def test_request_does_not_follow_redirect_loop(self):
+        transport = _FakeSocketTransport()
+        transport.canary_responder = (
+            lambda destination, token, target: (302, target))
+        patches = transport.patches()
+        with patches[0], patches[1], patches[2]:
+            result = _request(self.URL)
+        self.assertEqual(result["status"], 302)
+        self.assertEqual(len(transport.connections), 1)
+
+    def test_malformed_response_is_transport_failure_not_exception(self):
+        transport = _FakeSocketTransport()
+        transport.canary_responder = (
+            lambda destination, token, target: "GARBAGE")
+        patches = transport.patches()
+        with patches[0], patches[1], patches[2]:
+            result = _request(self.URL)
+        self.assertIsNone(result["status"])
+        self.assertEqual(result["error"], "BadStatusLine")
+
+    def test_dropped_connection_is_transport_failure(self):
+        transport = _FakeSocketTransport()
+        transport.canary_responder = (
+            lambda destination, token, target: "DROP")
+        patches = transport.patches()
+        with patches[0], patches[1], patches[2]:
+            result = _request(self.URL)
+        self.assertIsNone(result["status"])
+
+    def test_private_target_refused_without_connecting(self):
+        transport = _FakeSocketTransport(target_ip="10.0.0.4")
+        patches = transport.patches()
+        with patches[0], patches[1], patches[2]:
+            result = _request(self.URL)
+        self.assertIsNone(result["status"])
+        self.assertEqual(transport.connections, [])
+
+
+class OpenRedirectCanaryRealTransportTests(unittest.TestCase):
+    """Full canary pass with ``_request`` unmocked: every request goes
+    through ``safe_https_opener`` over the fake socket transport."""
+
     def setUp(self):
         self.program = {
             "handle": "sample-program",
@@ -198,61 +390,33 @@ class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
             }],
         }
 
-    def _run(self, location_builder, *, status=302,
-             template="https://callback.example/{{token}}",
-             dns_ip=PUBLIC_IP, transport_failure=False):
-        captured = []
-        dns_hosts = []
-
-        def fake_dns(host, port, *args, **kwargs):
-            dns_hosts.append(host)
-            return _answer(dns_ip, port)
-
-        def fake_request(url, method="GET", body=None, headers=None,
-                         timeout=8):
-            values = parse_qs(urlsplit(url).query).get("next", [])
-            value = values[0] if values else ""
-            if (value.startswith("https://callback.example/")
-                    or value == "https://hunter350.invalid/"):
-                captured.append(value)
-                if transport_failure:
-                    return {"status": None, "error": "URLError",
-                            "body_bytes": 0}
-                token = value.rsplit("/", 1)[-1] if (
-                    value.startswith("https://callback.example/")) else ""
-                location = location_builder(value, token, url)
-                response_headers = (
-                    {"Location": location} if location is not None else {})
-                return {"status": status, "headers": response_headers,
-                        "body": "", "has_set_cookie": False}
-            return {"status": 200, "headers": {}, "body": "",
-                    "has_set_cookie": False}
-
-        env = {"H350_SSRF_CALLBACK_URL_TEMPLATE": template or ""}
+    def _run(self, responder, *, template="https://callback.example/{{token}}",
+             target_ip=PUBLIC_IP, callback_ip=PUBLIC_IP):
+        transport = _FakeSocketTransport(
+            target_ip=target_ip, callback_ip=callback_ip)
+        transport.canary_responder = responder
+        patches = transport.patches()
         with patch("hunter350.autonomous_validation._current_assets",
                    return_value=[self.asset]), \
-             patch("hunter350.autonomous_validation._request",
-                   side_effect=fake_request), \
-             patch("hunter350.autonomous_validation.probe_cors",
-                   return_value={"status": 204}), \
              patch("hunter350.autonomous_validation.time.sleep"), \
              patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
                    side_effect=lambda *args, **kwargs: (lambda: True)), \
-             patch.dict("os.environ", env), \
-             patch("hunter350.safe_http.socket.getaddrinfo",
-                   side_effect=fake_dns):
+             patch.dict("os.environ",
+                        {"H350_SSRF_CALLBACK_URL_TEMPLATE": template or ""}), \
+             patches[0], patches[1], patches[2]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=20, delay=0)
         rows = [row for row in result["results"]
                 if row.get("check") == "OPEN_REDIRECT_CANARY"]
         self.assertEqual(len(rows), 1, result["results"])
-        return rows[0], captured, dns_hosts, result
+        return rows[0], transport, result
 
-    def test_valid_owned_callback_signal_and_token_secrecy(self):
-        row, captured, dns_hosts, result = self._run(
-            lambda destination, token, url: destination)
-        self.assertEqual(len(captured), 1)
-        token = captured[0].rsplit("/", 1)[-1]
+    def test_valid_owned_callback_signal_over_real_transport(self):
+        row, transport, result = self._run(
+            lambda destination, token, target: (302, destination))
+        destinations = transport.canary_destinations()
+        self.assertEqual(len(destinations), 1)
+        token = destinations[0].rsplit("/", 1)[-1]
         self.assertTrue(token)
         self.assertEqual(row["status"], "REDIRECT_SIGNAL_OWNED_CALLBACK")
         self.assertTrue(row["redirector_destination_owned"])
@@ -267,37 +431,51 @@ class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
         self.assertEqual(
             row["callback_token_sha256"],
             hashlib.sha256(token.encode()).hexdigest())
-        # Neither the token nor the full callback destination may leak
-        # into evidence/results; only the SHA-256 is retained.
         self.assertNotIn(token, repr(row))
         self.assertNotIn(token, repr(result["results"]))
-        self.assertNotIn(captured[0], repr(row))
-        # The callback host was resolved exactly once for validation.
-        self.assertEqual(dns_hosts.count("callback.example"), 1)
+        self.assertNotIn(destinations[0], repr(row))
+        # Every real outbound connection targeted the validated public
+        # IP with TLS bound to the target hostname; Hunter350 never
+        # connected to the callback host. The target hostname was
+        # resolved once per connection (opener validation), never at
+        # connect time, and the callback was preflight-resolved once.
+        self.assertTrue(transport.connections)
+        self.assertTrue(all(
+            connection == (PUBLIC_IP, 443)
+            for connection in transport.connections))
+        self.assertEqual(set(transport.tls_hostnames), {"example.com"})
+        self.assertEqual(transport.dns_count("example.com"),
+                         len(transport.connections))
+        self.assertEqual(transport.dns_count("callback.example"), 1)
 
     def test_rejected_callback_falls_back_to_inert_canary(self):
-        row, captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: destination,
-            dns_ip="169.254.169.254")
-        self.assertEqual(captured, ["https://hunter350.invalid/"])
+        row, transport, _result = self._run(
+            lambda destination, token, target: (302, destination),
+            callback_ip="169.254.169.254")
+        self.assertEqual(transport.canary_destinations(),
+                         ["https://hunter350.invalid/"])
         self.assertEqual(row["callback_validation_status"],
                          "REJECTED_UNSAFE_DESTINATION")
         self.assertFalse(row["redirector_destination_owned"])
         self.assertEqual(row["callback_token_sha256"], "")
         self.assertEqual(row["proof_status"], "NOT_PROVEN")
+        self.assertEqual(set(transport.tls_hostnames), {"example.com"})
 
     def test_http_callback_template_never_sent(self):
-        row, captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: destination,
+        row, transport, _result = self._run(
+            lambda destination, token, target: (302, destination),
             template="http://callback.example/{{token}}")
-        self.assertEqual(captured, ["https://hunter350.invalid/"])
+        self.assertEqual(transport.canary_destinations(),
+                         ["https://hunter350.invalid/"])
         self.assertEqual(row["callback_validation_status"],
                          "REJECTED_UNSAFE_DESTINATION")
 
     def test_unconfigured_canary_behavior_preserved(self):
-        row, captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: destination, template="")
-        self.assertEqual(captured, ["https://hunter350.invalid/"])
+        row, transport, _result = self._run(
+            lambda destination, token, target: (302, destination),
+            template="")
+        self.assertEqual(transport.canary_destinations(),
+                         ["https://hunter350.invalid/"])
         self.assertEqual(row["callback_validation_status"], "NOT_CONFIGURED")
         self.assertEqual(row["status"], "REDIRECT_SIGNAL")
         self.assertTrue(row["external_location"])
@@ -306,7 +484,7 @@ class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
                          "VALIDATED_EXTERNAL_DESTINATION")
         self.assertEqual(row["callback_token_sha256"], "")
 
-    def test_unsafe_locations_rejected(self):
+    def test_unsafe_locations_rejected_over_real_transport(self):
         cases = {
             "http_scheme": lambda d, t, u: f"http://callback.example/{t}",
             "unrelated_host": lambda d, t, u: f"https://evil.example/{t}",
@@ -320,8 +498,9 @@ class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
         }
         for name, builder in cases.items():
             with self.subTest(case=name):
-                row, captured, _dns_hosts, _result = self._run(builder)
-                self.assertEqual(len(captured), 1)
+                row, transport, _result = self._run(
+                    lambda d, t, u, b=builder: (302, b(d, t, u)))
+                self.assertEqual(len(transport.canary_destinations()), 1)
                 self.assertFalse(row["redirector_destination_owned"])
                 self.assertFalse(row["external_location"])
                 self.assertEqual(row["status"], "NOT_OBSERVED")
@@ -329,12 +508,12 @@ class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
                                  "REJECTED_UNSAFE_DESTINATION")
                 self.assertEqual(row["callback_token_sha256"], "")
                 self.assertEqual(row["proof_status"], "NOT_PROVEN")
-                token = captured[0].rsplit("/", 1)[-1]
+                token = transport.canary_destinations()[0].rsplit("/", 1)[-1]
                 self.assertNotIn(token, repr(row))
 
     def test_non_redirect_status_with_location_is_not_a_signal(self):
-        row, _captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: destination, status=200)
+        row, _transport, _result = self._run(
+            lambda destination, token, target: (200, destination))
         self.assertFalse(row["redirector_destination_owned"])
         self.assertFalse(row["external_location"])
         self.assertEqual(row["status"], "NOT_OBSERVED")
@@ -342,32 +521,49 @@ class OpenRedirectCanaryIntegrationTests(unittest.TestCase):
                          "REJECTED_UNSAFE_DESTINATION")
 
     def test_redirect_loop_is_not_followed(self):
-        row, captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: url)
-        # Exactly one bounded request for the canary; no follow-up
-        # requests chasing the self-referential Location.
-        self.assertEqual(len(captured), 1)
+        row, transport, _result = self._run(
+            lambda destination, token, target: (302, target))
+        self.assertEqual(len(transport.canary_destinations()), 1)
         self.assertFalse(row["redirects_followed"])
         self.assertFalse(row["redirector_destination_owned"])
         self.assertEqual(row["location_validation_status"],
                          "REJECTED_UNSAFE_DESTINATION")
 
-    def test_transport_failure_is_inconclusive(self):
-        row, captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: destination,
-            transport_failure=True)
-        self.assertEqual(len(captured), 1)
+    def test_malformed_canary_response_is_inconclusive(self):
+        row, transport, _result = self._run(
+            lambda destination, token, target: "GARBAGE")
+        self.assertEqual(len(transport.canary_destinations()), 1)
         self.assertEqual(row["location_validation_status"],
                          "INCONCLUSIVE_NETWORK_FAILURE")
         self.assertEqual(row["status"], "NOT_OBSERVED")
         self.assertFalse(row["redirector_destination_owned"])
         self.assertEqual(row["callback_token_sha256"], "")
 
+    def test_dropped_canary_response_is_inconclusive(self):
+        row, transport, _result = self._run(
+            lambda destination, token, target: "DROP")
+        self.assertEqual(len(transport.canary_destinations()), 1)
+        self.assertEqual(row["location_validation_status"],
+                         "INCONCLUSIVE_NETWORK_FAILURE")
+        self.assertEqual(row["status"], "NOT_OBSERVED")
+        self.assertFalse(row["redirector_destination_owned"])
+
     def test_no_location_is_not_observed(self):
-        row, _captured, _dns_hosts, _result = self._run(
-            lambda destination, token, url: None)
+        row, _transport, _result = self._run(
+            lambda destination, token, target: (302, None))
         self.assertEqual(row["location_validation_status"], "NOT_OBSERVED")
         self.assertEqual(row["status"], "NOT_OBSERVED")
+
+    def test_private_target_dns_fails_closed_without_connecting(self):
+        row, transport, _result = self._run(
+            lambda destination, token, target: (302, destination),
+            target_ip="10.0.0.4")
+        self.assertEqual(transport.connections, [])
+        self.assertEqual(transport.canary_destinations(), [])
+        self.assertEqual(row["location_validation_status"],
+                         "INCONCLUSIVE_NETWORK_FAILURE")
+        self.assertEqual(row["status"], "NOT_OBSERVED")
+        self.assertFalse(row["redirector_destination_owned"])
 
 
 if __name__ == "__main__":
