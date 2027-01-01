@@ -555,6 +555,49 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=5)
 
+    def test_terminate_signals_only_verified_browser_pids(self):
+        # Deterministic logic test (runs everywhere): only pids whose comm
+        # verifies as browser-tree are signalled; a recycled/non-browser pid
+        # and an already-dead pid are never touched.
+        comms = {101: "headless_shell", 102: "chrome", 103: "node",
+                 104: "python3", 105: None}
+        signalled = []
+
+        def fake_kill(pid, sig):
+            signalled.append((pid, sig))
+            comms[pid] = None
+
+        with patch("hunter350.browser._process_comm",
+                   side_effect=lambda pid: comms.get(pid)), \
+             patch("hunter350.browser.os.kill", side_effect=fake_kill):
+            outcome = browser._terminate_browser_processes(
+                [101, 102, 103, 104, 105], timeout_seconds=0.2)
+        self.assertEqual(outcome["targets"], 3)
+        self.assertEqual(outcome["terminated"], 3)
+        self.assertEqual(outcome["remaining"], 0)
+        self.assertEqual({pid for pid, _sig in signalled}, {101, 102, 103})
+
+    def test_reap_terminates_only_post_baseline_pids_deterministic(self):
+        comms = {201: "headless_shell", 202: "headless_shell", 203: "node"}
+        live = set(comms)
+        signalled = []
+
+        def fake_kill(pid, sig):
+            signalled.append(pid)
+            comms.pop(pid, None)
+            live.discard(pid)
+
+        with patch("hunter350.browser._browser_tree_pids",
+                   side_effect=lambda: set(live)), \
+             patch("hunter350.browser._process_comm",
+                   side_effect=lambda pid: comms.get(pid)), \
+             patch("hunter350.browser.os.kill", side_effect=fake_kill):
+            outcome = browser._reap_browser_tree({201})
+        self.assertEqual(outcome["orphans_before"], 2)
+        self.assertEqual(outcome["orphans_after"], 0)
+        self.assertNotIn(201, signalled)
+        self.assertEqual(sorted(signalled), [202, 203])
+
     _spawned: ClassVar[list] = []
 
     def _spawn_named(self, name):
@@ -564,12 +607,22 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
         target.chmod(0o755)
         proc = subprocess.Popen([str(target), "30"])
         self._spawned.append(proc)
-        # Popen returns before exec settles the comm name; poll briefly.
+        # Popen returns before exec settles the comm name; poll briefly. If
+        # the kernel environment never publishes the expected comm (observed
+        # on some CI runners), skip rather than fail: the deterministic
+        # tests above cover the logic; these cover real signal delivery.
         import time as _time
 
-        deadline = _time.monotonic() + 2.0
+        deadline = _time.monotonic() + 5.0
         while _time.monotonic() < deadline and browser._process_comm(proc.pid) != name:
             _time.sleep(0.02)
+        actual = browser._process_comm(proc.pid)
+        if actual != name:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise unittest.SkipTest(
+                f"spawned process comm did not settle to {name!r} (got {actual!r}); "
+                "real-process impersonation unavailable in this environment")
         return proc
 
 
