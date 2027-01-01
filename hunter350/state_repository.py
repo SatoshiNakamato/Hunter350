@@ -20,8 +20,10 @@ from .safe_http import safe_https_opener
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_DOCUMENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
+_MAX_DOCUMENT_BYTES = 256 * 1024
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
@@ -31,6 +33,10 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class StateRepositoryError(RuntimeError):
     """Raised when remote state cannot be safely read or written."""
+
+
+class StateConflictError(StateRepositoryError):
+    """The stored revision changed since the caller's last read (CAS conflict)."""
 
 
 @dataclass(frozen=True)
@@ -119,7 +125,7 @@ class GitHubEncryptedStateStore:
         if status == 404 and method == "GET":
             return None
         if status in (409, 422):
-            raise StateRepositoryError(
+            raise StateConflictError(
                 "State repository rejected a conflicting write; reload before retrying."
             )
         if status not in (200, 201):
@@ -343,3 +349,81 @@ class GitHubEncryptedStateStore:
         if current is None:
             return None
         return self._load_manifest(current)
+
+    def _document_path(self, name) -> str:
+        if not isinstance(name, str) or not _DOCUMENT_NAME_RE.fullmatch(name):
+            raise StateRepositoryError("Invalid encrypted state document name.")
+        return "state/docs/" + name + ".json.enc"
+
+    def _decrypt_document(self, ciphertext: bytes) -> dict:
+        try:
+            raw = self._fernet.decrypt(ciphertext)
+        except InvalidToken:
+            raise StateRepositoryError(
+                "Encrypted state document authentication failed."
+            ) from None
+        if not raw or len(raw) > _MAX_DOCUMENT_BYTES:
+            raise StateRepositoryError("Encrypted state document exceeds its size limit.")
+        try:
+            document = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise StateRepositoryError("Encrypted state document is malformed.") from exc
+        if not isinstance(document, dict):
+            raise StateRepositoryError("Encrypted state document is malformed.")
+        return document
+
+    def read_document(self, name: str):
+        """Read one encrypted JSON document and its blob revision.
+
+        Returns ``(document, blob_sha)`` or ``(None, None)`` when absent.
+        The revision is the compare-and-swap handle for ``write_document``.
+        """
+        path = self._document_path(name)
+        self._ensure_private_repository()
+        stored = self._read_file(path)
+        if stored is None:
+            return None, None
+        return self._decrypt_document(stored[0]), stored[1]
+
+    def write_document(self, name: str, document: dict, *,
+                       expected_sha: str | None = None) -> str:
+        """Create or compare-and-swap one encrypted JSON document.
+
+        With ``expected_sha=None`` the document must not already exist.
+        With a revision from ``read_document`` the write succeeds only if
+        that revision is still current; otherwise ``StateConflictError``
+        is raised and nothing is overwritten. The committed document is
+        read back and authenticated before the new revision is returned.
+        """
+        path = self._document_path(name)
+        if not isinstance(document, dict):
+            raise StateRepositoryError("Encrypted state document must be a JSON object.")
+        try:
+            raw = json.dumps(document, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise StateRepositoryError(
+                "Encrypted state document is not JSON serializable."
+            ) from exc
+        if not raw or len(raw) > _MAX_DOCUMENT_BYTES:
+            raise StateRepositoryError("Encrypted state document exceeds its size limit.")
+        self._ensure_private_repository()
+        ciphertext = self._fernet.encrypt(raw)
+        payload = {
+            "message": "Write encrypted state document " + name,
+            "content": base64.b64encode(ciphertext).decode("ascii"),
+            "branch": self.branch,
+        }
+        if expected_sha:
+            payload["sha"] = expected_sha
+        self._request("PUT", path, payload)
+        stored = self._read_file(path)
+        if stored is None:
+            raise StateRepositoryError(
+                "Encrypted state document read-back is missing after publication."
+            )
+        if self._decrypt_document(stored[0]) != document:
+            raise StateRepositoryError(
+                "Encrypted state document read-back does not match the committed document."
+            )
+        return stored[1]

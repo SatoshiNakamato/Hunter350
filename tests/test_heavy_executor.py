@@ -353,5 +353,33 @@ class HeavyExecutorTests(TestCase):
         with self.assertRaises(heavy.HeavyExecutorError):
             heavy.dispatch_nuclei_job("wickr",rows,start_offset=0,target_digest="a"*64,scan_digest="b"*64)
 
+class HeavyExecutorCliRoutingTests(TestCase):
+    """The --heavy-executor CLI flag must reach the executor, not discovery."""
+
+    def test_heavy_executor_flag_executes_request_not_discovery(self):
+        from hunter350.__main__ import main as cli_main
+
+        with mock.patch.object(heavy, "execute_nuclei_request",
+                               return_value=0) as execute, \
+                mock.patch("hunter350.__main__.run_discovery") as discovery, \
+                mock.patch("sys.argv", ["hunter350", "--heavy-executor", "/tmp/request.json"]):
+            with self.assertRaises(SystemExit) as raised:
+                cli_main()
+        self.assertEqual(raised.exception.code, 0)
+        execute.assert_called_once_with("/tmp/request.json")
+        discovery.assert_not_called()
+
+    def test_heavy_executor_blocked_error_exits_without_leaking_detail(self):
+        from hunter350.__main__ import main as cli_main
+
+        with mock.patch.object(heavy, "execute_nuclei_request",
+                               side_effect=heavy.HeavyExecutorError("secret-token-123")), \
+                mock.patch("sys.argv", ["hunter350", "--heavy-executor", "/tmp/request.json"]):
+            with self.assertRaises(SystemExit) as raised:
+                cli_main()
+        self.assertNotIn("secret-token-123", str(raised.exception))
+        self.assertIn("HeavyExecutorError", str(raised.exception))
+
+
 if __name__ == "__main__":
     main()

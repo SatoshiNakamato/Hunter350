@@ -1,0 +1,223 @@
+"""Tests for the lease-safe remote job coordinator on the canonical store."""
+import hashlib
+import unittest
+
+from cryptography.fernet import Fernet
+
+from hunter350.job_protocol import JobManifest
+from hunter350.remote_job_coordinator import (
+    LeaseConflict,
+    RemoteJobCoordinator,
+)
+from hunter350.state_repository import (
+    GitHubEncryptedStateStore,
+    StateConflictError,
+)
+from tests.test_state_repository import FakeGitHub
+
+
+def _manifest(job_id: str, idempotency_key: str | None = None) -> JobManifest:
+    job_id = job_id.zfill(64) if job_id.isdigit() else hashlib.sha256(
+        job_id.encode()).hexdigest()
+    return JobManifest(
+        job_id=job_id,
+        idempotency_key=idempotency_key or job_id,
+        adapter="nuclei.scan",
+        adapter_version="1",
+        program_handle="wickr",
+        policy_digest="a" * 64,
+        scope_digest="b" * 64,
+        targets=({"url": "https://example.com/", "scope_reference": "doc-1"},),
+        input_digest="c" * 64,
+    )
+
+
+class RemoteJobCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeGitHub()
+        self.key = Fernet.generate_key().decode()
+        self.store = GitHubEncryptedStateStore(
+            repository="owner/private-state",
+            token="test-token",
+            encryption_key=self.key,
+            transport=self.fake,
+        )
+        self.coordinator = RemoteJobCoordinator(self.store)
+
+    def test_enqueue_is_idempotent_by_key(self):
+        manifest = _manifest("job-one")
+        first = self.coordinator.enqueue(manifest)
+        second = self.coordinator.enqueue(manifest)
+        self.assertEqual(first["status"], "ENQUEUED")
+        self.assertEqual(second["status"], "DUPLICATE")
+        self.assertEqual(second["job"]["job_id"], first["job"]["job_id"])
+        self.assertEqual(len(self.coordinator._load()[0]["jobs"]), 1)
+
+    def test_enqueue_never_stores_plaintext_manifest(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        for path, (content, _sha) in self.fake.files.items():
+            if path.startswith("state/objects/"):
+                self.assertNotIn(b"example.com", content)
+            if path.endswith(".json.enc"):
+                self.assertNotIn(b"example.com", content)
+
+    def test_single_active_slot_and_fencing(self):
+        first, second = _manifest("job-one"), _manifest("job-two")
+        self.coordinator.enqueue(first)
+        self.coordinator.enqueue(second)
+        claimed = self.coordinator.claim_next("owner-a", now=1000)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["job_id"], first.job_id)
+        # Single slot: no second claim while the first lease is live.
+        self.assertIsNone(self.coordinator.claim_next("owner-b", now=1000))
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.claim_job(second.job_id, "owner-b", now=1000)
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self.key, transport=self.fake)
+        other = RemoteJobCoordinator(store)
+        with self.assertRaises(LeaseConflict):
+            other.claim_job(first.job_id, "owner-b", now=1000)
+        claimed_first = self.coordinator.get_job(first.job_id)
+        with self.assertRaises(LeaseConflict):
+            other.finish(first.job_id, "owner-b", int(claimed_first["fencing_token"]),
+                         result_object_id="a" * 64, now=1000)
+
+    def test_lease_expiry_reclaim_and_fencing(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000,
+                                               lease_seconds=60)
+        expired_token = claimed["fencing_token"]
+        self.assertEqual(
+            self.coordinator.expire_stale(now=1000 + 61),
+            [self.coordinator.get_job(manifest.job_id)])
+        reclaimed = self.coordinator.claim_next("owner-b", now=1000 + 61 + 120)
+        self.assertEqual(reclaimed["fencing_token"], expired_token + 1)
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.finish(
+                manifest.job_id, "owner-a", expired_token,
+                result_object_id="a" * 64, now=2000)
+        committed = self.coordinator.finish(
+            manifest.job_id, "owner-b", reclaimed["fencing_token"],
+            result_object_id="a" * 64, now=2000)
+        self.assertEqual(committed["state"], "COMMITTED")
+
+    def test_dispatch_deadline_reclaims_stuck_job(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000,
+                                               lease_seconds=300)
+        dispatched = self.coordinator.mark_dispatched(
+            manifest.job_id, "owner-a", claimed["fencing_token"],
+            run_ref="radio-backbone", now=1000)
+        self.assertGreater(dispatched["deadline_epoch"], 1000)
+        self.assertEqual(self.coordinator.expire_stale(now=1000 + 60), [])
+        self.assertEqual(self.coordinator.expire_stale(now=1000 + 10_000),
+                         [self.coordinator.get_job(manifest.job_id)])
+        job = self.coordinator.get_job(manifest.job_id)
+        self.assertEqual(job["state"], "PENDING")
+        self.assertEqual(job["run_ref"], "")
+
+    def test_claim_attempt_budget_terminates_job(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        now = 1000.0
+        for _ in range(5):
+            claimed = self.coordinator.claim_next("owner", now=now,
+                                                   lease_seconds=60)
+            self.assertIsNotNone(claimed)
+            self.coordinator.expire_stale(now=now + 61)
+            # Jump past the bounded retry backoff (max 3600s).
+            now += 61 + 4000
+        job = self.coordinator.get_job(manifest.job_id)
+        self.assertEqual(job["state"], "FAILED_FINAL")
+        self.assertIsNone(self.coordinator.claim_next("owner", now=now + 10_000))
+
+    def test_retry_backoff_respected(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000,
+                                               lease_seconds=60)
+        released = self.coordinator.release_for_retry(
+            manifest.job_id, "owner-a", claimed["fencing_token"],
+            delay_seconds=600, now=1000)
+        self.assertEqual(released["state"], "PENDING")
+        self.assertIsNone(self.coordinator.claim_next("owner-b", now=1599))
+        self.assertIsNotNone(self.coordinator.claim_next("owner-b", now=1601))
+
+    def test_finish_idempotent_and_conflicting_result_rejected(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000)
+        first = self.coordinator.finish(
+            manifest.job_id, "owner-a", claimed["fencing_token"],
+            result_object_id="a" * 64, now=1000)
+        replay = self.coordinator.finish(
+            manifest.job_id, "owner-a", claimed["fencing_token"],
+            result_object_id="a" * 64, now=1000)
+        self.assertEqual(first, replay)
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.finish(
+                manifest.job_id, "owner-a", claimed["fencing_token"],
+                result_object_id="b" * 64, now=1000)
+
+    def test_renew_lease_fence(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000,
+                                               lease_seconds=60)
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.renew_lease(
+                manifest.job_id, "owner-b", claimed["fencing_token"], now=1000)
+        renewed = self.coordinator.renew_lease(
+            manifest.job_id, "owner-a", claimed["fencing_token"], now=1030,
+            lease_seconds=120)
+        self.assertEqual(renewed["lease_until"], 1150)
+
+    def test_cas_conflict_retries_and_recovers(self):
+        manifest = _manifest("job-one")
+        original = self.store.write_document
+
+        def conflicting(*args, **kwargs):
+            raise StateConflictError("simulated")
+
+        self.store.write_document = conflicting  # type: ignore[method-assign]
+        with self.assertRaisesRegex(Exception, "changed repeatedly"):
+            self.coordinator.enqueue(manifest)
+        self.store.write_document = original  # type: ignore[method-assign]
+        result = self.coordinator.enqueue(manifest)
+        self.assertEqual(result["status"], "ENQUEUED")
+
+    def test_corrupt_queue_document_fails_closed(self):
+        path = "state/docs/remote-jobs.json.enc"
+        self.coordinator.enqueue(_manifest("job-one"))
+        content, sha = self.fake.files[path]
+        self.fake.files[path] = (b"not-fernet", sha)
+        with self.assertRaisesRegex(Exception, "James|Remote job queue"):
+            self.coordinator.get_job("x" * 64)
+        self.fake.files[path] = (content, sha)
+        _ciphertext, ciphertext_sha = self.fake.files[path]
+        forged = b"{}"
+        self.fake.files[path] = (forged, ciphertext_sha)
+        with self.assertRaisesRegex(Exception, "Remote job queue"):
+            self.coordinator.get_job("x" * 64)
+
+    def test_declared_but_unimplemented_adapters_fail_closed(self):
+        manifest = JobManifest(
+            job_id="d" * 64, idempotency_key="d" * 64,
+            adapter="browser.recon_scoped", adapter_version="1",
+            program_handle="wickr", policy_digest="a" * 64,
+            scope_digest="b" * 64,
+            targets=({"url": "https://example.com/", "scope_reference": "doc-1"},),
+            input_digest="c" * 64,
+        )
+        with self.assertRaisesRegex(Exception, "implemented"):
+            manifest.validate()
+        with self.assertRaisesRegex(Exception, "validation"):
+            self.coordinator.enqueue(manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,6 +11,7 @@ from cryptography.fernet import Fernet
 from hunter350.research_state_sync import decode_remote_snapshot, save_remote_snapshot
 from hunter350.state_repository import (
     GitHubEncryptedStateStore,
+    StateConflictError,
     StateRepositoryError,
     _NoRedirect,
 )
@@ -40,7 +41,7 @@ class FakeGitHub:
         old = self.files.get(path)
         if path.startswith("state/objects/") and old:
             return 422, b"{}"
-        if path == "state/manifest.json" and (
+        if not path.startswith("state/objects/") and (
             (old and payload.get("sha") != old[1]) or (not old and payload.get("sha"))
         ):
             return 409, b"{}"
@@ -345,6 +346,56 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store.save(b"")
         with self.assertRaises(ValueError):
             self.store.save(b"x" * (700 * 1024 + 1))
+
+    def test_document_round_trip_and_cas_update(self):
+        document, sha = self.store.read_document("remote-jobs")
+        self.assertEqual((document, sha), (None, None))
+        sha1 = self.store.write_document("remote-jobs", {"sequence": 1, "jobs": []})
+        document, sha = self.store.read_document("remote-jobs")
+        self.assertEqual(document, {"sequence": 1, "jobs": []})
+        self.assertEqual(sha, sha1)
+        # Stored bytes are ciphertext only.
+        stored_ciphertext, _sha = self.fake.files["state/docs/remote-jobs.json.enc"]
+        self.assertNotIn(b"sequence", stored_ciphertext)
+        sha2 = self.store.write_document(
+            "remote-jobs", {"sequence": 2, "jobs": []}, expected_sha=sha1)
+        self.assertNotEqual(sha2, sha1)
+        document, _sha = self.store.read_document("remote-jobs")
+        self.assertEqual(document["sequence"], 2)
+
+    def test_document_stale_revision_and_create_conflict(self):
+        self.store.write_document("remote-jobs", {"sequence": 1})
+        with self.assertRaises(StateConflictError):
+            self.store.write_document(
+                "remote-jobs", {"sequence": 99}, expected_sha="stale-sha")
+        with self.assertRaises(StateConflictError):
+            self.store.write_document("remote-jobs", {"sequence": 99})
+        document, _sha = self.store.read_document("remote-jobs")
+        self.assertEqual(document, {"sequence": 1})
+
+    def test_document_wrong_key_and_tampering_rejected(self):
+        self.store.write_document("remote-jobs", {"sequence": 1})
+        wrong_key_store = GitHubEncryptedStateStore(
+            repository="owner/private-state",
+            token="test-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=self.fake,
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "authentication failed"):
+            wrong_key_store.read_document("remote-jobs")
+        path = "state/docs/remote-jobs.json.enc"
+        ciphertext, sha = self.fake.files[path]
+        self.fake.files[path] = (ciphertext[:-1] + bytes([ciphertext[-1] ^ 1]), sha)
+        with self.assertRaisesRegex(StateRepositoryError, "authentication failed"):
+            self.store.read_document("remote-jobs")
+
+    def test_document_name_and_size_bounds(self):
+        for name in ("", "../escape", "Upper", "a/b", "x" * 65):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(StateRepositoryError, "Invalid"):
+                    self.store.read_document(name)
+        with self.assertRaisesRegex(StateRepositoryError, "size limit"):
+            self.store.write_document("remote-jobs", {"blob": "x" * (256 * 1024)})
 
 
 if __name__ == "__main__":

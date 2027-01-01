@@ -1,0 +1,398 @@
+"""Lease-safe, single-slot remote job coordinator on the canonical store.
+
+Reconciled from the PR #268 blueprint: the queue document lives in the
+existing encrypted ``GitHubEncryptedStateStore`` (dedicated
+``HUNTER350_STATE_ENCRYPTION_KEY``) via its document compare-and-swap
+API — PR #268's duplicate store (which used the heavy-result key and raw
+``urllib``) is intentionally not reused. One active lease/dispatch is
+allowed at a time, matching the single-concurrency GitHub Actions
+executor; expired leases and missed dispatch deadlines are reclaimed
+with bounded attempts and retry backoff so no job is lost or stuck.
+"""
+from __future__ import annotations
+
+import copy
+import time
+from typing import Any
+
+from .job_protocol import JobManifest, JobProtocolError
+from .state_repository import (
+    GitHubEncryptedStateStore,
+    StateConflictError,
+    StateRepositoryError,
+)
+
+QUEUE_DOCUMENT = "remote-jobs"
+MAX_QUEUE_ITEMS = 500
+MAX_CAS_RETRIES = 4
+MAX_CLAIMS = 5
+DEFAULT_LEASE_SECONDS = 900
+DISPATCH_GRACE_SECONDS = 600
+
+_JOB_STATES = {"PENDING", "LEASED", "DISPATCHED", "COMMITTED", "FAILED_FINAL"}
+
+
+class JobQueueError(RuntimeError):
+    """Safe queue or lease protocol failure."""
+
+
+class LeaseConflict(JobQueueError):
+    """A stale owner or fencing token attempted to mutate a job."""
+
+
+def _retry_backoff_seconds(claim_attempts: int) -> int:
+    return min(3600, 60 * (2 ** min(max(claim_attempts, 1), 6)))
+
+
+class RemoteJobCoordinator:
+    """Durable queue over one encrypted CAS document in the state store."""
+
+    def __init__(self, store: GitHubEncryptedStateStore):
+        self._store = store
+
+    @property
+    def store(self) -> GitHubEncryptedStateStore:
+        return self._store
+
+    # -- document plumbing -------------------------------------------------
+    def _load(self) -> tuple[dict[str, Any], str | None]:
+        try:
+            document, revision = self._store.read_document(QUEUE_DOCUMENT)
+        except StateRepositoryError as exc:
+            raise JobQueueError(
+                "Remote job queue could not be read.") from exc
+        if document is None:
+            return {"schema_version": 1, "sequence": 0, "jobs": []}, None
+        jobs = document.get("jobs")
+        if (document.get("schema_version") != 1 or not isinstance(jobs, list)
+                or len(jobs) > MAX_QUEUE_ITEMS
+                or any(not isinstance(row, dict)
+                       or row.get("state") not in _JOB_STATES
+                       or not isinstance(row.get("job_id"), str)
+                       for row in jobs)):
+            raise JobQueueError("Remote job queue manifest is malformed.")
+        return document, revision
+
+    def _commit(self, document: dict[str, Any], revision: str | None) -> str:
+        document["sequence"] = int(document.get("sequence", 0)) + 1
+        try:
+            return self._store.write_document(
+                QUEUE_DOCUMENT, document, expected_sha=revision)
+        except StateConflictError:
+            raise
+        except StateRepositoryError as exc:
+            raise JobQueueError(
+                "Remote job queue could not be written.") from exc
+
+    @staticmethod
+    def _find(jobs: list[dict], job_id: str) -> dict | None:
+        return next((row for row in jobs if row.get("job_id") == job_id), None)
+
+    @staticmethod
+    def _check_lease(row: dict | None, owner: str, fencing_token: int,
+                     current_time: float, allowed: tuple[str, ...]) -> dict:
+        if (row is None or row.get("state") not in allowed
+                or row.get("lease_owner") != owner
+                or row.get("fencing_token") != fencing_token
+                or float(row.get("lease_until", 0) or 0) <= current_time):
+            raise LeaseConflict("Lease owner or fencing token is stale.")
+        return row
+
+    # -- queue operations --------------------------------------------------
+    def enqueue(self, manifest: JobManifest) -> dict:
+        """Insert one typed job; a repeated idempotency key returns the row."""
+        try:
+            manifest.validate()
+        except JobProtocolError as exc:
+            raise JobQueueError("Remote job manifest failed validation.") from exc
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            rows = current["jobs"]
+            existing = next(
+                (row for row in rows
+                 if row.get("idempotency_key") == manifest.idempotency_key),
+                None,
+            )
+            if existing is not None:
+                return {"status": "DUPLICATE", "job": copy.deepcopy(existing)}
+            if len(rows) >= MAX_QUEUE_ITEMS:
+                raise JobQueueError("Remote job queue is full.")
+            try:
+                object_id = self._store.put_object(manifest.to_bytes())
+            except StateRepositoryError as exc:
+                raise JobQueueError(
+                    "Job manifest object could not be stored.") from exc
+            row = {
+                "job_id": manifest.job_id,
+                "idempotency_key": manifest.idempotency_key,
+                "manifest_object_id": object_id,
+                "adapter": manifest.adapter,
+                "program_handle": manifest.program_handle,
+                "state": "PENDING",
+                "attempt": manifest.attempt,
+                "claim_attempts": 0,
+                "created_epoch": time.time(),
+                "not_before_epoch": 0,
+                "lease_owner": "",
+                "lease_until": 0,
+                "fencing_token": 0,
+                "dispatched_epoch": 0,
+                "deadline_epoch": 0,
+                "run_ref": "",
+                "result_object_id": "",
+                "timeout_seconds": manifest.timeout_seconds,
+            }
+            rows.append(row)
+            try:
+                self._commit(current, revision)
+                return {"status": "ENQUEUED", "job": copy.deepcopy(row)}
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; enqueue deferred.")
+
+    def get_job(self, job_id: str) -> dict | None:
+        current, _revision = self._load()
+        row = self._find(current["jobs"], job_id)
+        return copy.deepcopy(row) if row is not None else None
+
+    def find_by_idempotency_key(self, idempotency_key: str) -> dict | None:
+        current, _revision = self._load()
+        row = next((item for item in current["jobs"]
+                    if item.get("idempotency_key") == idempotency_key), None)
+        return copy.deepcopy(row) if row is not None else None
+
+    def manifest_for_row(self, row: dict) -> JobManifest:
+        try:
+            raw = self._store.get_object(str(row.get("manifest_object_id") or ""))
+            return JobManifest.from_bytes(raw)
+        except (StateRepositoryError, JobProtocolError) as exc:
+            raise JobQueueError("Stored job manifest could not be loaded.") from exc
+
+    def claim_job(self, job_id: str, owner: str, *,
+                  now: float | None = None,
+                  lease_seconds: int = DEFAULT_LEASE_SECONDS) -> dict:
+        """Claim one specific pending job with a fresh fencing token."""
+        self._validate_owner(owner)
+        current_time = time.time() if now is None else float(now)
+        duration = max(30, min(int(lease_seconds), 3_600))
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            row = self._find(current["jobs"], job_id)
+            if row is None:
+                raise JobQueueError("Job does not exist.")
+            if row.get("state") != "PENDING":
+                raise LeaseConflict("Job is not pending.")
+            if float(row.get("not_before_epoch", 0) or 0) > current_time:
+                raise LeaseConflict("Job retry backoff has not elapsed.")
+            active = next(
+                (other for other in current["jobs"]
+                 if other is not row
+                 and other.get("state") in {"LEASED", "DISPATCHED"}
+                 and float(other.get("lease_until", 0) or 0) > current_time),
+                None,
+            )
+            if active is not None:
+                raise LeaseConflict("Another job holds the single active slot.")
+            row["state"] = "LEASED"
+            row["lease_owner"] = owner
+            row["lease_until"] = current_time + duration
+            row["fencing_token"] = int(row.get("fencing_token", 0)) + 1
+            row["claim_attempts"] = int(row.get("claim_attempts", 0)) + 1
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(row)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; claim deferred.")
+
+    def claim_next(self, owner: str, *, now: float | None = None,
+                   lease_seconds: int = DEFAULT_LEASE_SECONDS) -> dict | None:
+        """Claim the oldest eligible pending job (single active slot)."""
+        self._validate_owner(owner)
+        current_time = time.time() if now is None else float(now)
+        duration = max(30, min(int(lease_seconds), 3_600))
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            rows = current["jobs"]
+            active = next(
+                (row for row in rows
+                 if row.get("state") in {"LEASED", "DISPATCHED"}
+                 and float(row.get("lease_until", 0) or 0) > current_time),
+                None,
+            )
+            if active is not None:
+                return None
+            candidate = next(
+                (row for row in rows
+                 if (row.get("state") == "PENDING"
+                     and float(row.get("not_before_epoch", 0) or 0) <= current_time)
+                 or (row.get("state") == "LEASED"
+                     and float(row.get("lease_until", 0) or 0) <= current_time)),
+                None,
+            )
+            if candidate is None:
+                return None
+            candidate["state"] = "LEASED"
+            candidate["lease_owner"] = owner
+            candidate["lease_until"] = current_time + duration
+            candidate["fencing_token"] = int(candidate.get("fencing_token", 0)) + 1
+            candidate["claim_attempts"] = int(candidate.get("claim_attempts", 0)) + 1
+            candidate["dispatched_epoch"] = 0
+            candidate["deadline_epoch"] = 0
+            candidate["run_ref"] = ""
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(candidate)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; claim deferred.")
+
+    def renew_lease(self, job_id: str, owner: str, fencing_token: int, *,
+                    now: float | None = None,
+                    lease_seconds: int = DEFAULT_LEASE_SECONDS) -> dict:
+        """Renew only the current, unexpired lease holder."""
+        current_time = time.time() if now is None else float(now)
+        duration = max(30, min(int(lease_seconds), 3_600))
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            row = self._check_lease(
+                self._find(current["jobs"], job_id), owner, fencing_token,
+                current_time, ("LEASED",))
+            row["lease_until"] = current_time + duration
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(row)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; lease renewal deferred.")
+
+    def mark_dispatched(self, job_id: str, owner: str, fencing_token: int, *,
+                        run_ref: str, now: float | None = None) -> dict:
+        """Record the external run reference under the active lease.
+
+        The dispatch deadline is the job timeout plus a bounded grace
+        window; ``expire_stale`` reclaims jobs that pass it, so a lost
+        or stuck remote run cannot block the queue forever.
+        """
+        if not isinstance(run_ref, str) or not run_ref or len(run_ref) > 120 \
+                or any(ord(char) <= 32 or ord(char) == 127 for char in run_ref):
+            raise JobQueueError("External run reference is invalid.")
+        current_time = time.time() if now is None else float(now)
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            row = self._check_lease(
+                self._find(current["jobs"], job_id), owner, fencing_token,
+                current_time, ("LEASED",))
+            timeout = int(row.get("timeout_seconds") or DEFAULT_LEASE_SECONDS)
+            row["state"] = "DISPATCHED"
+            row["run_ref"] = run_ref
+            row["dispatched_epoch"] = current_time
+            row["deadline_epoch"] = current_time + timeout + DISPATCH_GRACE_SECONDS
+            row["lease_until"] = row["deadline_epoch"]
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(row)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; dispatch deferred.")
+
+    def finish(self, job_id: str, owner: str, fencing_token: int, *,
+               result_object_id: str, now: float | None = None) -> dict:
+        """Commit a verified result reference exactly once under the fence."""
+        if (not isinstance(result_object_id, str) or len(result_object_id) != 64
+                or any(c not in "0123456789abcdef" for c in result_object_id)):
+            raise JobQueueError("Result object reference is invalid.")
+        current_time = time.time() if now is None else float(now)
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            row = self._find(current["jobs"], job_id)
+            if row is not None and row.get("state") == "COMMITTED":
+                if row.get("result_object_id") == result_object_id:
+                    return copy.deepcopy(row)
+                raise LeaseConflict("A different result is already committed for this job.")
+            row = self._check_lease(row, owner, fencing_token, current_time,
+                                    ("LEASED", "DISPATCHED"))
+            row["state"] = "COMMITTED"
+            row["result_object_id"] = result_object_id
+            row["lease_owner"] = ""
+            row["lease_until"] = 0
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(row)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; result commit deferred.")
+
+    def release_for_retry(self, job_id: str, owner: str, fencing_token: int, *,
+                          delay_seconds: int = 0,
+                          now: float | None = None) -> dict:
+        """Release a failed lease to PENDING with bounded backoff."""
+        current_time = time.time() if now is None else float(now)
+        delay = max(0, min(int(delay_seconds), 86_400))
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            row = self._check_lease(
+                self._find(current["jobs"], job_id), owner, fencing_token,
+                current_time, ("LEASED", "DISPATCHED"))
+            self._reset_to_pending(row, current_time,
+                                   not_before=current_time + delay)
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(row)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; retry release deferred.")
+
+    def expire_stale(self, *, now: float | None = None) -> list[dict]:
+        """Reclaim expired leases and missed dispatch deadlines.
+
+        Expired jobs return to PENDING with retry backoff, or to
+        FAILED_FINAL once the bounded claim budget is exhausted.
+        """
+        current_time = time.time() if now is None else float(now)
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            expired = []
+            for row in current["jobs"]:
+                state = row.get("state")
+                if state == "LEASED" and float(row.get("lease_until", 0) or 0) <= current_time:
+                    expired.append(row)
+                elif state == "DISPATCHED" and float(
+                        row.get("deadline_epoch", 0) or 0) <= current_time:
+                    expired.append(row)
+            if not expired:
+                return []
+            for row in expired:
+                if int(row.get("claim_attempts", 0)) >= MAX_CLAIMS:
+                    row["state"] = "FAILED_FINAL"
+                    row["lease_owner"] = ""
+                    row["lease_until"] = 0
+                    row["run_ref"] = ""
+                else:
+                    self._reset_to_pending(
+                        row, current_time,
+                        not_before=current_time + _retry_backoff_seconds(
+                            int(row.get("claim_attempts", 0))))
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(expired)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; expiry deferred.")
+
+    @staticmethod
+    def _validate_owner(owner: Any) -> None:
+        if not isinstance(owner, str) or not owner or len(owner) > 80 \
+                or any(ord(char) < 33 or ord(char) == 127 for char in owner):
+            raise JobQueueError("Invalid coordinator identity.")
+
+    @staticmethod
+    def _reset_to_pending(row: dict, current_time: float, *,
+                          not_before: float) -> None:
+        row["state"] = "PENDING"
+        row["lease_owner"] = ""
+        row["lease_until"] = 0
+        row["dispatched_epoch"] = 0
+        row["deadline_epoch"] = 0
+        row["run_ref"] = ""
+        row["not_before_epoch"] = not_before
