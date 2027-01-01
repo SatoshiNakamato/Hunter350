@@ -1082,6 +1082,11 @@ class ResearchMemory:
             retry_at = entry.get("retry_at")
             if isinstance(retry_at, str):
                 row["retry_at"] = retry_at[:80]
+            if entry.get("resumed") is True:
+                # Resumed-after-processing marker: keep historical attempts,
+                # expire the deadline so restart replay cannot resurrect a
+                # stale RETRY_WAITING for a program that made progress.
+                row["retry_at"] = ""
             last_status = entry.get("last_status")
             if isinstance(last_status, str) and last_status:
                 row["last_status"] = last_status[:80]
@@ -1229,7 +1234,11 @@ class ResearchMemory:
             failure_stage=str(sanitized.get("stage") or ""),
             failure_error_class=str(sanitized.get("error_class") or ""),
             failure_exception_type=str(sanitized.get("exception_type") or ""),
-            failure_error_at=str(sanitized.get("error_at") or ""),
+            # Honest timestamps: when the sanitizer stripped error_at
+            # (unknown), record the journaling time instead of "" (surfaced
+            # upstream as failure_error_at=unknown) so operators can tell
+            # when this failure generation started.
+            failure_error_at=str(sanitized.get("error_at") or _now()),
             failure_http_status=sanitized.get("http_status"),
         )
         # Structured-log mirror of the same sanitized facts (best-effort):
@@ -1249,7 +1258,7 @@ class ResearchMemory:
                 "failure_error_class": str(sanitized.get("error_class") or ""),
                 "failure_exception_type": str(
                     sanitized.get("exception_type") or ""),
-                "failure_error_at": str(sanitized.get("error_at") or ""),
+                "failure_error_at": str(sanitized.get("error_at") or _now()),
                 "failure_http_status": sanitized.get("http_status"),
             }))
         except Exception:  # noqa: BLE001 - diagnostics must never interrupt research
@@ -1259,6 +1268,7 @@ class ResearchMemory:
     def record_program(
         self, program: dict, status: str, scope_count: int = 0, *,
         preserve_failure_backoff: bool = False,
+        resume_failure_backoff: bool = False,
     ):
         handle = str(program.get("handle") or "")
         if not handle:
@@ -1274,12 +1284,29 @@ class ResearchMemory:
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
         }
-        if preserve_failure_backoff:
+        if preserve_failure_backoff or resume_failure_backoff:
             row["failure_attempts"] = _persisted_nonnegative_int(previous.get("failure_attempts", 0))
-            row["retry_at"] = str(previous.get("retry_at") or "")
             diagnostic = _sanitize_failure_diagnostic(previous.get("last_failure"))
             if diagnostic:
                 row["last_failure"] = diagnostic
+            if preserve_failure_backoff:
+                row["retry_at"] = str(previous.get("retry_at") or "")
+            # resume_failure_backoff keeps the attempts/last_failure history
+            # but expires retry_at: a genuinely PROCESSED, resumable cycle is
+            # progress, not a fresh failure, so it must not re-arm backoff.
+            # The historical attempts counter is retained (not hidden or
+            # rewritten to zero); it only resets on a fully complete cycle.
+            # Journal the expiry (NOT a cleared marker, which would zero the
+            # attempts) so restart replay cannot resurrect the stale retry.
+            if resume_failure_backoff and not preserve_failure_backoff:
+                self._append_failure_journal({
+                    "handle": handle,
+                    "failure_attempts": row["failure_attempts"],
+                    "retry_at": "",
+                    "last_status": row["last_status"],
+                    "last_failure": row.get("last_failure"),
+                    "resumed": True,
+                })
         else:
             # Clearing the backoff in state must also clear the journal, or
             # replay on the next load would resurrect the stale retry.

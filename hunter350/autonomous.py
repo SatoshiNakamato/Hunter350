@@ -3370,13 +3370,17 @@ MAX_SCOPE_ASSETS_PER_CYCLE = 5
 
 
 def _program_outcome_failed(outcome: dict) -> bool:
-    """A research operation is successful only after complete or explicit no-finding coverage."""
-    coverage = outcome.get("coverage_status")
-    return (
-        outcome.get("status") != "PROCESSED"
-        or (coverage is not None and coverage != "IN_SCOPE_COVERAGE_COMPLETE")
-        or outcome.get("disposition") == "RESEARCH_INCOMPLETE_NO_CONCLUSION"
-    )
+    """True only when the cycle failed to produce resumable research progress.
+
+    A PROCESSED cycle -- even one whose coverage is still incomplete -- made
+    genuine progress (work cursors advanced, findings/bindings persisted);
+    treating it as a failure re-armed failure backoff every cycle and pinned
+    the program in RETRY_WAITING at attempt 1054 in production. Incompleteness
+    is reported honestly in the outcome/coverage fields and the cycle trail;
+    failure backoff is reserved for cycles that did not process (errors,
+    persistence failures, explicit error statuses).
+    """
+    return outcome.get("status") != "PROCESSED"
 
 
 def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
@@ -3735,26 +3739,10 @@ def _run_autonomous_hunt_impl() -> tuple[int, float | None]:
             outcome = _persist_research_failure_after_unwind(
                 memory, selected, outcome, sequence_number
             )
-        elif outcome.get("status") == "PROCESSED" and _program_outcome_failed(outcome):
-            retry = memory.record_failure(
-                selected, "IncompleteResearchCycle", base_delay_minutes=1,
-                max_delay_minutes=15,
-                diagnostic={
-                    "stage": "research_cycle",
-                    "error_class": "incomplete_research",
-                    "exception_type": "IncompleteResearchCycle",
-                    "detail": str(
-                        outcome.get("coverage_status") or outcome.get("disposition") or ""
-                    ),
-                    "error_at": str(outcome.get("error_at") or "unknown"),
-                },
-            )
-            try:
-                memory.save()
-            except Exception as exc:  # noqa: BLE001 - durable checkpoint remains authoritative
-                emit_log("program_retry_persistence_failed", exception_type=type(exc).__name__)
-            outcome = {**outcome, "status": "RETRY_SCHEDULED",
-                       "retry_after_minutes": retry["retry_after_minutes"]}
+        # NOTE: a PROCESSED cycle never reaches a failure branch above:
+        # resumable incomplete coverage is progress persisted via work
+        # cursors, so it neither increments failure_attempts nor re-arms
+        # retry_at. Genuine errors keep the RESEARCH_ERROR_PENDING path.
         outcomes.append(outcome)
         memory.append_cycle_event(
             "program_research_finished", handle=selected_handle,

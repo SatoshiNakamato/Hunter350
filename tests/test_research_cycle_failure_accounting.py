@@ -16,18 +16,25 @@ from hunter350.research_memory import ResearchMemory
 
 class ResearchCycleFailureAccountingTests(unittest.TestCase):
     def test_cycle_outcomes_distinguish_complete_incomplete_and_failed(self):
+        # Production fix (8994b1c deployment): a PROCESSED cycle is progress
+        # even when coverage is incomplete -- cursors advanced and findings
+        # persisted -- so it is NOT a failure for backoff purposes.
+        # Incompleteness stays visible via coverage_status/disposition.
+        # Only non-PROCESSED statuses count as failed outcomes.
         self.assertFalse(_program_outcome_failed({
             "status": "PROCESSED", "disposition": "NO_REPORTABLE_FINDING",
             "coverage_status": "IN_SCOPE_COVERAGE_COMPLETE",
         }))
-        self.assertTrue(_program_outcome_failed({
+        self.assertFalse(_program_outcome_failed({
             "status": "PROCESSED", "disposition": "EVIDENCE_BACKED_FINDING",
             "coverage_status": "IN_SCOPE_COVERAGE_INCOMPLETE",
         }))
-        self.assertTrue(_program_outcome_failed({
+        self.assertFalse(_program_outcome_failed({
             "status": "PROCESSED", "disposition": "RESEARCH_INCOMPLETE_NO_CONCLUSION",
         }))
         self.assertTrue(_program_outcome_failed({"status": "RETRY_SCHEDULED"}))
+        self.assertTrue(_program_outcome_failed(
+            {"status": "RESEARCH_ERROR_PENDING"}))
 
     def test_incomplete_cycle_preserves_failure_count_for_exponential_retry(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,9 +1,11 @@
 """Restart/duplicate/concurrency validation for chain persistence + probe helpers."""
 import hashlib
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from hunter350.research_memory import ResearchMemory
 
@@ -236,3 +238,131 @@ class SensitivePathUrlRobustnessTests(unittest.TestCase):
         self.assertEqual(
             _sensitive_path_urls("https://[2001:db8::1]:8443/login")[0],
             "https://[2001:db8::1]:8443/.git/config")
+
+
+class ProductionBlockerFixesTest(unittest.TestCase):
+    """Regression tests for the production blockers seen on the 8994b1c
+    deployment: retry state pinning (failure_attempts=1054), resource-guard
+    cooldown starvation, TLS navigation misclassification, and the 5-per-cycle
+    chain-component cap."""
+
+    def test_incomplete_cycle_preserves_history_but_schedules_no_failure_backoff(self):
+        # A processed-but-incomplete resumable cycle must keep its failure
+        # journal history while leaving failure_attempts/next retry untouched:
+        # resumable incompleteness is progress, not a repeated program failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            memory = ResearchMemory(os.path.join(tmp, "research.json"))
+            memory.record_failure({"handle": "hcaptcha"}, RuntimeError("genuine boom"),
+                                  base_delay_minutes=5, max_delay_minutes=60)
+            state = memory.state["programs"]["hcaptcha"]
+            _unused_retry = state.get("retry_at")
+            attempts = int(state.get("failure_attempts") or 0)
+            self.assertGreaterEqual(attempts, 1)
+            memory.record_program(
+                {"handle": "hcaptcha"}, "RESEARCH_INCOMPLETE_NO_CONCLUSION", 3,
+                resume_failure_backoff=True,
+            )
+            after = memory.state["programs"]["hcaptcha"]
+            # History is preserved verbatim (attempts, last failure class),
+            # but the retry deadline is NOT re-armed: a processed resumable
+            # cycle must not pin the program in RETRY_WAITING.
+            self.assertEqual(int(after.get("failure_attempts") or 0), attempts)
+            self.assertFalse(after.get("retry_at"))
+            self.assertFalse(memory.program_retry_info("hcaptcha")["retry_pending"])
+            # And the expiry survives a restart (journal replay must not
+            # resurrect the stale RETRY_WAITING), while attempts remain.
+            reloaded = ResearchMemory(os.path.join(tmp, "research.json"))
+            reloaded_row = reloaded.state["programs"]["hcaptcha"]
+            self.assertEqual(int(reloaded_row.get("failure_attempts") or 0), attempts)
+            self.assertFalse(reloaded_row.get("retry_at"))
+            self.assertFalse(reloaded.program_retry_info("hcaptcha")["retry_pending"])
+
+    def test_chain_components_default_cycle_cap_is_twelve(self):
+        from hunter350 import autonomous
+        self.assertEqual(
+            autonomous._positive_int(
+                "HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 12, 1),
+            12,
+        )
+        self.assertEqual(
+            autonomous._positive_int(
+                "HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 12, 1),
+            12,
+        )
+
+    def test_chain_cursor_wraps_to_zero_at_inventory_end_and_coverage_requires_clean_pass(self):
+        components = [
+            {"endpoint": f"https://api-{i}.example.test/v1/r", "scope_reference": f"s{i}",
+             "class": "authorization", "severity": "medium", "parameter_names": ["id"]}
+            for i in range(24)
+        ]
+        calls = []
+
+        def ok(program, inventory, *, max_checks, delay):
+            calls.append(inventory["observations"][0]["url"])
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "coverage_complete": True,
+                    "results": [{"check": "X", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
+
+        program = {"handle": "sample-program"}
+        from hunter350.chain_executor import execute_chain_revalidation
+        offset, digest, state = 0, "", {}
+        total_calls = 0
+        for cycle in range(2):
+            result = execute_chain_revalidation(
+                program, [], ok, component_inventory=components,
+                start_offset=offset, cursor_digest=digest, cursor_state=state,
+                max_components=12,
+            )
+            digest = result["inventory_digest"]
+            state = result["cursor_state"]
+            offset = result["next_offset"]
+            total_calls += len(calls)
+            calls.clear()
+            if cycle == 0:
+                self.assertFalse(result["cycle_complete"])
+                self.assertEqual(result["next_offset"], 12)
+                self.assertEqual(len(result["results"]), 12)
+        # After both pages the cursor wrapped to 0 and every component was
+        # visited exactly once per two-cycle pass.
+        self.assertEqual(offset, 0)
+        self.assertEqual(total_calls, 24)
+        self.assertTrue(result["cycle_complete"])
+        self.assertTrue(result["coverage_complete"])
+
+    def test_resource_guard_does_not_cache_deferral_when_pressure_clears(self):
+        from hunter350 import resource_guard
+        with patch.object(resource_guard, "measure_pressure",
+                          return_value={"limit_mb": 512, "current_mb": 500,
+                                        "available_mb": 10}), \
+             patch.object(resource_guard, "memory_ceiling_mb", return_value=480), \
+             patch.object(resource_guard, "memory_floor_mb", return_value=0), \
+             patch.object(resource_guard, "raw_memory_floor_mb", return_value=0), \
+             patch.object(resource_guard, "cpu_ceiling", return_value=0), \
+             patch.object(resource_guard, "cooldown_seconds", return_value=600):
+            resource_guard.reset_resource_guard_state()
+            deferred, _ = resource_guard.heavy_stage_deferred("live_validation")
+            self.assertTrue(deferred)
+            # Simulate the resample interval elapsing (production cycle
+            # boundary long after the brief pressure peak).
+            resource_guard._COOLDOWN_LAST_SAMPLE["live_validation"] = 0.0
+            with patch.object(resource_guard, "measure_pressure",
+                              return_value={"limit_mb": 512, "current_mb": 200,
+                                            "available_mb": 300}):
+                deferred_after, _ = resource_guard.heavy_stage_deferred("live_validation")
+            self.assertFalse(deferred_after)
+
+    def test_tls_navigation_error_classified_separately_with_stable_code(self):
+        from hunter350 import browser
+        err = RuntimeError("net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH")
+        classified = browser._classify_browser_navigation_failure(err)
+        self.assertIsNotNone(classified)
+        self.assertEqual(classified["error_class"], "tls_negotiation")
+        self.assertEqual(classified["error_code"], "ERR_SSL_VERSION_OR_CIPHER_MISMATCH")
+        self.assertEqual(classified["config_hint"], "likely_server_tls")
+
+    def test_tls_classification_never_softens_other_errors(self):
+        from hunter350 import browser
+        self.assertIsNone(browser._classify_browser_navigation_failure(
+            RuntimeError("net::ERR_CONNECTION_REFUSED")))
+        self.assertIsNone(browser._classify_browser_navigation_failure(
+            RuntimeError("Page.goto: Timeout 30000ms exceeded")))

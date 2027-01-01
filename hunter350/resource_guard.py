@@ -389,10 +389,18 @@ def measure_pressure() -> dict:
 # Stage -> (deferred_until, reason). Process-local: a worker restart clears
 # pressure anyway, so persistence would only delay recovery.
 _COOLDOWNS: dict[str, tuple[float, str]] = {}
+# Inside a cooldown window a stage is re-sampled at most this often: pressure
+# can clear when a heavy stage exits (browser/nuclei subprocess gone, page
+# cache reclaimed). A permanently stale 60s cache kept live validation
+# RESOURCE_GUARD_DEFERRED after a brief 488MB peak in production, while the
+# resample interval still prevents tight re-check loops.
+_COOLDOWN_RESAMPLE_SECONDS = 10.0
+_COOLDOWN_LAST_SAMPLE: dict[str, float] = {}
 
 
 def reset_resource_guard_state() -> None:
     _COOLDOWNS.clear()
+    _COOLDOWN_LAST_SAMPLE.clear()
     _CPU_SAMPLE["usage_usec"] = None
     _CPU_SAMPLE["wall"] = None
 
@@ -426,9 +434,18 @@ def heavy_stage_deferred(
     now = time.monotonic()
     cached = _COOLDOWNS.get(stage)
     if cached and cached[0] > now:
-        return True, cached[1]
-    if cached:
+        last_sample = _COOLDOWN_LAST_SAMPLE.get(stage, 0.0)
+        if not sample or (now - last_sample) < _COOLDOWN_RESAMPLE_SECONDS:
+            return True, cached[1]
+        # Re-sample: the cached deferral may be stale (memory freed by a
+        # stage exit, browser closed, cache reclaimed). Production symptom:
+        # live validation stayed RESOURCE_GUARD_DEFERRED for the whole
+        # cooldown after brief 488MB pressure cleared.
         _COOLDOWNS.pop(stage, None)
+        _COOLDOWN_LAST_SAMPLE.pop(stage, None)
+    elif cached:
+        _COOLDOWNS.pop(stage, None)
+        _COOLDOWN_LAST_SAMPLE.pop(stage, None)
     if sample:
         release_process_memory()
         pressure = measure_pressure()
@@ -493,6 +510,7 @@ def heavy_stage_deferred(
         return False, ""
     reason = ";".join(reasons)
     _COOLDOWNS[stage] = (now + cooldown_seconds(), reason)
+    _COOLDOWN_LAST_SAMPLE[stage] = now
     return True, reason
 
 
