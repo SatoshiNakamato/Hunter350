@@ -503,6 +503,16 @@ def _positive_int(name: str, default: int, low: int) -> int:
     return value
 
 
+def _chain_components_per_cycle() -> int:
+    """Per-cycle chain-component revalidation budget (env-tunable, hard cap 40).
+
+    Default 12: at the previous default of 5, a 237-component inventory
+    needed ~48 cycles to drain one pass. Each component is still a single
+    bounded validator call, and the resumable cursor advances per component.
+    """
+    return min(_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 12, 1), 40)
+
+
 def _account_request_cooldown_hours() -> int:
     """Hours between test-account setup notifications per program (bounded 1-720)."""
     return max(1, min(_positive_int("HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS", 168, 1), 720))
@@ -2581,9 +2591,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 start_offset=component_start_offset,
                 cursor_digest=prior_executor_digest,
                 cursor_state=prior_executor_state,
-                max_components=min(
-                    _positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 5, 1), 8
-                ),
+                max_components=_chain_components_per_cycle(),
                 rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                     handle, "chain_components", asset=url, scope_reference=scope_ref
                 ),
@@ -2965,7 +2973,14 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         )
     memory.record_program(
         selected, research_disposition, len(scan_result.get("scanned", [])),
-        preserve_failure_backoff=coverage_status != "IN_SCOPE_COVERAGE_COMPLETE",
+        # This call site runs only for a PROCESSED cycle (genuine failures
+        # unwind to RESEARCH_ERROR_PENDING before reaching it). Incomplete
+        # coverage is resumable progress: expire any stale retry deadline
+        # while preserving failure_attempts/last_failure history, instead of
+        # re-arming backoff forever (production: attempts=1054, immediate
+        # RETRY_WAITING after every deploy). Complete coverage keeps the
+        # existing reset behavior (both flags false).
+        resume_failure_backoff=coverage_status != "IN_SCOPE_COVERAGE_COMPLETE",
     )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),

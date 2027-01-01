@@ -277,18 +277,19 @@ class ProductionBlockerFixesTest(unittest.TestCase):
             self.assertFalse(reloaded_row.get("retry_at"))
             self.assertFalse(reloaded.program_retry_info("hcaptcha")["retry_pending"])
 
-    def test_chain_components_default_cycle_cap_is_twelve(self):
+    def test_chain_components_per_cycle_default_and_hard_cap(self):
         from hunter350 import autonomous
-        self.assertEqual(
-            autonomous._positive_int(
-                "HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 12, 1),
-            12,
-        )
-        self.assertEqual(
-            autonomous._positive_int(
-                "HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 12, 1),
-            12,
-        )
+        var = "HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE"
+        with patch.dict(os.environ):
+            os.environ.pop(var, None)
+            self.assertEqual(autonomous._chain_components_per_cycle(), 12)
+        with patch.dict(os.environ, {var: "5"}):
+            self.assertEqual(autonomous._chain_components_per_cycle(), 5)
+        # Configured values above the hard limit are clamped to it.
+        with patch.dict(os.environ, {var: "999"}):
+            self.assertEqual(autonomous._chain_components_per_cycle(), 40)
+        with patch.dict(os.environ, {var: "40"}):
+            self.assertEqual(autonomous._chain_components_per_cycle(), 40)
 
     def test_chain_cursor_wraps_to_zero_at_inventory_end_and_coverage_requires_clean_pass(self):
         components = [
