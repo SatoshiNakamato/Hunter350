@@ -1,7 +1,9 @@
 """Generic read-only cross-identity request diffing (authz-matrix style).
 
 Replays ONE caller-supplied, read-only request as anonymous, Account A and
-Account B (researcher-owned bearer tokens from the environment) and reports
+Account B (researcher-owned bearer tokens from the environment, or — with
+program_handle — the operator-enrolled, server-verified SSO cookie sessions
+scoped to the exact URL) and reports
 response divergences as hypothesis-grade observations. The three
 *_statuses lists match the typed fields in class_proof_contracts so a
 caller can feed candidate evidence; proof decisions stay with the
@@ -126,6 +128,7 @@ def diff_identities(
     token_b: str = "",
     method: str = "GET",
     timeout: int = 30,
+    program_handle: str = "",
 ) -> dict:
     """Replay one read-only request per identity and report divergences."""
     request_method = (method or "GET").strip().upper()
@@ -140,18 +143,66 @@ def diff_identities(
         "account_a": (token_a or os.getenv(IDENTITY_TOKEN_ENV["account_a"], "")).strip(),
         "account_b": (token_b or os.getenv(IDENTITY_TOKEN_ENV["account_b"], "")).strip(),
     }
+    transport = "bearer"
+    cookies = {"account_a": "", "account_b": ""}
     if not (tokens["account_a"] and tokens["account_b"]):
+        # SSO-cookie transport: the enrolled operator identities are
+        # server-verified browser sessions (the hCaptcha dashboard issues no
+        # account bearer token). Cookies load only when both slots are
+        # verified, fresh, distinct, and scoped to this exact URL
+        # (fail-closed inside load_program_session_cookies). Transports are
+        # never mixed across accounts: a partial bearer pair blocks SSO use.
+        handle = (program_handle or "").strip()
+        if handle and not (tokens["account_a"] or tokens["account_b"]):
+            try:
+                from .account_access import (
+                    ensure_sso_sessions_verified,
+                    load_program_session_cookies,
+                )
+
+                # Server-verify (or re-verify stale) enrolled sessions first:
+                # cookies load only for fresh, distinct, verified identities.
+                # On the secret-file enrollment path this also imports any
+                # operator-mounted storage states before judging readiness.
+                if ensure_sso_sessions_verified(handle):
+                    cookie_a, cookie_b = load_program_session_cookies(handle, clean_url)
+                else:
+                    cookie_a, cookie_b = "", ""
+            except Exception:  # noqa: BLE001 - fail-closed external boundary
+                cookie_a, cookie_b = "", ""
+            if cookie_a and cookie_b and cookie_a != cookie_b:
+                cookies = {"account_a": cookie_a, "account_b": cookie_b}
+                transport = "sso_cookie"
+    if transport == "bearer" and not (tokens["account_a"] and tokens["account_b"]):
         return {
             "status": "NO_IDENTITIES_CONFIGURED",
-            "error": "both researcher-owned account tokens are required",
+            "error": "both researcher-owned account tokens (or verified SSO sessions via program_handle) are required",
         }
 
-    identities = [
-        ("anonymous", {}),
-        ("account_a", {"Authorization": "Bearer " + tokens["account_a"]}),
-        ("account_b", {"Authorization": "Bearer " + tokens["account_b"]}),
-    ]
-    secrets = [tokens["account_a"], tokens["account_b"]]
+    if transport == "sso_cookie":
+        identities = [
+            ("anonymous", {}),
+            ("account_a", {"Cookie": cookies["account_a"]}),
+            ("account_b", {"Cookie": cookies["account_b"]}),
+        ]
+        secrets = [cookies["account_a"], cookies["account_b"]]
+        # Redact every individual cookie pair and bare value too: a server
+        # echoing one pair (or one value) must not leak it via captures.
+        for header in (cookies["account_a"], cookies["account_b"]):
+            for part in header.split(";"):
+                part = part.strip()
+                if not part:
+                    continue
+                secrets.append(part)
+                if "=" in part:
+                    secrets.append(part.split("=", 1)[1].strip())
+    else:
+        identities = [
+            ("anonymous", {}),
+            ("account_a", {"Authorization": "Bearer " + tokens["account_a"]}),
+            ("account_b", {"Authorization": "Bearer " + tokens["account_b"]}),
+        ]
+        secrets = [tokens["account_a"], tokens["account_b"]]
     statuses: dict[str, int] = {}
     captures: dict[str, dict] = {}
     attempted = []
@@ -198,6 +249,7 @@ def diff_identities(
         "read_only": True,
         "third_party_data_requested": False,
         "tokens_exposed": False,
+        "identity_transport": transport,
         "url": clean_url,
         "method": request_method,
         "identities_attempted": attempted,
@@ -223,9 +275,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Allowlisted host (repeatable; the URL host must match one)")
     parser.add_argument("--method", default="GET", help="GET or HEAD")
     parser.add_argument("--timeout", type=int, default=30)
+    parser.add_argument("--program-handle", default="",
+                        help="Program handle whose server-verified SSO sessions (A/B cookies) supply identities when no bearer tokens are configured")
     args = parser.parse_args(argv)
     result = diff_identities(
-        args.url, allowed_hosts=args.host, method=args.method, timeout=args.timeout
+        args.url, allowed_hosts=args.host, method=args.method, timeout=args.timeout,
+        program_handle=args.program_handle,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("status") == "DIFFED" else 2

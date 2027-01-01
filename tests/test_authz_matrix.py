@@ -282,3 +282,133 @@ class AuthzMatrixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+COOKIE_A = "session=aaa-cookie-value-111"
+COOKIE_B = "session=bbb-cookie-value-222"
+
+
+def _dispatch_by_cookie(anon, a_resp, b_resp):
+    seen_headers = {}
+
+    def dispatch(request):
+        cookie = request.get_header("Cookie") or ""
+        auth = request.get_header("Authorization") or ""
+        if not cookie:
+            seen_headers["anonymous"] = dict(request.header_items())
+            return anon(request)
+        seen_headers["account_a" if cookie == COOKIE_A else "account_b"] = {
+            "Cookie": cookie, "Authorization": auth}
+        return a_resp(request) if cookie == COOKIE_A else b_resp(request)
+
+    dispatch.seen_headers = seen_headers
+    return dispatch
+
+
+class AuthzMatrixSsoCookieTransportTests(unittest.TestCase):
+    """The enrolled operator identities are SSO cookie sessions, not bearer
+    tokens (hCaptcha dashboard issues no account bearer token). The matrix
+    must be able to drive verified SSO cookies through the same fail-closed,
+    read-only diff, without ever mixing transports across accounts."""
+
+    def test_sso_cookie_transport_diffs_and_redacts(self):
+        dispatch = _dispatch_by_cookie(
+            lambda request: (_ for _ in ()).throw(
+                HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"denied"))
+            ),
+            lambda request: _Resp(200, b'{"site":"mine-a"}'),
+            lambda request: _Resp(200, b'{"site":"owned-by-b"}'),
+        )
+        with patch.dict(os.environ, {"H350_ACCOUNT_A_TOKEN": "", "H350_ACCOUNT_B_TOKEN": ""}), \
+             patch("hunter350.account_access.ensure_sso_sessions_verified",
+                   return_value=True) as ensure, \
+             patch("hunter350.account_access.load_program_session_cookies",
+                   return_value=(COOKIE_A, COOKIE_B)) as loader, \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://dashboard.hcaptcha.com/api/sites",
+                allowed_hosts=["dashboard.hcaptcha.com"], program_handle="hcaptcha")
+        ensure.assert_called_once_with("hcaptcha")
+        loader.assert_called_once_with("hcaptcha", "https://dashboard.hcaptcha.com/api/sites")
+        self.assertEqual(result["status"], "DIFFED")
+        self.assertEqual(result["identity_transport"], "sso_cookie")
+        self.assertEqual(result["candidate_class"], "idor_or_exposure")
+        self.assertEqual(dispatch.seen_headers["account_a"]["Cookie"], COOKIE_A)
+        self.assertEqual(dispatch.seen_headers["account_a"]["Authorization"], "")
+        self.assertNotIn("Authorization", dispatch.seen_headers["anonymous"])
+        self.assertNotIn("Cookie", dispatch.seen_headers["anonymous"])
+        serialized = json.dumps(result)
+        self.assertNotIn(COOKIE_A, serialized)
+        self.assertNotIn(COOKIE_B, serialized)
+
+    def test_sso_cookie_transport_fails_closed_when_sessions_not_ready(self):
+        opener = _opener(lambda request: _Resp(200, b"should-not-run"))
+        with patch.dict(os.environ, {"H350_ACCOUNT_A_TOKEN": "", "H350_ACCOUNT_B_TOKEN": ""}), \
+             patch("hunter350.account_access.ensure_sso_sessions_verified",
+                   return_value=False), \
+             patch("hunter350.account_access.load_program_session_cookies",
+                   return_value=(COOKIE_A, COOKIE_B)) as loader, \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=opener):
+            result = authz_matrix.diff_identities(
+                "https://dashboard.hcaptcha.com/api/sites",
+                allowed_hosts=["dashboard.hcaptcha.com"], program_handle="hcaptcha")
+        self.assertEqual(result["status"], "NO_IDENTITIES_CONFIGURED")
+        loader.assert_not_called()  # unverified/stale sessions never reach cookie loading
+        opener.open.assert_not_called()
+
+    def test_partial_bearer_never_mixes_with_sso_cookies(self):
+        opener = _opener(lambda request: _Resp(200, b"should-not-run"))
+        with patch.dict(os.environ, {"H350_ACCOUNT_A_TOKEN": TOKEN_A, "H350_ACCOUNT_B_TOKEN": ""}), \
+             patch("hunter350.account_access.ensure_sso_sessions_verified",
+                   return_value=True) as ensure, \
+             patch("hunter350.account_access.load_program_session_cookies",
+                   return_value=(COOKIE_A, COOKIE_B)) as loader, \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=opener):
+            result = authz_matrix.diff_identities(
+                "https://dashboard.hcaptcha.com/api/sites",
+                allowed_hosts=["dashboard.hcaptcha.com"], program_handle="hcaptcha")
+        self.assertEqual(result["status"], "NO_IDENTITIES_CONFIGURED")
+        ensure.assert_not_called()  # partial bearer blocks SSO before any session access
+        loader.assert_not_called()
+        opener.open.assert_not_called()
+
+    def test_sso_cookie_single_pair_echo_is_redacted(self):
+        cookie_a = "session=aaa-cookie-value-111; theme=dark-a"
+        cookie_b = "session=bbb-cookie-value-222; theme=dark-b"
+
+        def dispatch(request):
+            cookie = request.get_header("Cookie") or ""
+            if cookie == cookie_a:
+                return _Resp(200, b"echo theme=dark-a bare aaa-cookie-value-111")
+            if cookie == cookie_b:
+                return _Resp(200, b"echo theme=dark-b bare bbb-cookie-value-222")
+            return _Resp(401, b"denied")
+
+        with patch.dict(os.environ, {"H350_ACCOUNT_A_TOKEN": "", "H350_ACCOUNT_B_TOKEN": ""}), \
+             patch("hunter350.account_access.ensure_sso_sessions_verified",
+                   return_value=True), \
+             patch("hunter350.account_access.load_program_session_cookies",
+                   return_value=(cookie_a, cookie_b)), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://dashboard.hcaptcha.com/api/sites",
+                allowed_hosts=["dashboard.hcaptcha.com"], program_handle="hcaptcha")
+        self.assertEqual(result["status"], "DIFFED")
+        self.assertEqual(result["identity_transport"], "sso_cookie")
+        serialized = json.dumps(result)
+        for leaked in (cookie_a, cookie_b, "theme=dark-a", "theme=dark-b",
+                       "aaa-cookie-value-111", "bbb-cookie-value-222"):
+            self.assertNotIn(leaked, serialized)
+
+    def test_bearer_transport_is_reported(self):
+        dispatch = _dispatch_by_identity(
+            lambda request: _Resp(200, b"public"),
+            lambda request: _Resp(200, b"a"),
+            lambda request: _Resp(200, b"b"),
+        )
+        with patch.dict(os.environ, ENV_TOKENS), \
+             patch("hunter350.authz_matrix.safe_https_opener", return_value=_opener(dispatch)):
+            result = authz_matrix.diff_identities(
+                "https://app.target.test/x", allowed_hosts=["app.target.test"])
+        self.assertEqual(result["status"], "DIFFED")
+        self.assertEqual(result["identity_transport"], "bearer")
