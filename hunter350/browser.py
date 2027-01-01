@@ -404,24 +404,30 @@ def _browser_process_env() -> dict[str, str]:
 
 
 def _chromium_launch_options(*, resolver_rules: str) -> dict:
-    """Return the single hardened Chromium launch configuration used by all callers."""
+    """Return the single hardened Chromium launch configuration used by all callers.
+
+    An empty ``resolver_rules`` means normal DNS resolution and the flag is
+    omitted entirely (operator-interactive enrollment needs real hosts).
+    """
+    args = [
+        "--renderer-process-limit=1",
+        "--disable-dev-shm-usage", "--disable-gpu",
+        "--disable-background-networking", "--disable-extensions",
+        "--disable-sync", "--disable-default-apps",
+        "--disable-component-update", "--disable-breakpad",
+        "--disable-crash-reporter", "--disable-print-preview",
+        "--disable-speech-api",
+        "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
+        "--no-first-run", "--no-default-browser-check",
+        "--disk-cache-size=16777216", "--media-cache-size=8388608",
+    ]
+    if resolver_rules:
+        args.append(f"--host-resolver-rules={resolver_rules}")
     return {
         "headless": True,
         "chromium_sandbox": True,
         "env": _browser_process_env(),
-        "args": [
-            "--renderer-process-limit=1",
-            "--disable-dev-shm-usage", "--disable-gpu",
-            "--disable-background-networking", "--disable-extensions",
-            "--disable-sync", "--disable-default-apps",
-            "--disable-component-update", "--disable-breakpad",
-            "--disable-crash-reporter", "--disable-print-preview",
-            "--disable-speech-api",
-            "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
-            "--no-first-run", "--no-default-browser-check",
-            "--disk-cache-size=16777216", "--media-cache-size=8388608",
-            f"--host-resolver-rules={resolver_rules}",
-        ],
+        "args": args,
     }
 
 
@@ -434,12 +440,16 @@ def open_enrollment_session(start_url: str, confirm) -> dict:
     """Open a headed browser for operator-manual SSO authentication.
 
     The operator signs in personally (Hunter350 never types credentials or
-    interacts with MFA). After confirmation the browser storage state is
-    returned for domain filtering and encrypted vault storage.
+    interacts with MFA). After confirmation, the authenticated page's
+    visible account-context identities (email addresses rendered by the
+    signed-in dashboard) and the browser storage state are returned for
+    identity verification and encrypted vault storage. Normal DNS
+    resolution is required here — the sandbox resolver block used by the
+    unattended browser would make SSO navigation impossible.
     """
     from playwright.sync_api import sync_playwright
 
-    options = _chromium_launch_options(resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
+    options = _chromium_launch_options(resolver_rules="")
     options["headless"] = False
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**options)
@@ -452,7 +462,18 @@ def open_enrollment_session(start_url: str, confirm) -> dict:
                 "yours to complete), then press Enter here to capture the "
                 "authenticated session: "
             )
-            return context.storage_state()
+            context_identities: list[str] = []
+            try:
+                visible_text = page.locator("body").inner_text(timeout=3000)[:200000]
+                context_identities = list(dict.fromkeys(
+                    re.findall(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", visible_text)
+                ))[:10]
+            except Exception:  # noqa: BLE001 - context extraction is best-effort; verification decides
+                context_identities = []
+            return {
+                "storage_state": context.storage_state(),
+                "context_identities": context_identities,
+            }
         finally:
             browser.close()
 

@@ -625,3 +625,111 @@ class EnrollmentFileCliTests(unittest.TestCase):
             values = [c["value"] for c in session["storage_state"]["cookies"]]
             self.assertEqual(values, ["file-value"])  # Google cookie filtered out
             self.assertEqual(session["validity"], "VERIFIED")
+
+
+# ---------------------------------------------------------------------------
+# Phase 1/2 corrections: no guessed identity endpoints; browser-context
+# identity; probe discovery; clear-session CLI; enrollment diagnostics.
+# ---------------------------------------------------------------------------
+from hunter350.browser import _chromium_launch_options
+from hunter350.sso_enrollment import (
+    identity_urls,
+    probe_identity_endpoints,
+    resolve_context_identity,
+    run_clear_cli,
+)
+
+
+class IdentityEndpointConfigTests(unittest.TestCase):
+    def test_no_guessed_default_identity_endpoints(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(identity_urls(), [])
+        with patch.dict(os.environ, {"H350_SSO_IDENTITY_URL": "https://dashboard.hcaptcha.com/api/me"}, clear=True):
+            self.assertEqual(identity_urls(), ["https://dashboard.hcaptcha.com/api/me"])
+
+    def test_unconfigured_endpoint_fails_closed_without_network(self):
+        from hunter350 import sso_enrollment
+
+        state = _state([_cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800)])
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(sso_enrollment, "_identity_http_get",
+                             side_effect=AssertionError("network must not be called")):
+            result = fetch_identity(state)
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["reason"], "endpoint_not_configured")
+
+    def test_enroll_unconfigured_reports_reason_and_stores_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(path=str(Path(directory) / "v.bin"),
+                                 key=Fernet.generate_key().decode())
+            state = _state([_cookie("session", "v", domain=".hcaptcha.com")])
+            with patch.dict(os.environ, {}, clear=True):
+                result = enroll_sso_session_from_state(
+                    "hcaptcha", "A", state, ["hcaptcha.com"], vault=vault)
+            self.assertEqual(result["status"], "IDENTITY_UNVERIFIED_NOT_STORED")
+            self.assertEqual(result["reason"], "endpoint_not_configured")
+            self.assertEqual(vault.get_session("hcaptcha", "A"), {})
+
+
+class BrowserContextIdentityTests(unittest.TestCase):
+    def test_resolve_context_identity_unambiguous_and_expected(self):
+        self.assertEqual(resolve_context_identity(["Op@Example.test"], "A"), "op@example.test")
+        self.assertEqual(resolve_context_identity(["a@x.test", "b@x.test"], "A"), "")
+        with patch.dict(os.environ, {"H350_SSO_EXPECTED_IDENTITY_A": "b@x.test"}):
+            self.assertEqual(resolve_context_identity(["a@x.test", "b@x.test"], "A"), "b@x.test")
+
+    def test_enroll_with_browser_context_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(path=str(Path(directory) / "v.bin"),
+                                 key=Fernet.generate_key().decode())
+            state = _state([_cookie("session", "v", domain=".hcaptcha.com")])
+            with patch.dict(os.environ, {}, clear=True):
+                result = enroll_sso_session_from_state(
+                    "hcaptcha", "A", state, ["hcaptcha.com"], vault=vault,
+                    context_identity="person-a@example.test")
+            self.assertEqual(result["status"], "ENROLLED")
+            self.assertEqual(result["identity_source"], "authenticated_browser_context")
+            session = vault.get_session("hcaptcha", "A")
+            self.assertEqual(session["validity"], "VERIFIED")
+            self.assertEqual(session["identity_fingerprint"],
+                             identity_fingerprint("person-a@example.test"))
+
+
+class ProbeIdentityTests(unittest.TestCase):
+    def test_probe_reports_outcomes_without_identity_values(self):
+        from hunter350 import sso_enrollment
+
+        def fake_get(url, cookie_header):
+            if url.endswith("/api/me"):
+                return 200, {"content-type": "application/json"}, '{"email": "secret-person@example.test"}'
+            return 404, {}, "nope"
+
+        state = _state([_cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800)])
+        with patch.object(sso_enrollment, "_identity_http_get", side_effect=fake_get):
+            outcomes = probe_identity_endpoints(
+                state, ["https://dashboard.hcaptcha.com/api/me",
+                        "https://dashboard.hcaptcha.com/api/other"])
+        self.assertEqual(outcomes["https://dashboard.hcaptcha.com/api/me"], "IDENTITY_FOUND")
+        self.assertEqual(outcomes["https://dashboard.hcaptcha.com/api/other"], "HTTP_404")
+        self.assertNotIn("secret-person", str(outcomes))
+
+
+class ClearSessionCliTests(unittest.TestCase):
+    def test_clear_cli_removes_slot_material(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "v.bin")
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
+            vault.put_session("hcaptcha", "A", _state([_cookie("s", "v", domain=".hcaptcha.com")]))
+            with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_KEY": key,
+                                         "HUNTER350_ACCOUNT_VAULT_PATH": path}, clear=False):
+                self.assertEqual(run_clear_cli("hcaptcha", "A"), 0)
+            self.assertEqual(vault.get_session("hcaptcha", "A"), {})
+
+
+class EnrollmentBrowserLaunchTests(unittest.TestCase):
+    def test_empty_resolver_rules_omit_flag_for_normal_dns(self):
+        options = _chromium_launch_options(resolver_rules="")
+        self.assertFalse(any(a.startswith("--host-resolver-rules") for a in options["args"]))
+        options = _chromium_launch_options(resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
+        self.assertTrue(any(a.startswith("--host-resolver-rules=") for a in options["args"]))

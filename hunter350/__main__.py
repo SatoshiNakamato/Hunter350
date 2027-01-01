@@ -59,6 +59,10 @@ def main() -> None:
                       help="Import an operator-exported browser storage-state JSON file into the vault for one SSO slot")
     mode.add_argument("--verify-sso", metavar="PROGRAM_HANDLE",
                       help="Server-verify enrolled SSO sessions now and print value-free validity")
+    mode.add_argument("--probe-sso-identity", metavar="PROGRAM_HANDLE",
+                      help="Discover which candidate identity endpoints return an authenticated identity for enrolled sessions (value-free)")
+    mode.add_argument("--clear-sso-session", nargs=2, metavar=("PROGRAM_HANDLE", "ACCOUNT_AB"),
+                      help="Remove one slot's enrolled SSO session from the vault")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
 
@@ -123,6 +127,14 @@ def main() -> None:
         from .sso_enrollment import run_verify_cli
 
         raise SystemExit(run_verify_cli(args.verify_sso))
+    elif args.probe_sso_identity:
+        from .sso_enrollment import run_probe_cli
+
+        raise SystemExit(run_probe_cli(args.probe_sso_identity))
+    elif args.clear_sso_session:
+        from .sso_enrollment import run_clear_cli
+
+        raise SystemExit(run_clear_cli(args.clear_sso_session[0], args.clear_sso_session[1]))
     elif args.report:
         from .alerts import send_detailed_report
         from .reporting import build_report
