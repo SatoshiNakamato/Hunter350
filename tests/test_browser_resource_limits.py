@@ -494,134 +494,236 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
         self.assertIn("--v8-cache-options=none", args)
         self.assertIn("--renderer-process-limit=1", args)
 
-    @unittest.skipUnless(
-        Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
-        "needs /proc and a sleep binary to impersonate browser processes",
-    )
-    def test_terminate_browser_processes_kills_tree_and_verifies(self):
-        processes = []
-        try:
-            tree_pids = [self._spawn_named("headless_shell"),
-                         self._spawn_named("chrome")]
-            processes.extend(tree_pids)
-            for proc in tree_pids:
-                actual = browser._process_comm(proc.pid)
-                if actual not in ("headless_shell", "chrome"):
-                    raise unittest.SkipTest(
-                        f"spawned comm unsettled at assert time: pid={proc.pid} "
-                        f"comm={actual!r} poll={proc.poll()!r}; kernel comm "
-                        "environment differs (deterministic tests cover logic)")
-                self.assertEqual(actual in ("headless_shell", "chrome"), True)
-            outcome = browser._terminate_browser_processes(
-                [proc.pid for proc in tree_pids], timeout_seconds=3.0)
-            self.assertEqual(outcome["targets"], 2)
-            self.assertEqual(outcome["remaining"], 0)
-            for proc in tree_pids:
-                self.assertIsNone(browser._process_comm(proc.pid))
-        finally:
-            for proc in processes:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=5)
+    # --- Process ownership / PID-identity regression tests -------------------
+    # Ownership must derive from launch ancestry (driver + descendants), and
+    # every signal must be gated on the captured (pid, starttime, comm)
+    # identity. Deterministic tests use a fake /proc world; real-process
+    # tests exercise actual spawned trees where the environment permits.
+
+    class _FakeProcWorld:
+        """pid -> [ppid, starttime, comm, state] with kill simulation."""
+
+        def __init__(self, rows):
+            self.rows = {pid: list(row) for pid, row in rows.items()}
+            self.signalled = []
+            self.immortal = set()
+            self.on_kill = None
+
+        def ppid_map(self):
+            return {pid: tuple(row) for pid, row in self.rows.items()}
+
+        def identity(self, pid):
+            row = self.rows.get(pid)
+            if row is None or row[3] == "Z":
+                return None
+            return (pid, row[1], row[2])
+
+        def kill(self, pid, sig):
+            self.signalled.append((pid, sig))
+            if pid in self.immortal:
+                return
+            self.rows.pop(pid, None)
+            if self.on_kill is not None:
+                self.on_kill(pid, sig)
+
+    def _patched_world(self, world):
+        return (
+            patch("hunter350.browser._proc_ppid_map", side_effect=world.ppid_map),
+            patch("hunter350.browser._process_identity", side_effect=world.identity),
+            patch("hunter350.browser.os.kill", side_effect=world.kill),
+        )
+
+    def test_reused_pid_is_never_signalled(self):
+        world = self._FakeProcWorld({4242: [1, 111, "headless_shell", "S"]})
+        captured = (4242, 111, "headless_shell")
+        # The pid is recycled by an unrelated generation (different starttime).
+        world.rows[4242] = [1, 222, "node", "S"]
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            self.assertFalse(browser._identity_alive(captured))
+            outcome = browser._terminate_owned_processes(
+                {4242: captured}, timeout_seconds=0.2)
+        self.assertEqual(world.signalled, [])
+        self.assertEqual(outcome["targets"], 1)
+        self.assertEqual(outcome["remaining"], 0)
+        # The recycled process is untouched and still present.
+        self.assertEqual(world.rows[4242], [1, 222, "node", "S"])
+
+    def test_matching_identity_is_signalled(self):
+        world = self._FakeProcWorld({4242: [1, 111, "headless_shell", "S"]})
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            outcome = browser._terminate_owned_processes(
+                {4242: (4242, 111, "headless_shell")}, timeout_seconds=0.2)
+        self.assertEqual([pid for pid, _sig in world.signalled], [4242])
+        self.assertEqual(outcome["terminated"], 1)
+        self.assertEqual(outcome["remaining"], 0)
+
+    def _owned_world(self):
+        me = os.getpid()
+        return self._FakeProcWorld({
+            201: [me, 101, "node", "S"],            # pre-existing direct child
+            301: [me, 3011, "node", "S"],           # this launch's driver
+            302: [301, 3021, "headless_shell", "S"],
+            303: [301, 3031, "chrome", "S"],
+            304: [302, 3041, "headless_shell", "S"],
+            401: [1, 4011, "node", "S"],            # unrelated system node
+            402: [401, 4021, "headless_shell", "S"],  # unrelated tree
+        })
+
+    def test_discovery_selects_only_new_direct_node_children(self):
+        world = self._owned_world()
+        baseline = {201: (201, 101, "node")}
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            drivers = browser._discover_driver_identities(baseline)
+        self.assertEqual(drivers, [(301, 3011, "node")])
+
+    def test_only_launch_tree_descendants_are_terminated(self):
+        world = self._owned_world()
+        baseline = {201: (201, 101, "node")}
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            drivers = browser._discover_driver_identities(baseline)
+            outcome = browser._reap_browser_tree(
+                drivers, baseline, timeout_seconds=0.2)
+        self.assertEqual({pid for pid, _sig in world.signalled},
+                         {301, 302, 303, 304})
+        self.assertEqual(outcome["orphans_before"], 4)
+        self.assertEqual(outcome["orphans_after"], 0)
+        # Pre-existing and unrelated processes are never signalled.
+        for pid in (201, 401, 402):
+            self.assertIn(pid, world.rows)
+
+    def test_cleanup_detects_surviving_descendant(self):
+        world = self._owned_world()
+        world.immortal = {303}
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            outcome = browser._reap_browser_tree(
+                [(301, 3011, "node")], {}, timeout_seconds=0.2)
+        self.assertEqual(outcome["orphans_after"], 1)
+        self.assertEqual(outcome["remaining_pids"], [303])
+        self.assertNotIn(301, world.rows)
+
+    def test_descendant_created_during_shutdown_is_terminated(self):
+        world = self._owned_world()
+
+        def spawn_late(pid, _sig):
+            if pid == 304:
+                world.rows[305] = [301, 3051, "chrome", "S"]
+
+        world.on_kill = spawn_late
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            outcome = browser._reap_browser_tree(
+                [(301, 3011, "node")], {}, timeout_seconds=0.2)
+        self.assertIn(305, {pid for pid, _sig in world.signalled})
+        self.assertEqual(outcome["orphans_before"], 5)
+        self.assertEqual(outcome["orphans_after"], 0)
 
     @unittest.skipUnless(
         Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
         "needs /proc and a sleep binary to impersonate browser processes",
     )
-    def test_terminate_refuses_non_browser_process(self):
-        proc = self._spawn_named("sleepy")
+    def test_process_identity_is_stable_and_generation_bound(self):
+        proc = self._spawn_named("chrome")
         try:
-            outcome = browser._terminate_browser_processes([proc.pid], timeout_seconds=0.5)
-            self.assertEqual(outcome["targets"], 0)
-            self.assertIsNone(proc.poll())
+            first = browser._process_identity(proc.pid)
+            self.assertIsNotNone(first)
+            self.assertEqual(first[0], proc.pid)
+            self.assertEqual(first[2], "chrome")
+            self.assertGreater(first[1], 0)
+            self.assertEqual(browser._process_identity(proc.pid), first)
+            self.assertTrue(browser._identity_alive(first))
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+        self.assertIsNone(browser._process_identity(proc.pid))
 
     @unittest.skipUnless(
         Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
         "needs /proc and a sleep binary to impersonate browser processes",
     )
-    def test_reap_browser_tree_kills_only_new_processes(self):
-        baseline_proc = self._spawn_named("headless_shell")
-        orphan_proc = self._spawn_named("headless_shell")
+    def test_unrelated_and_preexisting_node_processes_survive(self):
+        import sys as _sys
+        import time as _time
+
+        preexisting = self._spawn_named("node")
+        middleman = None
+        grandchild_pid = None
+        driver = None
         try:
-            settled = (browser._process_comm(baseline_proc.pid),
-                       browser._process_comm(orphan_proc.pid))
-            if settled != ("headless_shell", "headless_shell"):
-                raise unittest.SkipTest(
-                    f"spawned comms unsettled before reap: {settled!r} "
-                    f"polls={[baseline_proc.poll(), orphan_proc.poll()]!r}")
-            outcome = browser._reap_browser_tree({baseline_proc.pid})
-            self.assertEqual(outcome["orphans_before"], 1)
+            # Unrelated node: grandchild via a middleman parent, so it is
+            # neither our direct child nor a descendant of our driver.
+            node_copy = self._named_sleep_path("node")
+            pidfile = Path(tempfile.mkdtemp(prefix="hunter350-fake-node-")) / "pid"
+            script = (
+                "import subprocess, sys, time\n"
+                "p = subprocess.Popen([sys.argv[1], '30'])\n"
+                "open(sys.argv[2], 'w').write(str(p.pid))\n"
+                "time.sleep(30)\n"
+            )
+            middleman = subprocess.Popen(
+                [_sys.executable, "-c", script, node_copy, str(pidfile)])
+            deadline = _time.monotonic() + 5.0
+            while _time.monotonic() < deadline and not pidfile.exists():
+                _time.sleep(0.02)
+            if not pidfile.exists():
+                raise unittest.SkipTest("middleman did not spawn grandchild")
+            grandchild_pid = int(pidfile.read_text().strip())
+            deadline = _time.monotonic() + 5.0
+            while (_time.monotonic() < deadline
+                   and browser._process_comm(grandchild_pid) != "node"):
+                _time.sleep(0.02)
+            if browser._process_comm(grandchild_pid) != "node":
+                raise unittest.SkipTest("grandchild comm did not settle to node")
+
+            baseline = browser._direct_child_identities(os.getpid())
+            self.assertIn(preexisting.pid, baseline)
+            driver = self._spawn_named("node")
+            drivers = browser._discover_driver_identities(baseline)
+            driver_ids = {identity[0] for identity in drivers}
+            self.assertIn(driver.pid, driver_ids)
+            self.assertNotIn(preexisting.pid, driver_ids)
+            self.assertNotIn(grandchild_pid, driver_ids)
+
+            outcome = browser._reap_browser_tree(drivers, baseline, timeout_seconds=3.0)
             self.assertEqual(outcome["orphans_after"], 0)
-            self.assertIsNone(browser._process_comm(orphan_proc.pid))
-            # Pre-existing processes are never touched by the reap.
-            self.assertIsNone(baseline_proc.poll())
-            self.assertEqual(browser._process_comm(baseline_proc.pid), "headless_shell")
+            self.assertIsNone(browser._process_identity(driver.pid))
+            # Pre-existing direct child and unrelated grandchild survive.
+            self.assertIsNone(preexisting.poll())
+            self.assertEqual(browser._process_comm(preexisting.pid), "node")
+            self.assertIsNone(middleman.poll())
+            self.assertEqual(browser._process_comm(grandchild_pid), "node")
         finally:
-            for proc in (baseline_proc, orphan_proc):
-                if proc.poll() is None:
+            for proc in (driver, middleman, preexisting):
+                if proc is not None and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=5)
-
-    def test_terminate_signals_only_verified_browser_pids(self):
-        # Deterministic logic test (runs everywhere): only pids whose comm
-        # verifies as browser-tree are signalled; a recycled/non-browser pid
-        # and an already-dead pid are never touched.
-        comms = {101: "headless_shell", 102: "chrome", 103: "node",
-                 104: "python3", 105: None}
-        signalled = []
-
-        def fake_kill(pid, sig):
-            signalled.append((pid, sig))
-            comms[pid] = None
-
-        with patch("hunter350.browser._process_comm",
-                   side_effect=lambda pid: comms.get(pid)), \
-             patch("hunter350.browser.os.kill", side_effect=fake_kill):
-            outcome = browser._terminate_browser_processes(
-                [101, 102, 103, 104, 105], timeout_seconds=0.2)
-        self.assertEqual(outcome["targets"], 3)
-        self.assertEqual(outcome["terminated"], 3)
-        self.assertEqual(outcome["remaining"], 0)
-        self.assertEqual({pid for pid, _sig in signalled}, {101, 102, 103})
-
-    def test_reap_terminates_only_post_baseline_pids_deterministic(self):
-        comms = {201: "headless_shell", 202: "headless_shell", 203: "node"}
-        live = set(comms)
-        signalled = []
-
-        def fake_kill(pid, sig):
-            signalled.append(pid)
-            comms.pop(pid, None)
-            live.discard(pid)
-
-        with patch("hunter350.browser._browser_tree_pids",
-                   side_effect=lambda: set(live)), \
-             patch("hunter350.browser._process_comm",
-                   side_effect=lambda pid: comms.get(pid)), \
-             patch("hunter350.browser.os.kill", side_effect=fake_kill):
-            outcome = browser._reap_browser_tree({201})
-        self.assertEqual(outcome["orphans_before"], 2)
-        self.assertEqual(outcome["orphans_after"], 0)
-        self.assertNotIn(201, signalled)
-        self.assertEqual(sorted(signalled), [202, 203])
+            if grandchild_pid:
+                try:
+                    os.kill(grandchild_pid, 9)
+                except OSError:
+                    pass
 
     _spawned: ClassVar[list] = []
 
-    def _spawn_named(self, name):
+    def _named_sleep_path(self, name):
         directory = tempfile.mkdtemp(prefix="hunter350-fake-browser-")
         target = Path(directory) / name
         shutil.copy(_sleep_binary(), target)
         target.chmod(0o755)
-        proc = subprocess.Popen([str(target), "30"])
+        return str(target)
+
+    def _spawn_named(self, name):
+        proc = subprocess.Popen([self._named_sleep_path(name), "30"])
         self._spawned.append(proc)
         # Popen returns before exec settles the comm name; poll briefly. If
         # the kernel environment never publishes the expected comm (observed
         # on some CI runners), skip rather than fail: the deterministic
-        # tests above cover the logic; these cover real signal delivery.
+        # tests above cover the ownership logic; these cover real processes.
         import time as _time
 
         deadline = _time.monotonic() + 5.0

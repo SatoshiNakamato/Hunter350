@@ -12,6 +12,7 @@ are persisted solely into the encrypted account vault by the caller.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import socket
 from urllib.parse import urlsplit
@@ -146,7 +147,8 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
 
     from .browser import (
         _browser_service_slot,
-        _browser_tree_pids,
+        _direct_child_identities,
+        _discover_driver_identities,
         _launch_chromium,
         _reap_browser_tree,
     )
@@ -168,11 +170,13 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
         # than opening a DNS-rebinding window on a scope-approved host.
         return RegistrationResult("REGISTRATION_BLOCKED", "browser_form",
                                   detail="DNS_PINNING_UNAVAILABLE")
-    tree_baseline = _browser_tree_pids()
+    baseline_children = _direct_child_identities(os.getpid())
+    driver_identities: list = []
     try:
         with _browser_service_slot(), sync_playwright() as playwright:
             browser = _launch_chromium(
                 playwright, resolver_rules=resolver_rules)
+            driver_identities = _discover_driver_identities(baseline_children)
             try:
                 page = browser.new_page()
                 return _run(page)
@@ -185,6 +189,8 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
             detail=f"BROWSER_UNAVAILABLE:{type(exc).__name__}")
     finally:
         # Graceful close can fail under the same memory pressure that makes
-        # cleanup necessary; terminate and verify this run's tree by pid.
+        # cleanup necessary; terminate and verify only this launch's owned
+        # tree (driver ancestry + pid/starttime identity), never every
+        # system-wide node/chrome process.
         with contextlib.suppress(Exception):
-            _reap_browser_tree(tree_baseline)
+            _reap_browser_tree(driver_identities, baseline_children)

@@ -452,19 +452,27 @@ def _browser_process_counts() -> dict[str, int]:
     return counts
 
 
-# Process names (from /proc/<pid>/comm only; command lines are never read)
-# that make up a Playwright browser tree: Chromium processes plus the Node
-# driver that launches and controls them.
-_BROWSER_TREE_PROCESS_NAMES = ("headless_shell", "chrome", "node")
+# --- Browser process ownership -------------------------------------------------
+# A process belongs to a browser session ONLY by ancestry from that launch's
+# Playwright driver, never by name alone: system-wide `node`/`chrome` matches
+# can belong to unrelated tasks sharing the host. Ownership is anchored at
+# launch (new direct `node` children of this process since a pre-launch
+# baseline snapshot) and every owned process is tracked as an identity tuple
+# (pid, /proc/<pid>/stat starttime, comm). The starttime makes identity
+# PID-reuse-safe: a recycled pid belongs to a different process generation
+# and its starttime differs, so it is never signalled and never counted as a
+# surviving owned process. Only /proc/<pid>/stat fields are read; command
+# lines are never inspected.
+#
+# The pre-launch orphan detector (_browser_process_counts) still observes
+# system-wide Chromium processes to block a new launch while a previous
+# tree survives; it plays no role in deciding what cleanup may terminate.
+# An owned process generation: (pid, starttime_ticks, comm).
+_ProcessIdentity = tuple[int, int, str]
 
 
-def _process_comm(pid: int) -> str | None:
-    """Return a process's comm name, or None when dead/zombie/missing.
-
-    A zombie still has a readable comm until its parent reaps it, but it no
-    longer holds memory or executes, so it counts as gone for cleanup
-    verification. Only /proc/<pid>/stat state and comm are read.
-    """
+def _proc_stat(pid: int) -> tuple[str, str, int, int] | None:
+    """Return (comm, state, ppid, starttime) from /proc/<pid>/stat, or None."""
     try:
         with open(f"/proc/{int(pid)}/stat", encoding="utf-8") as handle:
             stat = handle.read()
@@ -473,88 +481,223 @@ def _process_comm(pid: int) -> str | None:
     try:
         end = stat.rindex(") ")
         comm = stat[stat.index("(") + 1:end].strip()
-        state = stat[end + 2:].split()[0]
+        fields = stat[end + 2:].split()
+        # fields[0] is field 3 (state); field 22 (starttime) is index 19.
+        return comm, fields[0], int(fields[1]), int(fields[19])
     except (ValueError, IndexError):
         return None
-    if state == "Z" or not comm:
+
+
+def _process_comm(pid: int) -> str | None:
+    """Return a process's comm name, or None when dead/zombie/missing.
+
+    A zombie still has a readable comm until its parent reaps it, but it no
+    longer holds memory or executes, so it counts as gone for cleanup
+    verification.
+    """
+    parsed = _proc_stat(pid)
+    if parsed is None or parsed[1] == "Z" or not parsed[0]:
         return None
-    return comm
+    return parsed[0]
 
 
-def _browser_tree_pids() -> set[int]:
-    """Snapshot pids of every browser-tree process (Chromium + Node driver)."""
-    pids: set[int] = set()
+def _process_identity(pid: int) -> _ProcessIdentity | None:
+    """Capture (pid, starttime, comm) for a live process, else None.
+
+    The starttime (clock ticks since boot, field 22 of /proc/<pid>/stat)
+    distinguishes process generations: two different processes that ever
+    held the same pid have different starttimes, which is what makes every
+    later identity comparison PID-reuse-safe.
+    """
+    parsed = _proc_stat(pid)
+    if parsed is None or parsed[1] == "Z":
+        return None
+    comm, _state, _ppid, starttime = parsed
+    return (int(pid), starttime, comm)
+
+
+def _identity_alive(identity: _ProcessIdentity) -> bool:
+    """True only if the exact captured generation still exists (pid+starttime)."""
+    return _process_identity(identity[0]) == identity
+
+
+def _proc_ppid_map() -> dict[int, tuple[int, int, str, str]]:
+    """Snapshot pid -> (ppid, starttime, comm, state) for all live processes."""
+    rows: dict[int, tuple[int, int, str, str]] = {}
     try:
         entries = os.scandir("/proc")
     except OSError:
-        return pids
+        return rows
     with entries:
         for entry in entries:
             if not entry.name.isdigit():
                 continue
             pid = int(entry.name)
-            if _process_comm(pid) in _BROWSER_TREE_PROCESS_NAMES:
-                pids.add(pid)
-    return pids
+            parsed = _proc_stat(pid)
+            if parsed is None:
+                continue
+            comm, state, ppid, starttime = parsed
+            rows[pid] = (ppid, starttime, comm, state)
+    return rows
 
 
-def _terminate_browser_processes(pids, *, timeout_seconds: float = 2.0) -> dict:
-    """SIGTERM then SIGKILL verified browser-tree pids; never signal others.
+def _direct_child_identities(ppid: int) -> dict[int, _ProcessIdentity]:
+    """Identities of a process's current live direct children."""
+    found: dict[int, _ProcessIdentity] = {}
+    for pid, (parent, starttime, comm, state) in _proc_ppid_map().items():
+        if parent == ppid and state != "Z":
+            found[pid] = (pid, starttime, comm)
+    return found
 
-    Every pid's comm is re-verified immediately before signalling (and on
-    every poll afterwards), so a recycled pid belonging to an unrelated
-    process is never killed. Returns target/termination counts; a pid is
-    only reported terminated when it no longer exists as a live process.
+
+def _discover_driver_identities(
+    baseline_children: dict[int, _ProcessIdentity],
+) -> list[_ProcessIdentity]:
+    """Find this launch's Playwright driver(s) among our new direct children.
+
+    The driver is a direct child of this process, spawned by
+    ``sync_playwright()`` after the pre-launch baseline snapshot, with comm
+    ``node``. Children present in the baseline with the identical generation
+    are pre-existing and excluded; a child whose pid was recycled (different
+    starttime) is a new process of this launch. Node processes parented
+    anywhere else — other tasks, other services — are never candidates.
     """
-    targets = []
-    for pid in sorted({int(pid) for pid in pids}):
-        if pid <= 0 or pid == os.getpid():
+    drivers: list[_ProcessIdentity] = []
+    for pid, identity in _direct_child_identities(os.getpid()).items():
+        if identity[2] != "node":
             continue
-        if _process_comm(pid) in _BROWSER_TREE_PROCESS_NAMES:
-            targets.append(pid)
+        if baseline_children.get(pid) == identity:
+            continue
+        drivers.append(identity)
+    return drivers
 
-    def remaining() -> list[int]:
-        return [pid for pid in targets
-                if _process_comm(pid) in _BROWSER_TREE_PROCESS_NAMES]
+
+def _descendant_identities(
+    root_identity: _ProcessIdentity,
+) -> dict[int, _ProcessIdentity]:
+    """Identity-verified descendants of a root (root included) via ppid chain.
+
+    Returns an empty dict when the root generation no longer exists, so a
+    recycled pid can never inherit another session's tree.
+    """
+    if not _identity_alive(root_identity):
+        return {}
+    children: dict[int, list[int]] = {}
+    generations: dict[int, _ProcessIdentity] = {}
+    for pid, (ppid, starttime, comm, state) in _proc_ppid_map().items():
+        if state != "Z":
+            generations[pid] = (pid, starttime, comm)
+            children.setdefault(ppid, []).append(pid)
+    owned: dict[int, _ProcessIdentity] = {root_identity[0]: root_identity}
+    stack = [root_identity[0]]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in owned and child in generations:
+                owned[child] = generations[child]
+                stack.append(child)
+    return owned
+
+
+def _terminate_owned_processes(
+    identities: dict[int, _ProcessIdentity], *, timeout_seconds: float = 2.0,
+) -> dict:
+    """SIGTERM then SIGKILL identity-verified owned processes; signal nothing else.
+
+    Each target's (pid, starttime, comm) identity is re-verified immediately
+    before every signal and on every liveness poll. A pid recycled by an
+    unrelated process fails verification (different starttime) and is never
+    signalled; it also no longer counts as a surviving owned process.
+    """
+    targets = {
+        pid: identity for pid, identity in identities.items()
+        if pid > 0 and pid != os.getpid()
+    }
+
+    def alive() -> dict[int, _ProcessIdentity]:
+        return {pid: identity for pid, identity in targets.items()
+                if _identity_alive(identity)}
 
     for sig, budget in ((signal.SIGTERM, timeout_seconds),
                         (signal.SIGKILL, max(0.5, timeout_seconds / 2))):
-        alive = remaining()
-        if not alive:
+        current = alive()
+        if not current:
             break
-        for pid in alive:
+        for pid, identity in current.items():
+            if not _identity_alive(identity):
+                continue  # re-verified immediately before signalling
             try:
                 os.kill(pid, sig)
             except (ProcessLookupError, PermissionError):
                 continue
         deadline = time.monotonic() + max(0.05, budget)
-        while time.monotonic() < deadline and remaining():
+        while time.monotonic() < deadline and alive():
             time.sleep(0.05)
-    survivors = remaining()
-    return {"targets": len(targets), "terminated": len(targets) - len(survivors),
-            "remaining": len(survivors), "remaining_pids": survivors}
+    survivors = alive()
+    return {"targets": len(targets),
+            "terminated": len(targets) - len(survivors),
+            "remaining": len(survivors),
+            "remaining_pids": sorted(survivors)}
 
 
-def _reap_browser_tree(baseline_pids) -> dict:
-    """Kill every browser-tree process created after ``baseline_pids``.
+def _reap_browser_tree(
+    driver_identities, baseline_children: dict[int, _ProcessIdentity] | None = None,
+    *, timeout_seconds: float = 2.0,
+) -> dict:
+    """Terminate only this launch's browser tree and verify nothing survives.
 
-    Graceful Playwright close is attempted first by callers; when it fails
-    under memory pressure (cycle 000009), this pid-verified termination is
-    the fallback that keeps orphaned Chromium/Node processes from holding
-    cgroup memory into the next cycle. ``orphans_after`` is re-measured,
-    not assumed.
+    Ownership derives exclusively from ancestry under this launch's driver
+    identities (discovered at launch from new direct `node` children of this
+    process against the pre-launch baseline; re-discovery here is only a
+    fallback for a driver list that came back empty). Drivers are kept alive
+    while their descendants are terminated so descendants born during
+    shutdown remain discoverable by ancestry; the captured identity set is
+    then terminated root-last and re-verified. Processes that existed before
+    the launch, belong to other tasks, or reuse a captured pid are never
+    signalled. ``orphans_after`` is re-measured by identity, not assumed.
     """
-    baseline = set(baseline_pids or set())
-    new_pids = _browser_tree_pids() - baseline
-    outcome = {"targets": 0, "terminated": 0, "remaining": 0}
-    if new_pids:
-        outcome = _terminate_browser_processes(new_pids)
-    after = _browser_tree_pids() - baseline
-    return {"orphans_before": len(new_pids),
-            "targets": outcome["targets"],
-            "terminated": outcome["terminated"],
-            "orphans_after": len(after),
-            "remaining_pids": sorted(after)}
+    drivers = list(driver_identities or [])
+    if not drivers and baseline_children is not None:
+        drivers = _discover_driver_identities(baseline_children)
+    driver_pids = {identity[0] for identity in drivers}
+    seen: dict[int, _ProcessIdentity] = {}
+    terminated = 0
+
+    def snapshot_owned() -> dict[int, _ProcessIdentity]:
+        owned: dict[int, _ProcessIdentity] = {}
+        for driver in drivers:
+            owned.update(_descendant_identities(driver))
+        return owned
+
+    # Phase 1: descendants only, driver alive as ancestry anchor. Rescanning
+    # each round accounts for processes created during launch or shutdown.
+    for _round in range(3):
+        fresh = {pid: identity for pid, identity in snapshot_owned().items()
+                 if pid not in driver_pids and seen.get(pid) != identity}
+        if not fresh:
+            break
+        seen.update(fresh)
+        terminated += _terminate_owned_processes(fresh, timeout_seconds=timeout_seconds)["terminated"]
+    # Phase 2: the drivers themselves.
+    for pid, identity in snapshot_owned().items():
+        if pid in driver_pids:
+            seen.setdefault(pid, identity)
+    roots = {pid: seen[pid] for pid in driver_pids if pid in seen}
+    if roots:
+        terminated += _terminate_owned_processes(roots, timeout_seconds=timeout_seconds)["terminated"]
+    # Phase 3: anything captured earlier still alive under its exact
+    # identity (including descendants reparented by a dying driver).
+    still_alive = {pid: identity for pid, identity in seen.items()
+                   if _identity_alive(identity)}
+    if still_alive:
+        terminated += _terminate_owned_processes(still_alive, timeout_seconds=timeout_seconds)["terminated"]
+    survivors = {pid: identity for pid, identity in seen.items()
+                 if _identity_alive(identity)}
+    survivors.update(snapshot_owned())
+    return {"orphans_before": len(seen),
+            "targets": len(seen),
+            "terminated": terminated,
+            "orphans_after": len(survivors),
+            "remaining_pids": sorted(survivors)}
 
 
 def _browser_process_env() -> dict[str, str]:
@@ -1313,16 +1456,20 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
-    # Snapshot pre-existing browser-tree pids so cleanup can distinguish
-    # this run's tree (Playwright driver included) from anything that was
-    # already running -- and only ever terminate the former.
-    browser_tree_baseline = _browser_tree_pids()
+    # Snapshot this process's current children so the Playwright driver
+    # spawned by this launch can be identified by ancestry (new direct
+    # `node` child) at launch and cleanup. Ownership is never inferred
+    # from system-wide process names.
+    browser_baseline_children = _direct_child_identities(os.getpid())
+    browser_driver_identities: list[_ProcessIdentity] = []
     browser_cleanup: dict = {}
     result: dict | None = None
     watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
+            browser_driver_identities = _discover_driver_identities(
+                browser_baseline_children)
             if browser_memory_state["exceeded"]:
                 raise _BrowserMemoryPressure()
             context_options = {
@@ -1869,9 +2016,11 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         # Graceful close depends on the Playwright driver, which is itself
         # starved exactly when memory aborts happen (cycle 000009: both
         # closes failed and the tree was orphaned). Always finish by
-        # terminating and verifying this run's process tree by pid.
+        # terminating and verifying this launch's owned process tree by
+        # ancestry-and-identity (never by system-wide process name).
         try:
-            browser_cleanup = _reap_browser_tree(browser_tree_baseline)
+            browser_cleanup = _reap_browser_tree(
+                browser_driver_identities, browser_baseline_children)
         except Exception as exc:  # noqa: BLE001 - cleanup failure is reported, never raised
             browser_cleanup = {"orphans_before": -1, "orphans_after": -1,
                                "error_type": type(exc).__name__}
