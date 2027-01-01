@@ -1074,6 +1074,97 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 self.program, {"url": "https://example.com/api/resources/123"}
             )
         self.assertEqual(result["status"], "BLOCKED_MIXED_CREDENTIAL_SCOPE")
+
+    def test_incomplete_fixture_configuration_returns_none(self):
+        # Incomplete operator fixture configuration (any of resource/marker/
+        # template missing) keeps the legacy fail-closed no-op: callers record
+        # SKIPPED_NO_OWNED_FIXTURE and no request is ever made.
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+
+        endpoint = {"url": "https://example.com/api/resources/123",
+                    "scope_reference": "scope-a"}
+        with patch.dict(os.environ, {"H350_SYNTHETIC_RESOURCE_ID": "res-only"},
+                        clear=True):
+            result = _run_owned_auth_fixture(self.program, endpoint)
+        self.assertIsNone(result)
+
+    def test_complete_configuration_without_identities_is_distinctly_blocked(self):
+        # Complete fixture configuration but no bearer pair, no verified SSO
+        # sessions, and no owner token must be distinguishable in logs from
+        # incomplete configuration -- without leaking any fixture values.
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+
+        endpoint = {"url": "https://example.com/api/resources/123",
+                    "scope_reference": "scope-a"}
+        env = {
+            "H350_SYNTHETIC_RESOURCE_ID": "secret-resource-value",
+            "H350_SYNTHETIC_MARKER": "secret-marker-value",
+            "H350_AUTH_TARGET_TEMPLATE":
+                "https://example.com/api/resources/{{resource_id_b}}",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.account_access.sso_sessions_present",
+                   return_value=False):
+            result = _run_owned_auth_fixture(self.program, endpoint)
+        self.assertEqual(result["status"], "BLOCKED_IDENTITIES_NOT_CONFIGURED")
+        self.assertEqual(result["proof_status"], "NOT_PROVEN")
+        self.assertNotIn("secret-resource-value", str(result))
+        self.assertNotIn("secret-marker-value", str(result))
+
+    def test_partial_program_config_never_falls_back_to_global_config(self):
+        # Any program-scoped fixture value disables the global fallback by
+        # design (anti-mixing): partial program configuration is incomplete,
+        # never silently completed from globals.
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+
+        names = {
+            "resource_id": "H350_PROGRAM_SAMPLE_RESOURCE_ID",
+            "marker": "H350_PROGRAM_SAMPLE_MARKER",
+            "target_template": "H350_PROGRAM_SAMPLE_TARGET_TEMPLATE",
+            "account_a": "H350_PROGRAM_SAMPLE_ACCOUNT_A_TOKEN",
+            "account_b": "H350_PROGRAM_SAMPLE_ACCOUNT_B_TOKEN",
+            "owner": "H350_PROGRAM_SAMPLE_OWNER_TOKEN",
+        }
+        env = {
+            names["resource_id"]: "program-resource-only",
+            "H350_SYNTHETIC_RESOURCE_ID": "global-resource",
+            "H350_SYNTHETIC_MARKER": "global-marker",
+            "H350_AUTH_TARGET_TEMPLATE":
+                "https://example.com/api/resources/{{resource_id_b}}",
+            "H350_ACCOUNT_A_TOKEN": "global-token-a",
+            "H350_ACCOUNT_B_TOKEN": "global-token-b",
+        }
+        endpoint = {"url": "https://example.com/api/resources/123",
+                    "scope_reference": "scope-a"}
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.account_access.credential_env_names",
+                   return_value=names), \
+             patch("hunter350.validation.run_validation_plan_data") as execute:
+            result = _run_owned_auth_fixture(self.program, endpoint)
+        self.assertIsNone(result)
+        execute.assert_not_called()
+
+    def test_owner_token_with_wrong_template_placeholder_is_blocked(self):
+        # An owner-only fixture whose template lacks {{resource_id}} is a
+        # template defect, not a missing-identity condition.
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+
+        endpoint = {"url": "https://example.com/api/resources/123",
+                    "scope_reference": "scope-a"}
+        env = {
+            "H350_SYNTHETIC_RESOURCE_ID": "res-1",
+            "H350_SYNTHETIC_MARKER": "marker-1",
+            "H350_AUTH_TARGET_TEMPLATE": "https://example.com/api/resources/fixed",
+            "H350_OWNER_TOKEN": "owner-token-value",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.account_access.sso_sessions_present",
+                   return_value=False):
+            result = _run_owned_auth_fixture(self.program, endpoint)
+        self.assertEqual(result["status"], "BLOCKED_FIXTURE_TEMPLATE")
+        self.assertEqual(result["proof_status"], "NOT_PROVEN")
+        self.assertNotIn("owner-token-value", str(result))
+
     def test_missing_owned_auth_fixture_cannot_be_counted_as_complete(self):
         scan = {
             "observations": [{

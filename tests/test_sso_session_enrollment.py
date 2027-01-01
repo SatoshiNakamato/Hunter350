@@ -592,9 +592,16 @@ class FixtureRunnerSsoTests(unittest.TestCase):
         self.assertEqual(captured["kwargs"]["cookie_a_override"], "session=va")
         self.assertEqual(captured["kwargs"]["cookie_b_override"], "session=vb")
 
-    def test_no_sessions_keeps_existing_no_config_path(self):
+    def test_no_identities_returns_distinct_blocked_status(self):
+        # Complete fixture configuration (setUp env) with no SSO sessions, no
+        # bearer pair and no owner token is a distinct, value-free blocked
+        # status -- not the incomplete-configuration SKIPPED path.
         with patch.object(account_access, "sso_sessions_present", return_value=False):
-            self.assertIsNone(self.run_fixture(self.program, self.endpoint))
+            result = self.run_fixture(self.program, self.endpoint)
+        self.assertEqual(result["status"], "BLOCKED_IDENTITIES_NOT_CONFIGURED")
+        self.assertEqual(result["proof_status"], "NOT_PROVEN")
+        self.assertNotIn("res-123", str(result))
+        self.assertNotIn("synthetic-marker-value", str(result))
 
 
 class EnrollmentFileCliTests(unittest.TestCase):

@@ -1523,6 +1523,17 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
     return outcome
 
 
+def _browser_memory_abort_deferral_seconds(attempts: int) -> int:
+    """Bounded escalating deferral after zero-page browser memory aborts.
+
+    300s doubling per consecutive abort, capped at one hour. This never
+    raises any memory limit; it only stops immediately relaunching Chromium
+    into the same 488 MB cgroup pressure that just aborted it.
+    """
+    exponent = max(0, min(int(attempts) - 1, 4))
+    return min(3600, 300 * (2 ** exponent))
+
+
 def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int,
                                    phase: str = "browser_recon") -> dict:
@@ -1543,12 +1554,46 @@ def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program
             ), 429)),
         )
     digest = str(outcome.get("inventory_digest") or "")
+    cursor_state = None
+    processed_pages = outcome.get("processed_pages", outcome.get("pages_rendered", 0))
+    try:
+        processed_pages = max(0, int(processed_pages or 0))
+    except (TypeError, ValueError):
+        processed_pages = 0
+    if outcome.get("status") == "BROWSER_MEMORY_PRESSURE_ABORTED" and processed_pages == 0:
+        # The watchdog aborted before any page completed (typically during
+        # Chromium launch under cgroup pressure). Idle admission will pass
+        # again next cycle and relaunch into the identical spike unless a
+        # deferral is recorded, so escalate through the existing work
+        # rate-limit mechanism instead. The attempt count rides in the
+        # cursor_state so it survives restarts but resets on any outcome
+        # that makes progress (cursor_state is rebuilt each set_work_cursor).
+        prior_attempts = 0
+        prior_state = cursor.get("cursor_state") if isinstance(cursor, dict) else None
+        if (digest and isinstance(prior_state, dict)
+                and str(cursor.get("inventory_digest") or "") == digest):
+            try:
+                prior_attempts = max(0, int(prior_state.get("memory_abort_attempts", 0) or 0))
+            except (TypeError, ValueError):
+                prior_attempts = 0
+        attempts = prior_attempts + 1
+        deferral_seconds = _browser_memory_abort_deferral_seconds(attempts)
+        memory.set_work_rate_limit(handle, phase, deferral_seconds, "BROWSER_MEMORY_PRESSURE")
+        outcome = {
+            **outcome,
+            "memory_abort_attempts": attempts,
+            "memory_abort_deferral_seconds": deferral_seconds,
+        }
+        cursor_state = {"memory_abort_attempts": attempts}
     if digest:
+        # On a zero-page abort the browser outcome's next_offset is the
+        # unprocessed seed offset, so this preserves the cursor exactly.
         memory.set_work_cursor(
             handle, phase, digest,
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_pages", 0) or 0),
             cycle_complete=outcome.get("coverage_complete") is True,
+            cursor_state=cursor_state,
         )
     return outcome
 
@@ -2286,7 +2331,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 result_row.get("http_status") is not None
                 or result_status not in {
                     "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "BLOCKED_SCOPE_RECHECK",
-                    "SKIPPED_NO_OWNED_FIXTURE", "OPENAPI_PATH_TEMPLATE",
+                    "SKIPPED_NO_OWNED_FIXTURE", "BLOCKED_IDENTITIES_NOT_CONFIGURED",
+                    "OPENAPI_PATH_TEMPLATE",
                 }
             ):
                 actively_checked.add(result_url)

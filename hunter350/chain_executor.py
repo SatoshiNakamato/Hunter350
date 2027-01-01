@@ -235,7 +235,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 processed += 1
                 terminal_skip = validator_status in {
                     "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
-                    "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                    "SKIPPED_NO_OWNED_FIXTURE", "BLOCKED_IDENTITIES_NOT_CONFIGURED",
+                    "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
                 }
