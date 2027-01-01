@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 
@@ -89,6 +90,28 @@ def _soft_failure(operation: str, exc: Exception) -> None:
           flush=True)
 
 
+def _persisted_epoch(value: object) -> float:
+    """Persisted epoch fields are JSON numbers; anything else (strings,
+    bools, nulls, NaN/inf) is malformed and reads as 0 instead of
+    raising ValueError into the worker cycle (mirrors the
+    coordinator's persisted-number rule)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    result = float(value)
+    return result if math.isfinite(result) else 0.0
+
+
+def _persisted_token(value: object) -> int | None:
+    """Strict fencing-token read: ints and integral finite floats only;
+    anything else is malformed and reported as None (never a match)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) \
+            and not (math.isfinite(value) and value.is_integer()):
+        return None
+    return int(value)
+
+
 def adopt_dispatched_nuclei(coordinator: RemoteJobCoordinator | None,
                             manifest: JobManifest) -> tuple[str, float]:
     """Return ``(run_ref, dispatched_epoch)`` for an already-dispatched job."""
@@ -101,7 +124,7 @@ def adopt_dispatched_nuclei(coordinator: RemoteJobCoordinator | None,
         return "", 0
     if row is None or row.get("state") != "DISPATCHED" or not row.get("run_ref"):
         return "", 0
-    return str(row["run_ref"]), float(row.get("dispatched_epoch", 0) or 0)
+    return str(row["run_ref"]), _persisted_epoch(row.get("dispatched_epoch"))
 
 
 def record_nuclei_dispatch(coordinator: RemoteJobCoordinator | None,
@@ -140,13 +163,18 @@ def record_nuclei_result(coordinator: RemoteJobCoordinator | None,
         if len(result_bytes) > 512 * 1024:
             _soft_failure("result record", ValueError("result exceeds object bound"))
             return
+        token = _persisted_token(row.get("fencing_token"))
+        if token is None:
+            _soft_failure("result record", ValueError(
+                "persisted fencing token is malformed"))
+            return
         # Upload-to-reference is one critical section: hold the
         # publication gate from the result upload until the
         # fence-protected finish() commit references it.
         with coordinator.store.publication_gate("writer") as gate_lease:
             object_id = coordinator.store.put_object(result_bytes)
             coordinator.finish(
-                manifest.job_id, OWNER, int(row.get("fencing_token", 0)),
+                manifest.job_id, OWNER, token,
                 result_object_id=object_id, _gate_lease=gate_lease)
     except (JobQueueError, LeaseConflict,) as exc:
         _soft_failure("result record", exc)
@@ -184,8 +212,13 @@ def record_nuclei_failure(coordinator: RemoteJobCoordinator | None,
         row = coordinator.find_by_idempotency_key(manifest.idempotency_key)
         if row is None or row.get("state") not in {"LEASED", "DISPATCHED"}:
             return
+        token = _persisted_token(row.get("fencing_token"))
+        if token is None:
+            _soft_failure("failure record", ValueError(
+                "persisted fencing token is malformed"))
+            return
         coordinator.release_for_retry(
-            manifest.job_id, OWNER, int(row.get("fencing_token", 0)),
+            manifest.job_id, OWNER, token,
             delay_seconds=delay_seconds, now=time.time())
     except Exception as exc:  # noqa: BLE001 - mirror layer stays fail-soft
         _soft_failure("failure record", exc)

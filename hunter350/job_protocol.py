@@ -128,6 +128,11 @@ class JobManifest:
             _bounded_text(getattr(self, name), name, 64, pattern=_DIGEST)
         if not isinstance(self.targets, tuple) or len(self.targets) > MAX_TARGETS:
             raise JobProtocolError("target inventory exceeds limit")
+        if not self.targets:
+            # An empty inventory can never produce findings for any
+            # supported adapter (nuclei.scan iterates explicit
+            # targets); enqueueing it would burn a dispatch on a no-op.
+            raise JobProtocolError("target inventory must not be empty")
         for row in self.targets:
             _validate_target(row)
         _bounded_int(self.attempt, "attempt", 0, 100)

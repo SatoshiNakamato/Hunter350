@@ -511,5 +511,59 @@ class HttpDiagnosticAggregationTests(unittest.TestCase):
             self.assertNotIn(secret, rendered)
 
 
+    def test_catch_all_overflow_never_merges_unrelated_events(self):
+        # Beyond the coarse-bucket cap, overflow must not collapse
+        # distinct event identities into one counter reported under
+        # whichever event happens to roll the window. The catch-all
+        # is keyed by (event, phase) and its summary carries no
+        # borrowed status/exception classification.
+        def emit(event, fields, now):
+            from contextlib import redirect_stdout
+
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                _emit_http_diagnostic(event, fields, now=now)
+            return [json.loads(line)
+                    for line in buffer.getvalue().splitlines() if line.strip()]
+
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        for status in range(400, 400 + _HTTP_DIAG_MAX_OVERFLOW_KEYS):
+            lines = self._emit(
+                self._fields(host="late.example.com", http_status=status),
+                now=101.0)
+            self.assertEqual(len(lines), 1)
+            self.assertTrue(lines[0].get("overflow"))
+        transport = {"phase": "discovery_observe", "error_class": "timeout",
+                     "exception_type": "TimeoutError",
+                     "host": "late.example.com", "path_class": "missing",
+                     "path_depth": 1}
+        first = emit("transport_failure", transport, now=102.0)
+        self.assertEqual(len(first), 1)
+        self.assertTrue(first[0].get("overflow"))
+        self.assertEqual(emit("transport_failure", transport, now=103.0), [])
+        self.assertEqual(emit("transport_failure", transport, now=104.0), [])
+        # A different event gets its own immediate overflow line, not a
+        # silent increment of transport_failure's counter.
+        other = self._emit(
+            self._fields(host="late.example.com", http_status=499), now=105.0)
+        self.assertEqual(len(other), 1)
+        self.assertTrue(other[0].get("overflow"))
+        # Keep full keys unexpired so the bucket (not a promoted full
+        # key) rolls over at t=200.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=199.0)
+        rollover = emit("transport_failure", transport, now=200.0)
+        summaries = [row for row in rollover
+                     if row["event"] == "transport_failure_summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["count"], 3)
+        self.assertTrue(summaries[0].get("overflow"))
+        self.assertEqual(summaries[0]["phase"], "discovery_observe")
+        self.assertNotIn("error_class", summaries[0])
+        self.assertNotIn("http_status", summaries[0])
+        self.assertIsNone(summaries[0].get("exception_type"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,27 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
         self.assertEqual(second["job"]["job_id"], first["job"]["job_id"])
         self.assertEqual(len(self.coordinator._load()[0]["jobs"]), 1)
 
+    def test_enqueue_rejects_reused_job_id_with_different_key(self):
+        # job_id uniqueness is independent of the idempotency key:
+        # two rows sharing a job_id would shadow each other in _find()
+        # (get/claim/finish all resolve the first match), making queue
+        # identity ambiguous. Same ID + same key stays an idempotent
+        # DUPLICATE; different ID + same key stays DUPLICATE by key.
+        first = _manifest("job-one", idempotency_key="aa" * 32)
+        self.assertEqual(self.coordinator.enqueue(first)["status"], "ENQUEUED")
+        retry = self.coordinator.enqueue(
+            _manifest("job-one", idempotency_key="aa" * 32))
+        self.assertEqual(retry["status"], "DUPLICATE")
+        with self.assertRaises(JobQueueError):
+            self.coordinator.enqueue(
+                _manifest("job-one", idempotency_key="bb" * 32))
+        self.assertEqual(len(self.coordinator._load()[0]["jobs"]), 1)
+        by_key = self.coordinator.enqueue(
+            _manifest("job-two", idempotency_key="aa" * 32))
+        self.assertEqual(by_key["status"], "DUPLICATE")
+        self.assertEqual(by_key["job"]["job_id"], first.job_id)
+        self.assertEqual(len(self.coordinator._load()[0]["jobs"]), 1)
+
     def test_enqueue_never_stores_plaintext_manifest(self):
         manifest = _manifest("job-one")
         self.coordinator.enqueue(manifest)
@@ -284,6 +305,93 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
             "remote-jobs",
             {"schema_version": 1, "sequence": 41, "jobs": rows},
             expected_sha=revision)
+
+    def test_malformed_lease_until_fails_closed_and_reclaims(self):
+        # Persisted lease_until values that are not finite JSON numbers
+        # must read as expired: renewal conflicts (never silently
+        # grants, never bare-ValueError crashes) and expiry reclaims
+        # the row instead of wedging the single active slot.
+        for bad in ("not-a-timestamp", None, True, [2000]):
+            with self.subTest(bad=repr(bad)):
+                row = self._crafted_row(1, "LEASED", 100.0)
+                row["lease_until"] = bad
+                self._craft_queue([row])
+                with self.assertRaises(LeaseConflict):
+                    self.coordinator.renew_lease(
+                        row["job_id"], "owner-a", 3, now=1000.0)
+                expired = self.coordinator.expire_stale(now=1000.0)
+                self.assertEqual([r["state"] for r in expired], ["PENDING"])
+                # Claim after the retry backoff has elapsed.
+                claimed = self.coordinator.claim_next("owner-b", now=2000.0)
+                self.assertIsNotNone(claimed)
+
+    def test_nonfinite_and_string_lease_until_never_honored(self):
+        # NaN compares false against every deadline (a forever-lease if
+        # honored), inf likewise; numeric strings are not numbers and
+        # must not be silently honored as far-future leases either.
+        # (NaN is omitted: write_document's authenticated read-back
+        # rejects NaN documents, so it can never be persisted.)
+        for bad in (float("inf"), "9999999999"):
+            with self.subTest(bad=repr(bad)):
+                row = self._crafted_row(2, "LEASED", 100.0)
+                row["lease_until"] = bad
+                self._craft_queue([row])
+                expired = self.coordinator.expire_stale(now=1000.0)
+                self.assertEqual([r["state"] for r in expired], ["PENDING"])
+
+    def test_malformed_fencing_token_never_matches(self):
+        # A bool True persisted token must not compare equal to a real
+        # token of 1; malformed tokens conflict rather than match.
+        row = self._crafted_row(3, "LEASED", 100.0)
+        row["lease_until"] = 2000.0
+        row["fencing_token"] = True
+        self._craft_queue([row])
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.renew_lease(row["job_id"], "owner-a", 1, now=1000.0)
+        # An integral float token (JSON 3.0) still matches token 3.
+        row["fencing_token"] = 3.0
+        self._craft_queue([row])
+        renewed = self.coordinator.renew_lease(
+            row["job_id"], "owner-a", 3, now=1000.0)
+        self.assertGreater(renewed["lease_until"], 1000.0)
+
+    def test_malformed_row_numerics_do_not_crash_claim_dispatch_expire(self):
+        row = self._crafted_row(4, "PENDING", 100.0)
+        row.update({
+            "not_before_epoch": "soon",
+            "fencing_token": None,
+            "claim_attempts": "abc",
+            "timeout_seconds": "abc",
+        })
+        self._craft_queue([row])
+        claimed = self.coordinator.claim_job(row["job_id"], "owner-a", now=1000.0)
+        self.assertEqual(claimed["fencing_token"], 1)
+        self.assertEqual(claimed["claim_attempts"], 1)
+        dispatched = self.coordinator.mark_dispatched(
+            row["job_id"], "owner-a", 1, run_ref="run-1", now=1000.0)
+        # Malformed timeout falls back to the default lease bound.
+        self.assertEqual(dispatched["deadline_epoch"], 1000.0 + 900 + 600)
+
+    def test_malformed_sequence_does_not_crash_commit(self):
+        _current, revision = self.store.read_document("remote-jobs")
+        self.store.write_document(
+            "remote-jobs",
+            {"schema_version": 1, "sequence": "abc", "jobs": []},
+            expected_sha=revision)
+        result = self.coordinator.enqueue(_manifest("job-one"))
+        self.assertEqual(result["status"], "ENQUEUED")
+        self.assertEqual(self.coordinator._load()[0]["sequence"], 1)
+
+    def test_lease_until_at_expiry_boundary_is_expired(self):
+        row = self._crafted_row(5, "LEASED", 100.0)
+        row["lease_until"] = 1000.0
+        self._craft_queue([row])
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.renew_lease(
+                row["job_id"], "owner-a", 3, now=1000.0)
+        renewed = self.coordinator.renew_lease(
+            row["job_id"], "owner-a", 3, now=999.5)
+        self.assertAlmostEqual(renewed["lease_until"], 999.5 + 900)
 
     def test_compact_keeps_recent_terminal_and_all_active(self):
         rows = [self._crafted_row(i, "COMMITTED", 100.0 * (i + 1)) for i in range(5)]

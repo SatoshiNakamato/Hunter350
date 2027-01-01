@@ -16,6 +16,11 @@ on:
       - "tests/test_remote_job_coordinator.py"
       - "tests/test_remote_job_service.py"
       - "tests/test_research_state_migration.py"
+      - "tests/test_browser_resource_limits.py"
+      - "tests/test_chain_executor.py"
+      - "tests/test_validation_inventory_diagnostics.py"
+      - "tests/test_safe_http.py"
+      - "tests/test_transport_diagnostics.py"
       - ".github/workflows/memory-512mb-e2e.yml"
   workflow_dispatch:
 

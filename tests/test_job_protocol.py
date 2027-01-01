@@ -120,6 +120,20 @@ class JobProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(JobProtocolError, "target inventory"):
             _manifest(targets=[row]).validate()
 
+    def test_empty_target_inventory_rejected(self):
+        # An empty inventory can never produce findings: the only
+        # implemented adapter (nuclei.scan) iterates explicit targets,
+        # so accepting it would enqueue a no-op dispatch. Rejected at
+        # validation, on both the direct and from_bytes paths.
+        with self.assertRaisesRegex(JobProtocolError,
+                                     "target inventory must not be empty"):
+            _manifest(targets=()).validate()
+        payload = json.loads(_manifest().to_bytes())
+        payload["targets"] = []
+        with self.assertRaisesRegex(JobProtocolError,
+                                     "target inventory must not be empty"):
+            JobManifest.from_bytes(json.dumps(payload).encode())
+
     def test_oversized_manifest_rejected(self):
         row = {"url": "https://example.com/" + "a" * 2000, "scope_reference": "doc-1"}
         with self.assertRaisesRegex(JobProtocolError, "byte limit"):

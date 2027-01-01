@@ -374,11 +374,15 @@ _HTTP_DIAG_WINDOW_SECONDS = 60.0
 _HTTP_DIAG_MAX_KEYS = 256
 # Keys beyond the full-key cap aggregate into coarse overflow buckets
 # keyed by (event, phase, status, exception) — never by host/path, so
-# bucket cardinality stays tiny. A single catch-all bucket absorbs any
-# further cardinality. Total state is therefore hard-bounded at
-# _HTTP_DIAG_MAX_KEYS + _HTTP_DIAG_MAX_OVERFLOW_KEYS + 1 entries no
-# matter how many distinct endpoints the worker ever sees, and repeats
-# of unseen keys can never degrade into one log line per request.
+# bucket cardinality stays tiny. Beyond the coarse-bucket cap, one
+# catch-all bucket per (event, phase) absorbs any further cardinality:
+# event and phase are internal constants in production (two events,
+# a handful of operation labels), so catch-all entries stay tiny too,
+# and a catch-all summary is honestly unclassified (no borrowed
+# status/exception from whichever call rolls the window). Total state
+# is therefore hard-bounded no matter how many distinct endpoints the
+# worker ever sees, and repeats of unseen keys can never degrade into
+# one log line per request.
 _HTTP_DIAG_MAX_OVERFLOW_KEYS = 16
 _HTTP_DIAG_LOCK = threading.Lock()
 _HTTP_DIAG_STATE: dict[tuple, dict] = {}
@@ -485,20 +489,28 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
                     "window_start": current, "count": 1, "identity": identity}
             else:
                 bucket = _HTTP_DIAG_OVERFLOW.get(overflow_key)
+                bucket_identity = {**identity, "host": None,
+                                   "path_class": None, "overflow": True}
                 if bucket is None and len(_HTTP_DIAG_OVERFLOW) >= _HTTP_DIAG_MAX_OVERFLOW_KEYS:
-                    overflow_key = ("__overflow_catch_all__",)
+                    # Last resort: key by (event, phase) only, so
+                    # unrelated event identities never merge into one
+                    # counter; the summary identity drops the
+                    # status/exception classification entirely rather
+                    # than borrowing the rolling call's.
+                    overflow_key = (event, str(fields.get("phase") or ""))
+                    bucket_identity = {
+                        "phase": fields.get("phase"),
+                        "exception_type": None, "host": None,
+                        "path_class": None, "overflow": True}
                     bucket = _HTTP_DIAG_OVERFLOW.get(overflow_key)
                 if bucket is None:
                     _HTTP_DIAG_OVERFLOW[overflow_key] = {
                         "window_start": current, "count": 1,
-                        "identity": {**identity, "host": None,
-                                     "path_class": None, "overflow": True}}
+                        "identity": bucket_identity}
                     emitted_fields = {**fields, "overflow": True}
                 else:
                     summary, emit_now = _diag_touch(
-                        bucket, {**identity, "host": None,
-                                 "path_class": None, "overflow": True},
-                        fields, current)
+                        bucket, bucket_identity, fields, current)
                     if summary is not None:
                         summaries.append(summary)
                     if emit_now:

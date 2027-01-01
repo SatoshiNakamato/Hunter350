@@ -12,6 +12,7 @@ with bounded attempts and retry backoff so no job is lost or stuck.
 from __future__ import annotations
 
 import copy
+import math
 import time
 from typing import Any
 
@@ -50,6 +51,35 @@ def _retry_backoff_seconds(claim_attempts: int) -> int:
     return min(3600, 60 * (2 ** min(max(claim_attempts, 1), 6)))
 
 
+def _epoch_value(value: Any) -> float:
+    """Persisted epoch fields are JSON numbers. Anything else —
+    strings, bools, nulls, NaN/inf from a literal — is malformed and
+    reads as 0 (expired), so corrupt rows fail closed: they never
+    grant or extend a lease, never wedge expiry, and never crash
+    callers with bare ValueError/TypeError from float()."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    result = float(value)
+    return result if math.isfinite(result) else 0.0
+
+
+def _int_or_none(value: Any) -> int | None:
+    """Strict persisted-integer read: ints and integral finite floats
+    only. Bools (True == 1), numeric strings, nulls, and non-integral
+    values are malformed and never match a real fencing token."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) \
+            and not (math.isfinite(value) and value.is_integer()):
+        return None
+    return int(value)
+
+
+def _int_value(value: Any) -> int:
+    parsed = _int_or_none(value)
+    return parsed if parsed is not None else 0
+
+
 class RemoteJobCoordinator:
     """Durable queue over one encrypted CAS document in the state store."""
 
@@ -81,7 +111,7 @@ class RemoteJobCoordinator:
 
     def _commit(self, document: dict[str, Any], revision: str | None,
                 gate_lease: dict | None = None) -> str:
-        document["sequence"] = int(document.get("sequence", 0)) + 1
+        document["sequence"] = _int_value(document.get("sequence")) + 1
         try:
             return self._store.write_document(
                 QUEUE_DOCUMENT, document, expected_sha=revision,
@@ -101,8 +131,8 @@ class RemoteJobCoordinator:
                      current_time: float, allowed: tuple[str, ...]) -> dict:
         if (row is None or row.get("state") not in allowed
                 or row.get("lease_owner") != owner
-                or row.get("fencing_token") != fencing_token
-                or float(row.get("lease_until", 0) or 0) <= current_time):
+                or _int_or_none(row.get("fencing_token")) != fencing_token
+                or _epoch_value(row.get("lease_until")) <= current_time):
             raise LeaseConflict("Lease owner or fencing token is stale.")
         return row
 
@@ -123,6 +153,15 @@ class RemoteJobCoordinator:
             )
             if existing is not None:
                 return {"status": "DUPLICATE", "job": copy.deepcopy(existing)}
+            # job_id uniqueness is independent of the idempotency key:
+            # two rows sharing a job_id would shadow each other in
+            # _find() (get/claim/finish resolve the first match), so a
+            # reused job_id under a different key is rejected here,
+            # inside the CAS retry loop, before any upload/commit.
+            if any(row.get("job_id") == manifest.job_id for row in rows):
+                raise JobQueueError(
+                    "A job with this job ID already exists under a "
+                    "different idempotency key.")
             if len(rows) >= MAX_QUEUE_ITEMS:
                 raise JobQueueError("Remote job queue is full.")
             # Upload-to-reference is one critical section: hold the
@@ -196,13 +235,13 @@ class RemoteJobCoordinator:
                 raise JobQueueError("Job does not exist.")
             if row.get("state") != "PENDING":
                 raise LeaseConflict("Job is not pending.")
-            if float(row.get("not_before_epoch", 0) or 0) > current_time:
+            if _epoch_value(row.get("not_before_epoch")) > current_time:
                 raise LeaseConflict("Job retry backoff has not elapsed.")
             active = next(
                 (other for other in current["jobs"]
                  if other is not row
                  and other.get("state") in {"LEASED", "DISPATCHED"}
-                 and float(other.get("lease_until", 0) or 0) > current_time),
+                 and _epoch_value(other.get("lease_until")) > current_time),
                 None,
             )
             if active is not None:
@@ -210,8 +249,8 @@ class RemoteJobCoordinator:
             row["state"] = "LEASED"
             row["lease_owner"] = owner
             row["lease_until"] = current_time + duration
-            row["fencing_token"] = int(row.get("fencing_token", 0)) + 1
-            row["claim_attempts"] = int(row.get("claim_attempts", 0)) + 1
+            row["fencing_token"] = _int_value(row.get("fencing_token")) + 1
+            row["claim_attempts"] = _int_value(row.get("claim_attempts")) + 1
             try:
                 self._commit(current, revision)
                 return copy.deepcopy(row)
@@ -231,7 +270,7 @@ class RemoteJobCoordinator:
             active = next(
                 (row for row in rows
                  if row.get("state") in {"LEASED", "DISPATCHED"}
-                 and float(row.get("lease_until", 0) or 0) > current_time),
+                 and _epoch_value(row.get("lease_until")) > current_time),
                 None,
             )
             if active is not None:
@@ -239,9 +278,9 @@ class RemoteJobCoordinator:
             candidate = next(
                 (row for row in rows
                  if (row.get("state") == "PENDING"
-                     and float(row.get("not_before_epoch", 0) or 0) <= current_time)
+                     and _epoch_value(row.get("not_before_epoch")) <= current_time)
                  or (row.get("state") == "LEASED"
-                     and float(row.get("lease_until", 0) or 0) <= current_time)),
+                     and _epoch_value(row.get("lease_until")) <= current_time)),
                 None,
             )
             if candidate is None:
@@ -249,8 +288,10 @@ class RemoteJobCoordinator:
             candidate["state"] = "LEASED"
             candidate["lease_owner"] = owner
             candidate["lease_until"] = current_time + duration
-            candidate["fencing_token"] = int(candidate.get("fencing_token", 0)) + 1
-            candidate["claim_attempts"] = int(candidate.get("claim_attempts", 0)) + 1
+            candidate["fencing_token"] = (
+                _int_value(candidate.get("fencing_token")) + 1)
+            candidate["claim_attempts"] = (
+                _int_value(candidate.get("claim_attempts")) + 1)
             candidate["dispatched_epoch"] = 0
             candidate["deadline_epoch"] = 0
             candidate["run_ref"] = ""
@@ -297,7 +338,9 @@ class RemoteJobCoordinator:
             row = self._check_lease(
                 self._find(current["jobs"], job_id), owner, fencing_token,
                 current_time, ("LEASED",))
-            timeout = int(row.get("timeout_seconds") or DEFAULT_LEASE_SECONDS)
+            timeout = _int_value(row.get("timeout_seconds"))
+            if timeout <= 0:
+                timeout = DEFAULT_LEASE_SECONDS
             row["state"] = "DISPATCHED"
             row["run_ref"] = run_ref
             row["dispatched_epoch"] = current_time
@@ -371,15 +414,16 @@ class RemoteJobCoordinator:
             expired = []
             for row in current["jobs"]:
                 state = row.get("state")
-                if state == "LEASED" and float(row.get("lease_until", 0) or 0) <= current_time:
+                if state == "LEASED" and \
+                        _epoch_value(row.get("lease_until")) <= current_time:
                     expired.append(row)
-                elif state == "DISPATCHED" and float(
-                        row.get("deadline_epoch", 0) or 0) <= current_time:
+                elif state == "DISPATCHED" and \
+                        _epoch_value(row.get("deadline_epoch")) <= current_time:
                     expired.append(row)
             if not expired:
                 return []
             for row in expired:
-                if int(row.get("claim_attempts", 0)) >= MAX_CLAIMS:
+                if _int_value(row.get("claim_attempts")) >= MAX_CLAIMS:
                     row["state"] = "FAILED_FINAL"
                     row["finished_epoch"] = current_time
                     row["lease_owner"] = ""
@@ -389,7 +433,7 @@ class RemoteJobCoordinator:
                     self._reset_to_pending(
                         row, current_time,
                         not_before=current_time + _retry_backoff_seconds(
-                            int(row.get("claim_attempts", 0))))
+                            _int_value(row.get("claim_attempts"))))
             try:
                 self._commit(current, revision)
                 return copy.deepcopy(expired)
@@ -424,12 +468,9 @@ class RemoteJobCoordinator:
 
             def _finish_key(row: dict) -> tuple[float, str]:
                 finished = row.get("finished_epoch") \
-                    or row.get("created_epoch") or 0
-                try:
-                    finished_value = float(finished)
-                except (TypeError, ValueError):
-                    finished_value = 0.0
-                return (finished_value, str(row.get("job_id") or ""))
+                    or row.get("created_epoch")
+                return (_epoch_value(finished),
+                        str(row.get("job_id") or ""))
 
             terminal.sort(key=_finish_key)
             pruned = terminal[:excess]

@@ -173,6 +173,21 @@ class RemoteJobServiceTests(unittest.TestCase):
         self.assertEqual(run_ref, "request-999")
         self.assertGreater(epoch, 0)
 
+    def test_adoption_tolerates_malformed_dispatched_epoch(self):
+        # A malformed persisted dispatched_epoch must not crash the
+        # worker cycle: adoption falls back to epoch 0.
+        manifest = _manifest()
+        remote_job_service.record_nuclei_dispatch(
+            self.coordinator, manifest, "request-777")
+        document, revision = self.store.read_document("remote-jobs")
+        document["jobs"][0]["dispatched_epoch"] = "not-a-timestamp"
+        self.store.write_document(
+            "remote-jobs", document, expected_sha=revision)
+        run_ref, epoch = remote_job_service.adopt_dispatched_nuclei(
+            self.coordinator, manifest)
+        self.assertEqual(run_ref, "request-777")
+        self.assertEqual(epoch, 0)
+
     def test_result_record_stores_and_commits_once(self):
         manifest = _manifest()
         remote_job_service.record_nuclei_dispatch(
