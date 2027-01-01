@@ -20,8 +20,12 @@ Network-path facts these tests are built around (verified in the code):
   processing are the real production code.
 """
 import hashlib
+import os
+import shutil
 import socket
 import ssl
+import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -38,6 +42,10 @@ from hunter350.safe_http import resolve_public_https_target
 from hunter350.scope import ScopedAsset
 
 PUBLIC_IP = "93.184.216.34"
+
+# Captured at import, before any mocking patches the shared socket module.
+_REAL_GETADDRINFO = socket.getaddrinfo
+_REAL_CREATE_CONNECTION = socket.create_connection
 
 
 def _answer(ip, port=443):
@@ -350,6 +358,156 @@ class RealRequestTransportTests(unittest.TestCase):
             result = _request(self.URL)
         self.assertIsNone(result["status"])
         self.assertEqual(transport.connections, [])
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl CLI required to generate test certificates")
+class RealTlsRequestTests(unittest.TestCase):
+    """``_request`` over a real TLS handshake to a loopback test server.
+
+    The socketpair tests in this file fake the TLS handshake step; these
+    do not. DNS answers and the TCP dial are substituted at the socket
+    boundary (dial captured, then redirected to loopback), while the
+    production opener/context perform real certificate verification for
+    the original hostname (``example.com``) via an ``SSL_CERT_FILE``
+    test trust store. Full opener-level coverage lives in
+    ``tests/test_safe_http.py::RealCertificateVerificationTests``.
+    """
+
+    HOST = "example.com"
+    URL = ("https://example.com/redirect?next="
+           + quote("https://callback.example/TOKEN123", safe=""))
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmpdir = tempfile.TemporaryDirectory(
+            prefix="hunter350-canary-tls-tests-")
+        cls.addClassCleanup(cls._tmpdir.cleanup)
+        root = cls._tmpdir.name
+
+        def path(name):
+            return os.path.join(root, name)
+
+        def openssl(*args):
+            subprocess.run(("openssl", *args), check=True,
+                           capture_output=True, text=True, timeout=60)
+
+        for ca in ("ca1", "ca2"):
+            openssl("req", "-x509", "-newkey", "rsa:2048",
+                    "-keyout", path(f"{ca}.key"), "-out", path(f"{ca}.crt"),
+                    "-days", "2", "-nodes", "-subj", f"/CN=Hunter350-Test-{ca}",
+                    "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        openssl("req", "-newkey", "rsa:2048", "-keyout", path("server.key"),
+                "-out", path("server.csr"), "-nodes",
+                "-subj", f"/CN={cls.HOST}")
+
+        def issue(name, ca, san):
+            ext_path = path(f"{name}.ext")
+            with open(ext_path, "w", encoding="ascii") as handle:
+                handle.write(f"[ext]\nsubjectAltName={san}\n")
+            openssl("x509", "-req", "-in", path("server.csr"),
+                    "-CA", path(f"{ca}.crt"), "-CAkey", path(f"{ca}.key"),
+                    "-CAcreateserial", "-out", path(f"{name}.crt"),
+                    "-days", "2", "-extfile", ext_path, "-extensions", "ext")
+
+        issue("valid", "ca1", f"DNS:{cls.HOST}")
+        issue("mismatch", "ca1", "DNS:other.example")
+        issue("untrusted", "ca2", f"DNS:{cls.HOST}")
+        cls._ca = path("ca1.crt")
+        cls._server_key = path("server.key")
+        cls._certs = {name: path(f"{name}.crt")
+                      for name in ("valid", "mismatch", "untrusted")}
+
+    def _serve_once(self, cert_name):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self._certs[cert_name], self._server_key)
+        sni_names = []
+        context.set_servername_callback(
+            lambda _sslobj, server_name, _ctx: sni_names.append(server_name))
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(10)
+        port = listener.getsockname()[1]
+        events = []
+
+        def serve():
+            try:
+                connection, _peer = listener.accept()
+                try:
+                    tls_socket = context.wrap_socket(connection,
+                                                     server_side=True)
+                except ssl.SSLError as exc:
+                    events.append(("handshake_error", type(exc).__name__))
+                    return
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = tls_socket.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                events.append(("request",
+                               data.decode("iso-8859-1").split("\r\n")[0]))
+                tls_socket.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"
+                    b"Connection: close\r\n\r\n")
+                tls_socket.close()
+            except OSError as exc:
+                events.append(("server_error", type(exc).__name__))
+            finally:
+                listener.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return port, thread, sni_names, events
+
+    def _request_tls(self, cert_name):
+        port, thread, sni_names, events = self._serve_once(cert_name)
+        connect_addresses = []
+
+        def fake_getaddrinfo(host, port_arg, *args, **kwargs):
+            if host in ("127.0.0.1", "localhost", "::1"):
+                return _REAL_GETADDRINFO(host, port_arg, *args, **kwargs)
+            return _answer(PUBLIC_IP, port_arg)
+
+        def fake_create_connection(address, timeout=None,
+                                   source_address=None):
+            connect_addresses.append(address)
+            return _REAL_CREATE_CONNECTION(
+                ("127.0.0.1", port), timeout=timeout)
+
+        with patch.dict(os.environ, {"SSL_CERT_FILE": self._ca}), \
+             patch("hunter350.safe_http.socket.getaddrinfo",
+                   side_effect=fake_getaddrinfo), \
+             patch("hunter350.safe_http.socket.create_connection",
+                   side_effect=fake_create_connection):
+            result = _request(self.URL)
+        thread.join(10)
+        self.assertFalse(thread.is_alive(), "TLS server thread did not finish")
+        return result, connect_addresses, sni_names, events
+
+    def test_request_succeeds_with_trusted_certificate_for_hostname(self):
+        result, addresses, sni_names, events = self._request_tls("valid")
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(addresses, [(PUBLIC_IP, 443)])
+        self.assertEqual(sni_names, [self.HOST])
+        self.assertEqual(events[0][0], "request")
+
+    def test_request_rejects_untrusted_certificate(self):
+        result, addresses, sni_names, events = self._request_tls("untrusted")
+        self.assertIsNone(result["status"])
+        self.assertEqual(result["error"], "URLError")
+        self.assertEqual(addresses, [(PUBLIC_IP, 443)])
+        self.assertEqual(sni_names, [self.HOST])
+        self.assertEqual(events[0][0], "handshake_error")
+
+    def test_request_rejects_hostname_mismatched_certificate(self):
+        result, addresses, sni_names, events = self._request_tls("mismatch")
+        self.assertIsNone(result["status"])
+        self.assertEqual(result["error"], "URLError")
+        self.assertEqual(addresses, [(PUBLIC_IP, 443)])
+        self.assertEqual(sni_names, [self.HOST])
+        self.assertEqual(events[0][0], "handshake_error")
 
 
 class OpenRedirectCanaryRealTransportTests(unittest.TestCase):
