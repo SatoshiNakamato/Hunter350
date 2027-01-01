@@ -111,7 +111,10 @@ def account_credentials_status(program_handle: str) -> dict:
     env_ready = bool(not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
                      and values["account_a"] and values["account_b"]
                      and values["account_a"] != values["account_b"])
-    sso_ready = sso_sessions_ready(program_handle)
+    # Present-but-stale sessions are re-verified (and operator secret files
+    # imported) so a valid OAuth session never reads as "credentials missing"
+    # merely because its last verification aged out of the TTL.
+    sso_ready = ensure_sso_sessions_verified(program_handle)
     two_credentials_ready = env_ready or vault_ready or sso_ready
     owner_credentials_ready = bool(values["owner"])
     two_ready = bool(two_credentials_ready and resource_ready)
@@ -222,17 +225,43 @@ def sso_sessions_ready(program_handle: str) -> bool:
     return True
 
 
-def ensure_sso_sessions_verified(program_handle: str) -> bool:
-    """Return readiness, server-verifying stored sessions once if stale.
+# Process-local throttle for failed re-verification attempts: readiness is
+# consulted from several production paths per cycle, and an unreachable or
+# unconfigured identity endpoint must not turn every consultation into a
+# fresh pair of timed-out identity requests.
+_SSO_VERIFY_ATTEMPTS: dict[str, float] = {}
+_SSO_REVERIFY_MIN_INTERVAL_SECONDS = 30.0
 
-    Makes no network call when no sessions are enrolled. Invalid or
-    unverifiable sessions fail closed and are marked in the vault so
-    they are not repeatedly used.
+
+def ensure_sso_sessions_verified(program_handle: str) -> bool:
+    """Return readiness, importing and server-verifying sessions if needed.
+
+    Operator secret files (``H350_SSO_ENROLL_FILE_A`` / ``_B``) are imported
+    first — the no-terminal Northflank enrollment path — then stored
+    sessions are server-verified once when stale. Unchanged files and
+    fresh verifications cost no network call. Invalid or unverifiable
+    sessions fail closed and are marked in the vault.
     """
+    if sso_sessions_ready(program_handle):
+        return True
+    try:
+        from .sso_enrollment import import_configured_sso_files
+
+        import_configured_sso_files(program_handle)
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; verify below still runs
+        pass
     if sso_sessions_ready(program_handle):
         return True
     if not sso_sessions_present(program_handle):
         return False
+    import time as _time
+
+    handle_key = str(program_handle or "")
+    now = _time.time()
+    last_attempt = _SSO_VERIFY_ATTEMPTS.get(handle_key, 0.0)
+    if last_attempt and now - last_attempt < _SSO_REVERIFY_MIN_INTERVAL_SECONDS:
+        return False
+    _SSO_VERIFY_ATTEMPTS[handle_key] = now
     try:
         from .sso_enrollment import verify_stored_sessions
 

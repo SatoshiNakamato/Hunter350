@@ -482,11 +482,78 @@ def _startup_notification_healthcheck() -> None:
               "; healthcheck_only=true; report_delivery=WAITING_FOR_VALIDATED_FINDING; message_sent=false.", flush=True)
 
 
+def _startup_sso_enrollment() -> None:
+    """Import secret-file SSO sessions and report exact operator next steps.
+
+    No-terminal (Northflank) enrollment: operator OAuth sign-in happens in
+    the operator's own browser; the exported storage-state JSON is mounted
+    as a secret file (``H350_SSO_ENROLL_FILE_A`` / ``_B``). This check
+    imports and server-verifies those sessions into the encrypted vault
+    and prints a value-free line per program naming the exact missing
+    step. Diagnostics only — failures never block worker startup.
+    """
+    try:
+        from .program_library import load_programs
+
+        handles = sorted({
+            str(program.get("handle") or "").strip()
+            for program in (load_programs() or [])
+            if isinstance(program, dict) and str(program.get("handle") or "").strip()
+        })
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never block startup
+        print(f"SSO enrollment: program list unavailable: error_type={type(exc).__name__}; "
+              "worker_startup=CONTINUES.", flush=True)
+        return
+    if not handles:
+        print("SSO enrollment: no programs configured; OAuth account sessions not applicable.",
+              flush=True)
+        return
+    from .account_access import ensure_sso_sessions_verified
+    from .sso_enrollment import (
+        discover_identity_endpoint_candidates,
+        identity_urls,
+        import_configured_sso_files,
+        sso_enrollment_report,
+    )
+
+    for handle in handles:
+        try:
+            imported = import_configured_sso_files(handle)
+            verified = ensure_sso_sessions_verified(handle)
+            report = sso_enrollment_report(handle)
+            slots = report["slots"]
+            steps = " | ".join(report["missing_steps"]) or "none"
+            imported_text = ",".join(
+                f"{label}={status}" for label, status in sorted(imported.items())
+            ) or "no-secret-files-configured"
+            print(
+                f"SSO @{handle}: import={imported_text}; verified_ready={verified}; "
+                f"A={slots['A']['validity']}; B={slots['B']['validity']}; "
+                f"identity_endpoint={'configured' if report['identity_endpoint_configured'] else 'NOT_CONFIGURED'}; "
+                f"missing_steps={steps}. Cookie values never logged.",
+                flush=True,
+            )
+            if not identity_urls():
+                candidates = discover_identity_endpoint_candidates(handle)
+                for label, urls in sorted(candidates.items()):
+                    for url in urls:
+                        print(
+                            f"SSO @{handle} account {label}: identity endpoint candidate "
+                            f"returned an authenticated identity: {url}; set "
+                            "H350_SSO_IDENTITY_URL to it and restart the worker.",
+                            flush=True,
+                        )
+        except Exception as exc:  # noqa: BLE001 - diagnostics must never block startup
+            print(f"SSO @{handle}: enrollment check unavailable: "
+                  f"error_type={type(exc).__name__}; worker_startup=CONTINUES.", flush=True)
+
+
 def _run_startup_checks() -> bool:
     """Run each diagnostic independently; a broken optional probe must not stop research."""
     checks = (
         ("AI/capability", _startup_ai_healthcheck),
         ("account vault", _startup_vault_healthcheck),
+        ("sso enrollment", _startup_sso_enrollment),
         ("browser", _startup_browser_healthcheck),
         ("notifications", _startup_notification_healthcheck),
     )

@@ -28,6 +28,36 @@ class AccountVaultError(RuntimeError):
     pass
 
 
+def storage_state_expired(storage_state, now=None) -> bool:
+    """True when no retained cookie is live.
+
+    A cookie is live when it carries no expiry (``expires=-1`` or an
+    unparsable expiry, matching outbound header selection) or its expiry
+    is in the future. A session therefore expires only when every cookie
+    carries a past dated expiry — one live session cookie alongside an
+    expired persistent cookie is still a live session. Empty or malformed
+    collections are expired (nothing usable). This predicate decides only
+    the no-network EXPIRED shortcut; server-side identity verification
+    remains mandatory for readiness regardless of this result.
+    """
+    import time as _time
+
+    cookies = storage_state.get("cookies") if isinstance(storage_state, dict) else None
+    if not isinstance(cookies, list) or not cookies:
+        return True
+    current = _time.time() if now is None else float(now)
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        try:
+            expires = float(cookie.get("expires", -1))
+        except (TypeError, ValueError):
+            return False
+        if expires <= 0 or expires > current:
+            return False
+    return True
+
+
 class AccountVault:
     """Fernet-encrypted account state; plaintext secrets never reach research.json."""
 
@@ -596,15 +626,7 @@ class AccountVault:
             verified_epoch = row.get("sso_verified_epoch", 0.0)
             if present:
                 cookie_count = len(state.get("cookies") or [])
-                expiries = []
-                for cookie in state.get("cookies") or []:
-                    try:
-                        expires = float(cookie.get("expires", -1))
-                    except (TypeError, ValueError):
-                        continue
-                    if expires > 0:
-                        expiries.append(expires)
-                expired = bool(expiries) and max(expiries) <= _time.time()
+                expired = storage_state_expired(state)
                 fingerprints[label] = row.get("sso_fingerprint", "")
                 if identity_fp:
                     identity_fingerprints[label] = identity_fp

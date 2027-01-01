@@ -61,6 +61,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             patch.object(worker, "_startup_vault_healthcheck", side_effect=record("vault")),
             patch.object(worker, "_startup_browser_healthcheck", side_effect=record("browser")),
             patch.object(worker, "_startup_notification_healthcheck", side_effect=record("notifications")),
+            patch.object(worker, "_startup_sso_enrollment"),
         ):
             worker._run_startup_checks()
 
@@ -80,7 +81,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             "memory_peak_mb": 55,
             "memory_stat_mb": {"file": 3, "anon": 19, "kernel": 2},
         }
-        snapshots = [before, after] + [after, after] * 3
+        snapshots = [before, after] + [after, after] * 4
         output = StringIO()
         with (
             patch.object(worker, "memory_snapshot", side_effect=snapshots),
@@ -89,6 +90,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             patch.object(worker, "_startup_vault_healthcheck"),
             patch.object(worker, "_startup_browser_healthcheck", return_value=True),
             patch.object(worker, "_startup_notification_healthcheck"),
+            patch.object(worker, "_startup_sso_enrollment"),
             redirect_stdout(output),
         ):
             worker._run_startup_checks()

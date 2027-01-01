@@ -76,6 +76,52 @@ Optional researcher-owned authorization fixture:
 - H350_AUTH_TARGET_TEMPLATE
 - Either H350_OWNER_TOKEN or both H350_ACCOUNT_A_TOKEN and H350_ACCOUNT_B_TOKEN.
 
+### OAuth-only two-account enrollment (Northflank, no terminal)
+
+Programs whose researcher accounts authenticate only via OAuth (GitHub,
+Google, or Microsoft — no password exists for them) enroll browser
+sessions instead of username/password credentials. Hunter350 never
+automates OAuth sign-in, MFA, or CAPTCHA, never asks for provider
+passwords, and never accepts cookies/tokens via chat, email, GitHub, or
+logs. Sessions are stored only in the encrypted account vault
+(`HUNTER350_ACCOUNT_VAULT_KEY` required) after server-side identity
+verification, and expired/invalid/unverified sessions fail closed and
+never enter the authorization-testing pipeline.
+
+Operator workflow (Northflank UI):
+
+1. In your own browser, sign in to account A through its OAuth provider
+   (complete any MFA yourself). Export that signed-in browser session's
+   Playwright-format storage-state JSON (the headed enrollment capture
+   on your own machine, `--enroll-sso`, produces the same format).
+   Repeat for account B with the second, distinct account.
+2. Northflank → Secrets: add each JSON as a **secret file** and note the
+   in-container mount paths. Set environment variables:
+   `H350_SSO_ENROLL_FILE_A=<path-to-A-file>` and
+   `H350_SSO_ENROLL_FILE_B=<path-to-B-file>`.
+3. Set `H350_SSO_DOMAINS` (comma-separated, e.g. `hcaptcha.com`) if the
+   program URL does not already derive the dashboard domain.
+4. Restart/redeploy the worker. Startup imports both secret files into
+   the encrypted vault and server-verifies each identity. If no
+   `H350_SSO_IDENTITY_URL` is configured yet, the startup log prints a
+   candidate endpoint that returned an authenticated identity for the
+   mounted file — set `H350_SSO_IDENTITY_URL` to that HTTPS URL and
+   restart again so verification can complete.
+5. Confirm the `SSO @<handle>:` startup line reports
+   `verified_ready=True` for both slots. Any incomplete step is named
+   exactly in `missing_steps` in the same line (missing file, expired
+   session, unconfigured endpoint, or non-distinct identities). To
+   refresh an expired session, sign in again, re-export, replace that
+   slot's secret file, and restart.
+
+Environment variables:
+- `H350_SSO_ENROLL_FILE_A` / `H350_SSO_ENROLL_FILE_B` — secret-file paths.
+- `H350_SSO_IDENTITY_URL` — comma-separated HTTPS identity endpoint(s)
+  confirmed to return the authenticated account identity.
+- `H350_SSO_EXPECTED_IDENTITY_A` / `_B` — optional expected account
+  identities (fingerprints bind slots; mismatches fail closed).
+- `H350_SSO_DOMAINS` — optional explicit session domain allowlist.
+
 Optional researcher-owned SSRF callback fixture:
 - H350_SSRF_CALLBACK_URL_TEMPLATE
 - H350_SSRF_VERIFIER_URL_TEMPLATE

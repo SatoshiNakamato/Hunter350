@@ -12,6 +12,16 @@ challenges. Two enrollment modes exist:
    the storage state of their own already-authenticated browser session
    to a JSON file and Hunter350 imports it. This mode needs no display
    and can run anywhere the encrypted vault file is reachable.
+3. Production secret-file enrollment (Northflank, no terminal): the
+   operator mounts the exported JSON for account A and account B as
+   deployment secret files and sets ``H350_SSO_ENROLL_FILE_A`` /
+   ``H350_SSO_ENROLL_FILE_B`` to their in-container paths. The worker
+   imports and server-verifies them at startup (and at the SSO readiness
+   gate) via ``import_configured_sso_files`` and stores sessions only in
+   the encrypted vault. ``sso_enrollment_report`` names the exact missing
+   operator step whenever enrollment or verification is incomplete. See
+   AUTONOMOUS_RESEARCH.md ("Required configuration") for the step-by-step
+   Northflank UI workflow.
 
 In both modes the state is restricted to the target program's domains
 and stored in the existing encrypted account vault bound to slot A or B
@@ -122,22 +132,15 @@ def filter_storage_state(state, allowed_domains):
 
 
 def session_expired(storage_state, now=None) -> bool:
-    """True when every retained cookie carries a past expiry (sessions only)."""
-    cookies = (storage_state or {}).get("cookies") or []
-    if not cookies:
-        return True
-    current = time.time() if now is None else float(now)
-    dated = []
-    for cookie in cookies:
-        try:
-            expires = float(cookie.get("expires", -1))
-        except (TypeError, ValueError):
-            continue
-        if expires > 0:
-            dated.append(expires)
-    if not dated:
-        return False
-    return max(dated) <= current
+    """True when no retained cookie is live (canonical predicate in account_vault).
+
+    A non-expiring session cookie (``expires=-1``) alongside an expired
+    persistent cookie is a live session, not an expired one; only when
+    every cookie carries a past dated expiry is the session expired.
+    """
+    from .account_vault import storage_state_expired
+
+    return storage_state_expired(storage_state, now=now)
 
 
 def _cookie_path_matches(cookie_path: str, request_path: str) -> bool:
@@ -646,6 +649,203 @@ def run_enrollment_cli(program_handle: str, account_label: str) -> int:
     return 0 if result["status"] == "ENROLLED" else 1
 
 
+def _read_storage_state_file(path) -> tuple[dict | None, str]:
+    """Bounded storage-state file read; returns (state-or-None, error-status)."""
+    import pathlib
+
+    try:
+        raw = pathlib.Path(path).read_bytes()
+    except OSError:
+        return None, "IMPORT_FILE_UNREADABLE"
+    if len(raw) > _MAX_IMPORT_FILE_BYTES:
+        return None, "IMPORT_FILE_TOO_LARGE"
+    try:
+        state = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, "IMPORT_FILE_INVALID_JSON"
+    if not isinstance(state, dict):
+        return None, "IMPORT_FILE_INVALID_JSON"
+    return state, ""
+
+
+def sso_enroll_file_paths() -> dict[str, str]:
+    """Operator-mounted storage-state secret files per slot (deployment UI)."""
+    import os
+
+    return {label: os.getenv(f"H350_SSO_ENROLL_FILE_{label}", "").strip()
+            for label in ("A", "B")}
+
+
+def import_configured_sso_files(program_handle: str, *, vault=None, fetcher=None) -> dict:
+    """Import operator secret-file storage states into the encrypted vault.
+
+    Production enrollment with no terminal: the operator signs in through
+    the OAuth provider in their own browser, exports the storage state,
+    and mounts it as a secret file (``H350_SSO_ENROLL_FILE_A`` / ``_B``).
+    Import is idempotent — an unchanged file whose filtered fingerprint
+    matches the enrolled session is skipped with no network call — and
+    fail-closed: identity is server-verified via the configured endpoint
+    before anything is stored, and sessions persist only in the encrypted
+    vault. Returns value-free per-slot statuses for configured slots.
+    """
+    paths = {label: path for label, path in sso_enroll_file_paths().items() if path}
+    if not paths:
+        return {}
+    if vault is None:
+        from .account_vault import AccountVault
+
+        try:
+            vault = AccountVault()
+        except Exception:  # noqa: BLE001 - enrollment boundary; caller sees status only
+            return {label: "VAULT_UNAVAILABLE" for label in paths}
+    _start_url, domains = _program_start_context(program_handle)
+    summary = {}
+    for label, path in sorted(paths.items()):
+        try:
+            state, error = _read_storage_state_file(path)
+            if state is None:
+                summary[label] = error
+                continue
+            if not domains:
+                summary[label] = "NO_DOMAINS_CONFIGURED"
+                continue
+            filtered = filter_storage_state(state, domains)
+            if not filtered["cookies"]:
+                summary[label] = "NO_SESSION_COOKIES"
+                continue
+            existing = vault.get_session(program_handle, label)
+            if existing.get("fingerprint") and existing["fingerprint"] == (
+                    type(vault)._session_fingerprint(filtered)):
+                summary[label] = "ALREADY_ENROLLED"
+                continue
+            result = enroll_sso_session_from_state(
+                program_handle, label, state, domains, vault=vault, fetcher=fetcher)
+            summary[label] = str(result.get("status") or "ENROLLMENT_FAILED")
+        except Exception:  # noqa: BLE001 - enrollment boundary; value-free status only
+            summary[label] = "IMPORT_FAILED"
+    return summary
+
+
+def discover_identity_endpoint_candidates(program_handle: str) -> dict[str, list[str]]:
+    """Probe configured secret files against candidate identity endpoints.
+
+    Discovery aid for deployments without a terminal: per slot, the
+    candidate URLs that returned an authenticated identity for the
+    in-memory file state. Nothing is stored or trusted from probing; the
+    operator pins a working candidate via ``H350_SSO_IDENTITY_URL`` and
+    enrollment then server-verifies through that endpoint.
+    """
+    found: dict[str, list[str]] = {}
+    for label, path in sorted(sso_enroll_file_paths().items()):
+        if not path:
+            continue
+        state, _error = _read_storage_state_file(path)
+        if state is None:
+            continue
+        outcomes = probe_identity_endpoints(state)
+        urls = [url for url, outcome in outcomes.items() if outcome == "IDENTITY_FOUND"]
+        if urls:
+            found[label] = urls
+    return found
+
+
+def sso_enrollment_report(program_handle: str, *, vault=None) -> dict:
+    """Value-free enrollment readiness with exact operator next steps.
+
+    ``missing_steps`` names the precise deployment/UI action required for
+    each gap (missing secret file, expired/invalid session, unconfigured
+    identity endpoint, non-distinct identities, missing vault key), so an
+    operator without a terminal can finish enrollment from logs alone.
+    """
+    import os
+
+    paths = sso_enroll_file_paths()
+    endpoint_configured = bool(identity_urls())
+    steps: list[str] = []
+    slots: dict[str, dict] = {}
+    if not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
+        steps.append(
+            "Set HUNTER350_ACCOUNT_VAULT_KEY in the deployment secrets; "
+            "SSO sessions are stored only in the encrypted vault.")
+    status = None
+    if vault is None and os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
+        try:
+            from .account_vault import AccountVault
+
+            vault = AccountVault()
+        except Exception:  # noqa: BLE001 - report stays value-free without vault access
+            vault = None
+    if vault is not None:
+        try:
+            status = vault.session_status(program_handle)
+        except Exception:  # noqa: BLE001 - report stays value-free without vault access
+            status = None
+    for label in ("A", "B"):
+        slot_status = (status or {}).get(label) if isinstance(status, dict) else None
+        slot_status = slot_status if isinstance(slot_status, dict) else {}
+        present = bool(slot_status.get("present"))
+        validity = str(slot_status.get("validity") or "ABSENT")
+        slots[label] = {
+            "present": present,
+            "validity": validity,
+            "expired": bool(slot_status.get("expired")),
+            "enroll_file_configured": bool(paths.get(label)),
+        }
+        if not present:
+            if paths.get(label):
+                steps.append(
+                    f"Account {label}: secret file configured via H350_SSO_ENROLL_FILE_{label} "
+                    "but no verified session is enrolled yet; check the worker startup SSO "
+                    "import status for this slot and fix that outcome, then restart.")
+            else:
+                steps.append(
+                    f"Account {label}: mount the OAuth-signed-in browser storage-state JSON "
+                    f"for this account as a deployment secret file and set "
+                    f"H350_SSO_ENROLL_FILE_{label} to its in-container path.")
+        elif slots[label]["expired"] or validity == "EXPIRED":
+            steps.append(
+                f"Account {label}: session expired; sign in again via the OAuth provider in "
+                f"your own browser, re-export the storage state, replace the {label} secret "
+                "file, and restart the worker.")
+        elif validity == "INVALID":
+            steps.append(
+                f"Account {label}: the server rejected this session; sign in again via the "
+                f"OAuth provider, re-export the storage state, replace the {label} secret "
+                "file, and restart the worker.")
+        elif validity == "IDENTITY_MISMATCH":
+            steps.append(
+                f"Account {label}: server identity does not match "
+                f"H350_SSO_EXPECTED_IDENTITY_{label}; check the account/file pairing for this slot.")
+        elif validity != "VERIFIED":
+            if endpoint_configured:
+                steps.append(
+                    f"Account {label}: session enrolled but not server-verified; the worker "
+                    "re-verifies automatically — if it stays unverified, confirm "
+                    "H350_SSO_IDENTITY_URL reaches an endpoint that returns this account's identity.")
+            else:
+                steps.append(
+                    f"Account {label}: session enrolled but no identity endpoint is configured; "
+                    "set H350_SSO_IDENTITY_URL (the worker startup probe prints a candidate "
+                    "that returned an authenticated identity for the secret file).")
+    distinct = bool(isinstance(status, dict) and status.get("identity_distinct"))
+    verified_both = all(
+        slots[label]["present"] and slots[label]["validity"] == "VERIFIED"
+        and not slots[label]["expired"]
+        for label in ("A", "B"))
+    if verified_both and not distinct:
+        steps.append(
+            "Both slots verified to the same identity; accounts A and B must be two "
+            "distinct accounts — re-enroll one slot with the other account.")
+    return {
+        "program": str(program_handle),
+        "slots": slots,
+        "identity_endpoint_configured": endpoint_configured,
+        "identity_distinct": distinct,
+        "sessions_verified_distinct": bool(verified_both and distinct),
+        "missing_steps": steps,
+    }
+
+
 def run_enrollment_file_cli(program_handle: str, account_label: str, state_path: str) -> int:
     """`--enroll-sso-file HANDLE A|B PATH`: import an exported storage state.
 
@@ -654,25 +854,13 @@ def run_enrollment_file_cli(program_handle: str, account_label: str, state_path:
     program domains, verifies the identity server-side, and vaults it.
     No display is required in this mode.
     """
-    import pathlib
-
     label = str(account_label or "").strip().upper()
     if label not in ("A", "B"):
         print("Account slot must be A or B.")
         return 2
-    path = pathlib.Path(state_path)
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        print({"program": program_handle, "account": label, "status": "IMPORT_FILE_UNREADABLE"})
-        return 1
-    if len(raw) > _MAX_IMPORT_FILE_BYTES:
-        print({"program": program_handle, "account": label, "status": "IMPORT_FILE_TOO_LARGE"})
-        return 1
-    try:
-        state = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        print({"program": program_handle, "account": label, "status": "IMPORT_FILE_INVALID_JSON"})
+    state, error = _read_storage_state_file(state_path)
+    if state is None:
+        print({"program": program_handle, "account": label, "status": error})
         return 1
     _start_url, domains = _program_start_context(program_handle)
     if not domains:
