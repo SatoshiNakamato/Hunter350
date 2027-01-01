@@ -49,6 +49,8 @@ def main() -> None:
                       help="Email an operational failure notice from GitHub Actions")
     mode.add_argument("--heavy-executor", metavar="JSON_PATH",
                       help="Execute one bounded GitHub Actions Nuclei request and write only an encrypted result")
+    mode.add_argument("--stage-state-snapshot", metavar="RESEARCH_PATH",
+                      help="Stage and parity-verify an encrypted remote snapshot of local research state; local files are never modified")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
     mode.add_argument("--enroll-sso", nargs=2, metavar=("PROGRAM_HANDLE", "ACCOUNT_AB"),
@@ -135,6 +137,29 @@ def main() -> None:
         from .sso_enrollment import run_clear_cli
 
         raise SystemExit(run_clear_cli(args.clear_sso_session[0], args.clear_sso_session[1]))
+    elif args.heavy_executor:
+        from .heavy_executor import HeavyExecutorError, execute_nuclei_request
+
+        try:
+            raise SystemExit(execute_nuclei_request(args.heavy_executor))
+        except HeavyExecutorError as exc:
+            raise SystemExit(
+                f"Heavy executor blocked: {type(exc).__name__}") from exc
+    elif args.stage_state_snapshot:
+        from .research_knowledge import default_database_path
+        from .research_state_migration import stage_local_state_snapshot
+
+        knowledge_path = default_database_path()
+        try:
+            staged = stage_local_state_snapshot(
+                args.stage_state_snapshot,
+                knowledge_path if knowledge_path.is_file() else None)
+        except Exception as exc:
+            raise SystemExit(
+                f"State snapshot staging blocked: {type(exc).__name__}") from exc
+        print(f"State snapshot {staged['status']} digest="
+              f"{str(staged['snapshot_digest'])[:16]} "
+              f"objects={staged['objects']}", flush=True)
     elif args.report:
         from .alerts import send_detailed_report
         from .reporting import build_report

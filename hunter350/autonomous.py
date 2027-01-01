@@ -372,6 +372,29 @@ def _nuclei_stage_enabled() -> bool:
     return _nuclei_executor_readiness()[0]
 
 
+# Remote Nuclei deadline: the GitHub workflow itself times out at 90
+# minutes (5400s); allow a bounded grace for result propagation before
+# the pending job is reclaimed and retried instead of blocking forever.
+REMOTE_NUCLEI_JOB_DEADLINE_SECONDS = 5400 + 600
+
+
+def _remote_nuclei_deadline_expired(cursor_state: dict, now: float | None = None) -> bool:
+    """Whether a dispatched remote Nuclei job exceeded its deadline.
+
+    Legacy cursors without ``remote_dispatched_epoch`` never expire on
+    age alone (their dispatch time is unknown); cursors stamped at
+    dispatch expire after the workflow timeout plus grace.
+    """
+    try:
+        dispatched = float(cursor_state.get("remote_dispatched_epoch") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if dispatched <= 0:
+        return False
+    current = time.time() if now is None else float(now)
+    return current - dispatched > REMOTE_NUCLEI_JOB_DEADLINE_SECONDS
+
+
 def _mirror_cycle_event_to_stdout(event_type: str, **fields: object) -> None:
     """Mirror a durable trail event to structured stdout logs (best-effort).
 
@@ -1289,6 +1312,62 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
         saved_state = saved_state if isinstance(saved_state, dict) else {}
         pending_id = str(saved_state.get("remote_job_id") or "")
         retry_attempt = max(0, min(int(saved_state.get("remote_retry_attempt", 0) or 0), 1000000))
+        # Opt-in durable coordinator mirror (never blocks this flow):
+        # adoption recovers a dispatched job after local cursor loss,
+        # records fence result commits, and releases failures for retry.
+        coordinator = None
+        coord_manifest = None
+        try:
+            from .remote_job_service import (
+                adopt_dispatched_nuclei,
+                compact_coordinator_queue,
+                coordinator_from_env,
+                expire_stale_jobs,
+                nuclei_manifest,
+                record_nuclei_dispatch,
+                record_nuclei_failure,
+                record_nuclei_result,
+            )
+            coordinator = coordinator_from_env()
+            if coordinator is not None:
+                coord_manifest = nuclei_manifest(
+                    handle=handle, targets=targets, scan_digest=scan_digest,
+                    scope_digest=str(scope_state.get("digest") or ""),
+                    policy_digest=str(policy_fingerprint or ""),
+                    start_offset=start_offset, attempt=retry_attempt)
+        except Exception as exc:  # noqa: BLE001 - coordinator mirror is opt-in
+            print(f"Remote job coordinator disabled this cycle ({type(exc).__name__}).", flush=True)
+            coordinator = None
+            coord_manifest = None
+        if coordinator is not None:
+            # Lifecycle maintenance: reclaim expired leases/deadlines so a
+            # crashed worker's job cannot squat the single slot forever,
+            # and bound terminal history so the queue cannot fill up.
+            expire_stale_jobs(coordinator)
+            compact_coordinator_queue(coordinator)
+        if coordinator is not None and coord_manifest is not None and not pending_id:
+            adopted_id, adopted_epoch = adopt_dispatched_nuclei(
+                coordinator, coord_manifest)
+            if adopted_id:
+                pending_id = adopted_id
+                saved_state = {
+                    **saved_state,
+                    "remote_job_id": adopted_id,
+                    "remote_dispatched_epoch": adopted_epoch or time.time(),
+                }
+                memory.set_work_cursor(
+                    handle, "nuclei_validation", scan_digest, start_offset,
+                    len(targets), cycle_complete=False,
+                    cursor_state={
+                        "remote_job_id": adopted_id,
+                        "remote_retry_attempt": retry_attempt,
+                        "remote_status": "DISPATCHED",
+                        "remote_dispatched_epoch": saved_state["remote_dispatched_epoch"],
+                        "target_inventory_digest": target_digest,
+                        "template_digest": str(template_state.get("digest") or ""),
+                        "scope_digest": str(scope_state.get("digest") or ""),
+                    },
+                )
         try:
             retry_after = float(saved_state.get("remote_retry_after_epoch", 0) or 0)
         except (TypeError, ValueError):
@@ -1302,6 +1381,31 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                 "retry_after_seconds": int(retry_after - time.time()),
             }
         if pending_id:
+            if _remote_nuclei_deadline_expired(saved_state):
+                memory.set_work_cursor(
+                    handle, "nuclei_validation", scan_digest, start_offset,
+                    len(targets), cycle_complete=False,
+                    cursor_state={
+                        "remote_retry_attempt": retry_attempt + 1,
+                        "remote_retry_after_epoch": time.time() + min(3600, 60 * (2 ** min(retry_attempt, 6))),
+                        "remote_last_status": "EXPIRED_TIMEOUT",
+                    },
+                )
+                if coordinator is not None and coord_manifest is not None:
+                    record_nuclei_failure(coordinator, coord_manifest)
+                return {
+                    "status": "GITHUB_JOB_FAILED_RETRY_SCHEDULED", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
+            if coordinator is not None and coord_manifest is not None:
+                # Reconcile: if the dispatch-time coordinator record failed
+                # transiently, record it now from the authoritative cursor
+                # pending_id. No-op when the row is already DISPATCHED with
+                # this run_ref; fail-soft on any conflict.
+                record_nuclei_dispatch(
+                    coordinator, coord_manifest, pending_id)
             try:
                 remote = poll_nuclei_job(pending_id)
             except HeavyExecutorError as exc:
@@ -1331,6 +1435,8 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                         "remote_last_status": str(remote.get("status") or "FAILED")[:40],
                     },
                 )
+                if coordinator is not None and coord_manifest is not None:
+                    record_nuclei_failure(coordinator, coord_manifest)
                 return {
                     "status": "GITHUB_JOB_FAILED_RETRY_SCHEDULED", "results": [],
                     "checks_run": 0, "candidate_endpoints": len(targets),
@@ -1373,6 +1479,8 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                     "remote_retry_attempt": retry_attempt + 1,
                 },
             )
+            if coordinator is not None and coord_manifest is not None:
+                record_nuclei_result(coordinator, coord_manifest, result_package)
             return outcome
         try:
             request_id = dispatch_nuclei_job(
@@ -1394,11 +1502,14 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                     "remote_job_id": request_id,
                     "remote_retry_attempt": retry_attempt,
                     "remote_status": "DISPATCHED",
+                    "remote_dispatched_epoch": time.time(),
                     "target_inventory_digest": target_digest,
                     "template_digest": str(template_state.get("digest") or ""),
                     "scope_digest": str(scope_state.get("digest") or ""),
                 },
             )
+            if coordinator is not None and coord_manifest is not None:
+                record_nuclei_dispatch(coordinator, coord_manifest, request_id)
             return {
                 "status": "GITHUB_JOB_DISPATCHED", "results": [],
                 "checks_run": 0, "candidate_endpoints": len(targets),
@@ -1913,7 +2024,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 f"effective={pressure.get('effective_current_mb', pressure.get('current_mb', 'unknown'))}MB; "
                 f"reclaimable={pressure.get('reclaimable_mb', 0)}MB; "
                 f"raw_available={pressure.get('available_mb', 'unknown')}MB; "
-                f"effective_available={pressure.get('effective_available_mb', pressure.get('available_mb', 'unknown'))}MB.",
+                f"effective_available={pressure.get('effective_available_mb', pressure.get('available_mb', 'unknown'))}MB; "
+                f"working_set={pressure.get('working_set_mb', 'unknown')}MB; peak={pressure.get('memory_peak_mb', 'unknown')}MB.",
                 flush=True,
             )
             if browser_deferred:

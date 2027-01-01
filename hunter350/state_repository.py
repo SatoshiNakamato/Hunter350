@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.request import HTTPRedirectHandler
@@ -20,9 +23,43 @@ from .safe_http import safe_https_opener
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_DOCUMENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
+_MAX_DOCUMENT_BYTES = 256 * 1024
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# Reference publication and destructive garbage collection are
+# serialized through a single CAS-controlled publication gate (the
+# encrypted ``publication-gate`` document). Every writer that can make
+# an object referenced — document commits and the snapshot-manifest
+# advance — must hold the gate across its commit; GC holds the same
+# gate across candidate listing and deletion. Acquisition is a
+# compare-and-swap on the gate document, so a writer and a collector
+# can never both believe they own it: whichever loses defers with
+# StateConflictError. A read-then-publish check would NOT close the
+# race (the writer can pause between check and commit while GC
+# acquires); holding the gate across the commit does. Object upload
+# and reference publication are ONE critical section: writers acquire
+# the gate BEFORE uploading and hold it across the manifest/document
+# commit that references the object — gating only the commit would
+# leave an upload-to-reference window where GC could list the fresh
+# upload as an orphan and delete it. Callers already holding a lease
+# pass it to ``write_document(_gate_lease=...)`` / ``save(...)``;
+# ownership is re-validated at publication, never re-acquired.
+#
+# Expiry is NOT ownership transfer. An expired gate whose owner may
+# still be alive (paused process) must never be stolen automatically —
+# a stale GC resuming after a steal could delete a newly referenced
+# object, and no per-delete recheck can fence that without atomic
+# cross-document operations. Expired gates therefore fail closed for
+# everyone until an operator runs ``recover_expired_publication_gate``
+# after confirming the previous holder is inactive. GC additionally
+# re-validates ownership before every delete and renews its lease, so
+# a live collector keeps its expiry ahead of any recovery.
+_GATE_DOCUMENT = "publication-gate"
+_GATE_WRITER_TTL_SECONDS = 120
+_GATE_GC_TTL_SECONDS = 900
+_GATE_RENEW_BEFORE_SECONDS = 180
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -31,6 +68,10 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class StateRepositoryError(RuntimeError):
     """Raised when remote state cannot be safely read or written."""
+
+
+class StateConflictError(StateRepositoryError):
+    """The stored revision changed since the caller's last read (CAS conflict)."""
 
 
 @dataclass(frozen=True)
@@ -119,7 +160,7 @@ class GitHubEncryptedStateStore:
         if status == 404 and method == "GET":
             return None
         if status in (409, 422):
-            raise StateRepositoryError(
+            raise StateConflictError(
                 "State repository rejected a conflicting write; reload before retrying."
             )
         if status not in (200, 201):
@@ -292,10 +333,267 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Decrypted state object integrity check failed.")
         return plaintext
 
-    def save(self, snapshot: bytes) -> SnapshotInfo:
-        """Encrypt and publish an immutable object, then advance the manifest."""
+    def list_objects(self) -> list[str]:
+        """List immutable object ids present in the state repository."""
+        self._ensure_private_repository()
+        result = self._request("GET", "state/objects?ref=" + self.branch)
+        if result is None:
+            return []
+        if not isinstance(result, list):
+            raise StateRepositoryError("State object listing is invalid.")
+        object_ids = []
+        for row in result:
+            if not isinstance(row, dict):
+                raise StateRepositoryError("State object listing is invalid.")
+            match = re.fullmatch(r"([0-9a-f]{64})\.fernet", str(row.get("name") or ""))
+            if match is None:
+                raise StateRepositoryError("State object listing is invalid.")
+            object_ids.append(match.group(1))
+        return object_ids
+
+    def delete_object(self, object_id: str) -> None:
+        """Delete one immutable object by id; a missing object is a no-op."""
+        if not isinstance(object_id, str) or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+            raise StateRepositoryError("Invalid encrypted state object identifier.")
+        self._ensure_private_repository()
+        path = "state/objects/" + object_id + ".fernet"
+        current = self._read_file(path)
+        if current is None:
+            return
+        payload = {
+            "message": "Remove unreferenced encrypted state object " + object_id[:16],
+            "sha": current[1],
+            "branch": self.branch,
+        }
+        self._request("DELETE", path, payload)
+
+
+    # -- publication gate ---------------------------------------------------
+
+    def _read_gate(self):
+        """Read the publication gate; malformed state fails closed."""
+        document, revision = self.read_document(_GATE_DOCUMENT)
+        if document is None:
+            return None, None
+        owner = document.get("owner")
+        kind = document.get("kind")
+        expires = document.get("expires_epoch")
+        if not isinstance(owner, str) \
+                or kind not in ("writer", "gc", "") \
+                or isinstance(expires, bool) \
+                or not isinstance(expires, (int, float)):
+            raise StateRepositoryError(
+                "Publication gate document is malformed.")
+        return document, revision
+
+    def _acquire_gate(self, kind: str, ttl_seconds: int):
+        """CAS-acquire the publication gate or raise StateConflictError.
+
+        An expired-but-unrecovered gate blocks everyone (no stealing):
+        only ``recover_expired_publication_gate`` may clear it, after
+        an operator confirms the previous holder is inactive.
+        """
+        owner = uuid.uuid4().hex
+        for _attempt in range(3):
+            try:
+                document, revision = self._read_gate()
+            except StateRepositoryError as exc:
+                if kind == "writer":
+                    raise StateConflictError(
+                        "Publication gate state is unreadable; "
+                        "publication deferred.") from exc
+                raise
+            if document is not None and document.get("owner"):
+                if kind == "gc":
+                    raise StateConflictError(
+                        "Garbage collection already in progress in this "
+                        "state repository (publication gate held); "
+                        "refusing concurrent collection or publication.")
+                raise StateConflictError(
+                    "Publication gate held by "
+                    f"{document.get('kind') or 'unknown'}; publication "
+                    "deferred until it completes.")
+            expires = time.time() + ttl_seconds
+            try:
+                new_revision = self.write_document(
+                    _GATE_DOCUMENT,
+                    {"owner": owner, "kind": kind, "expires_epoch": expires},
+                    expected_sha=revision)
+                return {"owner": owner, "kind": kind,
+                        "revision": new_revision, "expires_epoch": expires}
+            except StateConflictError:
+                continue
+        raise StateConflictError(
+            "Publication gate changed repeatedly; acquisition deferred.")
+
+    def _release_gate(self, lease: dict) -> None:
+        """Tombstone the gate iff we still own it at our last revision.
+
+        CAS on the revision makes release safe against clobbering a
+        successor: if ownership already moved, the tombstone write
+        conflicts and is ignored (expiry/recovery is the backstop).
+        """
+        try:
+            self.write_document(
+                _GATE_DOCUMENT,
+                {"owner": "", "kind": lease["kind"], "expires_epoch": 0},
+                expected_sha=lease["revision"])
+        except Exception:  # noqa: BLE001 - expiry/recovery is the backstop
+            pass
+
+    def _renew_gate(self, lease: dict) -> dict:
+        if lease["expires_epoch"] - time.time() >= _GATE_RENEW_BEFORE_SECONDS:
+            return lease
+        expires = time.time() + _GATE_GC_TTL_SECONDS
+        revision = self.write_document(
+            _GATE_DOCUMENT,
+            {"owner": lease["owner"], "kind": lease["kind"],
+             "expires_epoch": expires},
+            expected_sha=lease["revision"])
+        return {**lease, "revision": revision, "expires_epoch": expires}
+
+    def _assert_gate_owned(self, lease: dict) -> None:
+        """Fail closed if the gate is no longer ours (lost/stolen/recovered)."""
+        document, _revision = self._read_gate()
+        if document is None or document.get("owner") != lease["owner"]:
+            raise StateRepositoryError(
+                "Publication gate ownership lost; operation aborted "
+                "before any further deletion.")
+
+    @contextlib.contextmanager
+    def _publication_gate(self, kind: str, ttl_seconds: int):
+        """Hold the publication gate across one commit (writer) or lease."""
+        lease = self._acquire_gate(kind, ttl_seconds)
+        try:
+            yield lease
+        finally:
+            self._release_gate(lease)
+
+    @contextlib.contextmanager
+    def publication_gate(self, kind: str):
+        """Public gate lease for multi-step upload-then-publish writers.
+
+        Hold across ALL object uploads and the reference commit;
+        pass the yielded lease to ``write_document(_gate_lease=...)``
+        / ``save(_gate_lease=...)`` so nested publication validates
+        ownership instead of re-acquiring.
+        """
+        ttl = _GATE_GC_TTL_SECONDS if kind == "gc" else _GATE_WRITER_TTL_SECONDS
+        with self._publication_gate(kind, ttl) as lease:
+            yield lease
+
+    def recover_expired_publication_gate(self) -> bool:
+        """Operator recovery for a crashed holder's expired gate.
+
+        Fails closed while any unexpired gate is present. Only after
+        the gate has expired AND an operator has confirmed the previous
+        holder process is inactive may it be cleared; clearing makes
+        the next acquisition CAS-clean. A merely paused (alive) holder
+        must never be recovered this way — its per-operation ownership
+        rechecks are the only fence, and recovery under a live
+        collector reopens the deletion race.
+        """
+        document, revision = self._read_gate()
+        if document is None or not document.get("owner"):
+            return False
+        if float(document["expires_epoch"]) > time.time():
+            raise StateRepositoryError(
+                "Publication gate is still active; recovery refused. "
+                "Confirm the holder is inactive and retry after expiry.")
+        self.write_document(
+            _GATE_DOCUMENT,
+            {"owner": "", "kind": document.get("kind") or "gc",
+             "expires_epoch": 0},
+            expected_sha=revision)
+        return True
+
+    def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:
+        """Delete objects not in ``referenced_ids`` (dry-run by default).
+
+        Fails closed: any listing or validation error aborts before
+        anything is deleted. Callers must supply every live reference
+        (snapshot manifest, coordinator documents, migration manifests);
+        this method never deletes a referenced object. A CAS conflict
+        during an individual delete (concurrent rewrite) keeps that
+        object rather than failing the whole collection.
+
+        Destructive runs hold the publication gate exclusively across
+        reference resolution, listing, and deletion: writers cannot
+        publish new references meanwhile (they defer with
+        StateConflictError), so candidates cannot become referenced
+        between listing and deletion. ``referenced_ids`` may be a set
+        or a zero-argument callable; a callable is evaluated only
+        after the gate is held, so the reference set is computed
+        inside the same exclusion. Ownership is re-validated before
+        every delete; losing it aborts before further deletion.
+        Operationally, run destructive GC with the worker stopped —
+        a collector crash leaves an expired gate that only explicit
+        operator recovery (``recover_expired_publication_gate`` after
+        confirming the collector is inactive) can clear. Dry runs
+        take no gate and publish nothing.
+        """
+
+        def _validated(refs) -> set:
+            validated = set()
+            for object_id in refs:
+                if not isinstance(object_id, str) \
+                        or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+                    raise StateRepositoryError(
+                        "Invalid referenced state object identifier.")
+                validated.add(object_id)
+            return validated
+
+        if dry_run:
+            referenced = _validated(
+                referenced_ids() if callable(referenced_ids) else referenced_ids)
+            listed = self.list_objects()
+            return {
+                "dry_run": True,
+                "candidates": sorted(set(listed) - referenced),
+                "deleted": [],
+                "kept": sorted(set(listed) & referenced),
+            }
+        with self._publication_gate("gc", _GATE_GC_TTL_SECONDS) as lease:
+            referenced = _validated(
+                referenced_ids() if callable(referenced_ids) else referenced_ids)
+            listed = self.list_objects()
+            candidates = sorted(set(listed) - referenced)
+            deleted = []
+            for object_id in candidates:
+                lease = self._renew_gate(lease)
+                self._assert_gate_owned(lease)
+                try:
+                    self.delete_object(object_id)
+                    deleted.append(object_id)
+                except StateConflictError:
+                    continue
+            return {
+                "dry_run": False,
+                "candidates": candidates,
+                "deleted": deleted,
+                "kept": sorted(set(listed) & referenced),
+            }
+
+    def save(self, snapshot: bytes, *, _gate_lease: dict | None = None) -> SnapshotInfo:
+        """Encrypt and publish an immutable object, then advance the manifest.
+
+        Manifest compare-and-swap conflicts (a concurrent writer advanced
+        the generation first) are retried a bounded number of times with a
+        freshly authenticated manifest; authentication or integrity
+        failures are never retried.
+        """
         if not isinstance(snapshot, bytes) or not snapshot:
             raise ValueError("Snapshot must be non-empty bytes.")
+        for attempt in range(3):
+            try:
+                return self._save_attempt(snapshot, _gate_lease=_gate_lease)
+            except StateConflictError:
+                if attempt == 2:
+                    raise
+        raise StateRepositoryError("State manifest changed repeatedly during save.")
+
+    def _save_attempt(self, snapshot: bytes,
+                      _gate_lease: dict | None = None) -> SnapshotInfo:
         if len(snapshot) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds the configured size limit.")
         self._ensure_private_repository()
@@ -316,7 +614,6 @@ class GitHubEncryptedStateStore:
             raise ValueError("Encrypted snapshot exceeds the GitHub Contents API read limit.")
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
-        self._publish_immutable_object(object_path, ciphertext, digest)
         manifest = {
             "schema_version": 1,
             "generation": generation + 1,
@@ -333,7 +630,18 @@ class GitHubEncryptedStateStore:
         }
         if previous_sha:
             payload["sha"] = previous_sha
-        self._request("PUT", self._manifest_path, payload)
+        # Object upload AND manifest advance are one critical section:
+        # the gate is held from before the upload until after the
+        # reference-committing PUT, so GC can never observe (and
+        # delete) the fresh object in the upload-to-reference gap.
+        if _gate_lease is not None:
+            self._assert_gate_owned(_gate_lease)
+            self._publish_immutable_object(object_path, ciphertext, digest)
+            self._request("PUT", self._manifest_path, payload)
+        else:
+            with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
+                self._publish_immutable_object(object_path, ciphertext, digest)
+                self._request("PUT", self._manifest_path, payload)
         return SnapshotInfo(digest, digest, len(snapshot), generation + 1)
 
     def load(self):
@@ -343,3 +651,100 @@ class GitHubEncryptedStateStore:
         if current is None:
             return None
         return self._load_manifest(current)
+
+    def _document_path(self, name) -> str:
+        if not isinstance(name, str) or not _DOCUMENT_NAME_RE.fullmatch(name):
+            raise StateRepositoryError("Invalid encrypted state document name.")
+        return "state/docs/" + name + ".json.enc"
+
+    def _decrypt_document(self, ciphertext: bytes) -> dict:
+        try:
+            raw = self._fernet.decrypt(ciphertext)
+        except InvalidToken:
+            raise StateRepositoryError(
+                "Encrypted state document authentication failed."
+            ) from None
+        if not raw or len(raw) > _MAX_DOCUMENT_BYTES:
+            raise StateRepositoryError("Encrypted state document exceeds its size limit.")
+        try:
+            document = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise StateRepositoryError("Encrypted state document is malformed.") from exc
+        if not isinstance(document, dict):
+            raise StateRepositoryError("Encrypted state document is malformed.")
+        return document
+
+    def read_document(self, name: str):
+        """Read one encrypted JSON document and its blob revision.
+
+        Returns ``(document, blob_sha)`` or ``(None, None)`` when absent.
+        The revision is the compare-and-swap handle for ``write_document``.
+        """
+        path = self._document_path(name)
+        self._ensure_private_repository()
+        stored = self._read_file(path)
+        if stored is None:
+            return None, None
+        return self._decrypt_document(stored[0]), stored[1]
+
+    def write_document(self, name: str, document: dict, *,
+                       expected_sha: str | None = None,
+                       _gate_lease: dict | None = None) -> str:
+        """Create or compare-and-swap one encrypted JSON document.
+
+        With ``expected_sha=None`` the document must not already exist.
+        With a revision from ``read_document`` the write succeeds only if
+        that revision is still current; otherwise ``StateConflictError``
+        is raised and nothing is overwritten. The committed document is
+        read back and authenticated before the new revision is returned.
+        """
+        path = self._document_path(name)
+        if not isinstance(document, dict):
+            raise StateRepositoryError("Encrypted state document must be a JSON object.")
+        try:
+            raw = json.dumps(document, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise StateRepositoryError(
+                "Encrypted state document is not JSON serializable."
+            ) from exc
+        if not raw or len(raw) > _MAX_DOCUMENT_BYTES:
+            raise StateRepositoryError("Encrypted state document exceeds its size limit.")
+        self._ensure_private_repository()
+        if name == _GATE_DOCUMENT:
+            return self._put_document(path, name, document, expected_sha)
+        if _gate_lease is not None:
+            # Caller holds the gate across upload+commit: validate
+            # ownership, never recursively acquire.
+            self._assert_gate_owned(_gate_lease)
+            return self._put_document(path, name, document, expected_sha)
+        # Hold the publication gate across the whole commit (PUT +
+        # authenticated read-back): GC acquires the same gate
+        # exclusively, so a reference can never become visible while a
+        # collector is listing/deleting — the pre-check race this
+        # replaces allowed exactly that pause-then-publish window.
+        with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
+            return self._put_document(path, name, document, expected_sha)
+
+    def _put_document(self, path, name, document, expected_sha) -> str:
+        ciphertext = self._fernet.encrypt(
+            json.dumps(document, sort_keys=True,
+                       separators=(",", ":")).encode("utf-8"))
+        payload = {
+            "message": "Write encrypted state document " + name,
+            "content": base64.b64encode(ciphertext).decode("ascii"),
+            "branch": self.branch,
+        }
+        if expected_sha:
+            payload["sha"] = expected_sha
+        self._request("PUT", path, payload)
+        stored = self._read_file(path)
+        if stored is None:
+            raise StateRepositoryError(
+                "Encrypted state document read-back is missing after publication."
+            )
+        if self._decrypt_document(stored[0]) != document:
+            raise StateRepositoryError(
+                "Encrypted state document read-back does not match the committed document."
+            )
+        return stored[1]

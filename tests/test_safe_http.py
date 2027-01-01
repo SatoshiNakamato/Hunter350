@@ -1,4 +1,6 @@
 """Tests for public-only DNS-pinned HTTPS transport."""
+import io
+import json
 import os
 import shutil
 import socket
@@ -12,7 +14,14 @@ from urllib.error import URLError
 from urllib.request import Request
 
 from hunter350.safe_http import (
+    _HTTP_DIAG_MAX_KEYS,
+    _HTTP_DIAG_MAX_OVERFLOW_KEYS,
+    _HTTP_DIAG_OVERFLOW,
+    _HTTP_DIAG_STATE,
+    _emit_http_diagnostic,
     _PinnedHTTPSConnection,
+    _reset_http_diagnostic_aggregator,
+    _sanitized_endpoint_fields,
     resolve_public_https_target,
     safe_https_opener,
     transport_error_fields,
@@ -355,6 +364,299 @@ class RealCertificateVerificationTests(unittest.TestCase):
         # not against the pinned IP or the presented certificate name.
         self.assertEqual(sni_names, [self.HOST])
         self.assertEqual(events[0][0], "handshake_error")
+
+
+class HttpDiagnosticAggregationTests(unittest.TestCase):
+    """Sanitized endpoint fields + bounded aggregation of HTTP errors."""
+
+    def setUp(self):
+        _reset_http_diagnostic_aggregator()
+
+    def tearDown(self):
+        _reset_http_diagnostic_aggregator()
+
+    def _emit(self, fields, now):
+        from contextlib import redirect_stdout
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _emit_http_diagnostic("http_error_response", fields, now=now)
+        return [json.loads(line) for line in buffer.getvalue().splitlines() if line.strip()]
+
+    def _fields(self, **overrides):
+        fields = {"phase": "discovery_observe", "error_class": "http_response",
+                  "exception_type": "HTTPError", "http_status": 404,
+                  "host": "example.com", "path_class": "missing", "path_depth": 2}
+        fields.update(overrides)
+        return fields
+
+    def test_endpoint_fields_never_leak_secrets(self):
+        fields = _sanitized_endpoint_fields(
+            "https://user:pw123@Example.COM/reset/TOKENVALUE123?token=secret-token-999&q=x#frag")
+        rendered = json.dumps(fields)
+        self.assertEqual(fields["host"], "example.com")
+        self.assertEqual(fields["path_class"], "reset")
+        self.assertEqual(fields["path_depth"], 2)
+        for secret in ("pw123", "TOKENVALUE123", "secret-token-999", "user", "frag"):
+            self.assertNotIn(secret, rendered)
+
+    def test_endpoint_fields_root_and_other_classes(self):
+        self.assertEqual(
+            _sanitized_endpoint_fields("https://example.com/?a=b")["path_class"], "root")
+        self.assertEqual(
+            _sanitized_endpoint_fields("https://example.com/%65vil/deep")["path_class"], "other")
+        deep = _sanitized_endpoint_fields("https://example.com/" + "/".join(["a"] * 20))
+        self.assertEqual(deep["path_depth"], 9)
+        garbage = _sanitized_endpoint_fields("not a url at all")
+        self.assertNotIn("host", garbage)
+        self.assertEqual(garbage["path_class"], "other")
+
+    def test_first_emits_repeats_suppressed_rollover_summarizes(self):
+        first = self._emit(self._fields(), now=100.0)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["event"], "http_error_response")
+        self.assertEqual(first[0]["phase"], "discovery_observe")
+        self.assertEqual(first[0]["http_status"], 404)
+        self.assertEqual(self._emit(self._fields(), now=110.0), [])
+        self.assertEqual(self._emit(self._fields(), now=130.0), [])
+        rollover = self._emit(self._fields(), now=161.0)
+        self.assertEqual([row["event"] for row in rollover],
+                         ["http_error_response_summary", "http_error_response"])
+        self.assertEqual(rollover[0]["count"], 3)
+        self.assertEqual(rollover[0]["host"], "example.com")
+        self.assertEqual(rollover[0]["window_seconds"], 60)
+
+    def test_distinct_endpoints_emit_independently(self):
+        self.assertEqual(len(self._emit(self._fields(), now=100.0)), 1)
+        other_status = self._emit(self._fields(http_status=403), now=101.0)
+        self.assertEqual(len(other_status), 1)
+        other_host = self._emit(self._fields(host="other.example.org"), now=102.0)
+        self.assertEqual(len(other_host), 1)
+        # The original key is still inside its window.
+        self.assertEqual(self._emit(self._fields(), now=103.0), [])
+
+    def test_aggregator_key_cap_is_bounded_and_overflow_aggregates(self):
+        # 300 unique hosts (same operation/status): the first 256 keys
+        # emit individually; the rest share one coarse overflow bucket
+        # keyed by (event, phase, status, exception), so total first-
+        # window emission is bounded instead of one line per request.
+        emitted = 0
+        for index in range(300):
+            emitted += len(self._emit(self._fields(host=f"h{index}.example.com"), now=100.0))
+        self.assertEqual(emitted, _HTTP_DIAG_MAX_KEYS + 1)
+        self.assertLessEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+        self.assertLessEqual(len(_HTTP_DIAG_OVERFLOW), _HTTP_DIAG_MAX_OVERFLOW_KEYS + 1)
+
+    def test_repeats_after_cap_reached_are_aggregated_not_logged(self):
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        # An unseen key after the cap emits once (overflow bucket)...
+        first = self._emit(self._fields(host="late.example.com"), now=101.0)
+        self.assertEqual(len(first), 1)
+        self.assertTrue(first[0].get("overflow"))
+        self.assertEqual(first[0]["host"], "late.example.com")
+        # ...and its repeats are counted, not logged.
+        for now in (102.0, 103.0, 104.0):
+            self.assertEqual(self._emit(self._fields(host="late.example.com"), now=now), [])
+        self.assertEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+
+    def test_overflow_window_rollover_summarizes_without_host(self):
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        self._emit(self._fields(host="late.example.com"), now=101.0)
+        self._emit(self._fields(host="late.example.com"), now=102.0)
+        self._emit(self._fields(host="late.example.com"), now=103.0)
+        # Keep the full-key table unexpired (steady churn) so the late
+        # key cannot be promoted; its bucket window must roll over.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=161.0)
+        rollover = self._emit(self._fields(host="late.example.com"), now=162.0)
+        summaries = [row for row in rollover if row["event"].endswith("_summary")]
+        self.assertEqual(len(summaries), 1)
+        self.assertTrue(summaries[0].get("overflow"))
+        self.assertEqual(summaries[0]["count"], 3)
+        self.assertNotIn("host", summaries[0])
+        self.assertNotIn("path_class", summaries[0])
+        self.assertEqual(summaries[0]["http_status"], 404)
+        self.assertEqual(summaries[0]["phase"], "discovery_observe")
+
+    def test_expired_entries_purged_and_summarized_under_pressure(self):
+        # Fill the table at t=100, repeat one key so it has a count.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        self._emit(self._fields(host="fill0.example.com"), now=101.0)
+        self._emit(self._fields(host="fill0.example.com"), now=102.0)
+        # At t=200 every window is expired; a new key purges them (the
+        # counted one summarizes) instead of overflowing.
+        lines = self._emit(self._fields(host="fresh.example.com"), now=200.0)
+        events = [row["event"] for row in lines]
+        self.assertIn("http_error_response", events)
+        summaries = [row for row in lines if row["event"].endswith("_summary")]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["host"], "fill0.example.com")
+        self.assertEqual(summaries[0]["count"], 3)
+        self.assertEqual(len(_HTTP_DIAG_STATE), 1)
+        self.assertEqual(len(_HTTP_DIAG_OVERFLOW), 0)
+
+    def test_overflow_path_never_leaks_secrets(self):
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        rendered = ""
+        for now in (101.0, 102.0, 103.0):
+            lines = self._emit(self._fields(host="late.example.com"), now=now)
+            rendered += json.dumps(lines)
+        lines = self._emit(self._fields(host="late.example.com"), now=200.0)
+        rendered += json.dumps(lines)
+        for secret in ("never-log-token", "creds", "secret-path"):
+            self.assertNotIn(secret, rendered)
+
+
+    def test_catch_all_overflow_never_merges_unrelated_events(self):
+        # Beyond the coarse-bucket cap, overflow must not collapse
+        # distinct event identities into one counter reported under
+        # whichever event happens to roll the window. The catch-all
+        # is keyed by (event, phase) and its summary carries no
+        # borrowed status/exception classification.
+        def emit(event, fields, now):
+            from contextlib import redirect_stdout
+
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                _emit_http_diagnostic(event, fields, now=now)
+            return [json.loads(line)
+                    for line in buffer.getvalue().splitlines() if line.strip()]
+
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        for status in range(400, 400 + _HTTP_DIAG_MAX_OVERFLOW_KEYS):
+            lines = self._emit(
+                self._fields(host="late.example.com", http_status=status),
+                now=101.0)
+            self.assertEqual(len(lines), 1)
+            self.assertTrue(lines[0].get("overflow"))
+        transport = {"phase": "discovery_observe", "error_class": "timeout",
+                     "exception_type": "TimeoutError",
+                     "host": "late.example.com", "path_class": "missing",
+                     "path_depth": 1}
+        first = emit("transport_failure", transport, now=102.0)
+        self.assertEqual(len(first), 1)
+        self.assertTrue(first[0].get("overflow"))
+        self.assertEqual(emit("transport_failure", transport, now=103.0), [])
+        self.assertEqual(emit("transport_failure", transport, now=104.0), [])
+        # A different event gets its own immediate overflow line, not a
+        # silent increment of transport_failure's counter.
+        other = self._emit(
+            self._fields(host="late.example.com", http_status=499), now=105.0)
+        self.assertEqual(len(other), 1)
+        self.assertTrue(other[0].get("overflow"))
+        # Keep full keys unexpired so the bucket (not a promoted full
+        # key) rolls over at t=200.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=199.0)
+        rollover = emit("transport_failure", transport, now=200.0)
+        summaries = [row for row in rollover
+                     if row["event"] == "transport_failure_summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["count"], 3)
+        self.assertTrue(summaries[0].get("overflow"))
+        self.assertEqual(summaries[0]["phase"], "discovery_observe")
+        self.assertNotIn("error_class", summaries[0])
+        self.assertNotIn("http_status", summaries[0])
+        self.assertIsNone(summaries[0].get("exception_type"))
+
+
+    def _fill_diagnostic_tables(self):
+        # Saturate full keys (256) and coarse overflow buckets (16) so
+        # further distinct identities must use catch-all buckets.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        for status in range(400, 400 + _HTTP_DIAG_MAX_OVERFLOW_KEYS):
+            self._emit(self._fields(host="late.example.com",
+                                    http_status=status), now=101.0)
+
+    def _emit_event(self, event, fields, now):
+        from contextlib import redirect_stdout
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _emit_http_diagnostic(event, fields, now=now)
+        return [json.loads(line)
+                for line in buffer.getvalue().splitlines() if line.strip()]
+
+    def test_unique_operation_and_event_labels_stay_bounded(self):
+        # Unknown operation/event labels normalize into bounded
+        # "__other__" catch-all categories: flooding hundreds of
+        # unique labels cannot grow aggregator state without limit,
+        # while known labels keep their own separation.
+        from hunter350.safe_http import _DIAG_KNOWN_EVENTS, _DIAG_KNOWN_PHASES
+
+        self._fill_diagnostic_tables()
+        transport = {"phase": "discovery_observe", "error_class": "timeout",
+                     "exception_type": "TimeoutError",
+                     "host": "late.example.com", "path_class": "missing",
+                     "path_depth": 1}
+        for index in range(300):
+            self._emit_event("transport_failure",
+                             dict(transport, phase=f"op-{index}"), now=102.0)
+        for index in range(50):
+            self._emit_event(f"event-{index}",
+                             self._fields(host="late.example.com",
+                                          http_status=499), now=102.0)
+        catch_all_bound = ((len(_DIAG_KNOWN_EVENTS) + 1)
+                           * (len(_DIAG_KNOWN_PHASES) + 2))
+        self.assertLessEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+        self.assertLessEqual(
+            len(_HTTP_DIAG_OVERFLOW),
+            _HTTP_DIAG_MAX_OVERFLOW_KEYS + catch_all_bound)
+        # Known phase keeps its own counter, separate from "__other__".
+        self.assertEqual(
+            len(self._emit_event("transport_failure", transport, now=103.0)), 1)
+        self.assertEqual(
+            self._emit_event("transport_failure", transport, now=104.0), [])
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=199.0)
+        rollover = self._emit_event("transport_failure", transport, now=200.0)
+        summaries = [row for row in rollover
+                     if row["event"] == "transport_failure_summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["phase"], "discovery_observe")
+        self.assertEqual(summaries[0]["count"], 2)
+
+    def test_opener_operation_labels_normalized_at_boundary(self):
+        # safe_https_opener accepts arbitrary operation strings; the
+        # director maps unknown labels to "__other__" so the emitted
+        # phase (and therefore aggregator state) stays bounded.
+        from contextlib import redirect_stdout
+
+        from hunter350.safe_http import (
+            _DIAG_KNOWN_EVENTS,
+            _DIAG_KNOWN_PHASES,
+            _DiagnosticOpenerDirector,
+        )
+
+        self._fill_diagnostic_tables()
+
+        def fail(*_a, **_k):
+            raise URLError(socket.gaierror(socket.EAI_NONAME, "x.example"))
+
+        for index in range(40):
+            opener = _DiagnosticOpenerDirector(operation=f"unique-op-{index}")
+            self.assertEqual(opener._operation, "__other__")
+            opener._open = fail
+            buffer = io.StringIO()
+            with redirect_stdout(buffer), self.assertRaises(URLError):
+                opener.open("https://late.example.com/path")
+        catch_all_bound = ((len(_DIAG_KNOWN_EVENTS) + 1)
+                           * (len(_DIAG_KNOWN_PHASES) + 2))
+        self.assertLessEqual(
+            len(_HTTP_DIAG_OVERFLOW),
+            _HTTP_DIAG_MAX_OVERFLOW_KEYS + catch_all_bound)
+        self.assertEqual(
+            _DiagnosticOpenerDirector(
+                operation="discovery_observe")._operation,
+            "discovery_observe")
+        self.assertEqual(_DiagnosticOpenerDirector()._operation,
+                         "http_request")
 
 
 if __name__ == "__main__":

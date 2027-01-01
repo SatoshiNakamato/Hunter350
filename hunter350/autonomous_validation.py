@@ -356,7 +356,7 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
     )
     req = Request(url, data=body, method=method, headers=request_headers)
     try:
-        with safe_https_opener(url, _NoRedirect()).open(req, timeout=timeout) as response:
+        with safe_https_opener(url, _NoRedirect(), operation="validation_fetch").open(req, timeout=timeout) as response:
             status, response_headers = response.status, response.headers
             payload = response.read(MAX_BODY + 1)
     except HTTPError as exc:

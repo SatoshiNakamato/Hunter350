@@ -73,6 +73,7 @@ PROTECTED_MODULES = frozenset({
     'registration.py',
     'registration_discovery.py',
     'remote_job_coordinator.py',
+    'remote_job_service.py',
     'reporting.py',
     'research_intelligence.py',
     'research_knowledge.py',

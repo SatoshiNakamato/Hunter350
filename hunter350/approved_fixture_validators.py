@@ -236,7 +236,7 @@ def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_c
                                "User-Agent": "Hunter350-Approved-Fixture/1.1",
                                "X-Hunter350-Correlation": nonce}, method="POST")
     try:
-        with safe_https_opener(url, _NoRedirect()).open(request, timeout=TIMEOUT_SECONDS) as response:
+        with safe_https_opener(url, _NoRedirect(), operation="fixture_fetch").open(request, timeout=TIMEOUT_SECONDS) as response:
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:
