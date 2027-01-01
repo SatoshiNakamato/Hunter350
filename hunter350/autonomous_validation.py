@@ -628,6 +628,9 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
+    # Configuration was complete above (resource/marker/template all present),
+    # so reaching here with an owner token but no {{resource_id}} placeholder
+    # is a template defect, not a missing-identity condition.
     owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
     owner_token_env = (
         owner_name if use_program_scope else "H350_OWNER_TOKEN"
@@ -652,7 +655,16 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
             return {"status": "ANONYMOUS_ACCESS_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
-    return None
+    if owner_token:
+        return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
+    # Complete fixture configuration, but no usable identity path: no bearer
+    # pair, no verified SSO sessions (present-but-unverified sessions already
+    # returned BLOCKED_SSO_SESSION_NOT_VERIFIED above), and no owner token.
+    # This is deliberately distinct from incomplete configuration (the None /
+    # SKIPPED_NO_OWNED_FIXTURE path above) so production logs can tell an
+    # operator-configuration gap from a missing-identity gap. Value-free:
+    # never include resource IDs, markers, tokens, or cookies here.
+    return {"status": "BLOCKED_IDENTITIES_NOT_CONFIGURED", "proof_status": "NOT_PROVEN"}
 
 def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: dict | None = None) -> dict | None:
     callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
@@ -1397,6 +1409,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                        "BLOCKED_IDENTITIES_NOT_CONFIGURED",
                     }:
                         requests += 4
             else:
@@ -1982,6 +1995,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                     "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                    "BLOCKED_IDENTITIES_NOT_CONFIGURED",
                 }:
                     requests += 4
             else:
@@ -2054,7 +2068,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         str(row.get("status") or "").upper() in {
             "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
             "BLOCKED_SCANNER_POLICY_OR_SCOPE",
-            "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+            "SKIPPED_NO_OWNED_FIXTURE", "BLOCKED_IDENTITIES_NOT_CONFIGURED",
+            "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
             "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
             "SKIPPED_UNSAFE_METHODS", "SKIPPED_UNSUPPORTED_SCHEME",
