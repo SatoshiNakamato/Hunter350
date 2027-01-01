@@ -509,19 +509,27 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     from urllib.parse import quote
 
     from .validation import run_validation_plan_data
-    token_names = credential_env_names(str(program.get("handle") or ""))
-    account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
-    # Operator-enrolled SSO sessions (cookie credentials) are a first-class
-    # alternative to bearer tokens; they are never mixed across accounts.
+    handle = str(program.get("handle") or "")
+    token_names = credential_env_names(handle)
+    account_a, account_b = load_program_bearer_tokens(handle)
+    # Operator-enrolled SSO sessions are a first-class alternative to bearer
+    # tokens, but only when server-verified (fresh identity verification for
+    # both slots). Unverifiable sessions block the fixture instead of being
+    # silently reused; they are never mixed across accounts.
     cookie_a, cookie_b = ("", "")
+    sso_verified = False
     if not (account_a and account_b):
-        from .account_access import load_program_session_cookies
-        cookie_a, cookie_b = load_program_session_cookies(str(program.get("handle") or ""))
+        from .account_access import ensure_sso_sessions_verified, sso_sessions_present
+        if sso_sessions_present(handle):
+            if ensure_sso_sessions_verified(handle):
+                sso_verified = True
+            else:
+                return {"status": "BLOCKED_SSO_SESSION_NOT_VERIFIED", "proof_status": "NOT_PROVEN"}
     has_program_token_config = bool(
         os.getenv(token_names["account_a"], "").strip()
         or os.getenv(token_names["account_b"], "").strip()
         or os.getenv(token_names["owner"], "").strip()
-        or account_a or account_b or cookie_a or cookie_b
+        or account_a or account_b or sso_verified
     )
     # Never mix program-scoped configuration/credentials with legacy global tokens.
     if not use_program_scope and has_program_token_config:
@@ -529,12 +537,17 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     if not use_program_scope and not has_program_token_config:
         account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
         account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
-    if (account_a and account_b) or (cookie_a and cookie_b):
+    if (account_a and account_b) or sso_verified:
         if "{{resource_id_b}}" not in template:
             return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
         resolved = template.replace("{{resource_id_b}}", quote(resource_id, safe=""))
         if not _matches_inventory_endpoint(resolved, endpoint["url"]):
             return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
+        if sso_verified and not (account_a and account_b):
+            from .account_access import load_program_session_cookies
+            cookie_a, cookie_b = load_program_session_cookies(handle, resolved)
+            if not (cookie_a and cookie_b):
+                return {"status": "BLOCKED_SSO_COOKIE_SCOPE", "proof_status": "NOT_PROVEN"}
         plan = {
             "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
             "scope_url": program.get("url", ""), "target_url": template,

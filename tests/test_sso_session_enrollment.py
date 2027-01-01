@@ -4,6 +4,7 @@ Synthetic identities and fake storage states only. The enrollment flow is
 operator-driven: Hunter350 never automates Google sign-in, never requires
 Google passwords, and never logs session cookie values.
 """
+import json
 import os
 import tempfile
 import time
@@ -130,6 +131,7 @@ class EnrollmentTests(unittest.TestCase):
             ["hcaptcha.com"], identity="operator@example.test",
             vault=self.vault, capture_session=capture,
             confirm=lambda prompt: None,
+            fetcher=_verified_fetcher("operator@example.test"),
         )
         self.assertEqual(result["status"], "ENROLLED")
         self.assertNotIn("keep-me", str(result))
@@ -178,12 +180,13 @@ class SsoReadinessTests(unittest.TestCase):
     def _enroll_pair(self, expires_offset=3600):
         vault = AccountVault(path=self.path, key=self.key)
         expires = time.time() + expires_offset
-        vault.put_session("hcaptcha", "A", _state([
-            _cookie("session", "cookie-a-value", domain=".hcaptcha.com", expires=expires),
-        ]))
-        vault.put_session("hcaptcha", "B", _state([
-            _cookie("session", "cookie-b-value", domain=".hcaptcha.com", expires=expires),
-        ]))
+        for label, value in (("A", "cookie-a-value"), ("B", "cookie-b-value")):
+            vault.put_session(
+                "hcaptcha", label, _state([
+                    _cookie("session", value, domain=".hcaptcha.com", expires=expires),
+                ]),
+                identity_fingerprint=identity_fingerprint(f"{label}@example.test"),
+                validity="VERIFIED", verified_epoch=time.time())
 
     def test_both_unexpired_sessions_mark_two_account_sso_ready(self):
         self._enroll_pair()
@@ -191,15 +194,19 @@ class SsoReadinessTests(unittest.TestCase):
         self.assertTrue(status["sso_sessions_ready"])
         self.assertTrue(status["program_scoped_two_account_credentials_ready"])
         self.assertTrue(status["distinct_accounts"])
-        header_a, header_b = account_access.load_program_session_cookies("hcaptcha")
+        header_a, header_b = account_access.load_program_session_cookies(
+            "hcaptcha", "https://dashboard.hcaptcha.com/")
         self.assertEqual(header_a, "session=cookie-a-value")
         self.assertEqual(header_b, "session=cookie-b-value")
+        # No destination URL -> no cookies are ever handed out.
+        self.assertEqual(account_access.load_program_session_cookies("hcaptcha"), ("", ""))
 
     def test_expired_sessions_are_not_ready(self):
         self._enroll_pair(expires_offset=-60)
         status = account_access.account_credentials_status("hcaptcha")
         self.assertFalse(status["sso_sessions_ready"])
-        self.assertEqual(account_access.load_program_session_cookies("hcaptcha"), ("", ""))
+        self.assertEqual(account_access.load_program_session_cookies(
+            "hcaptcha", "https://dashboard.hcaptcha.com/"), ("", ""))
 
 
 class CookieTransportTests(unittest.TestCase):
@@ -256,3 +263,365 @@ class CookieTransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Corrections: verified identity binding, cookie selection, session validity
+# ---------------------------------------------------------------------------
+import hashlib as _hashlib
+
+from hunter350.sso_enrollment import (
+    enroll_sso_session_from_state,
+    extract_identity,
+    fetch_identity,
+    identity_fingerprint,
+    select_cookie_header,
+    verify_stored_sessions,
+)
+
+
+def _verified_fetcher(identity):
+    def fetch(storage_state, urls):
+        return {"status": "VERIFIED", "identity": identity,
+                "identity_fingerprint": identity_fingerprint(identity),
+                "http_status": 200}
+    return fetch
+
+
+def _status_fetcher(status, identity=""):
+    def fetch(storage_state, urls):
+        return {"status": status, "identity": identity,
+                "identity_fingerprint": identity_fingerprint(identity) if identity else "",
+                "http_status": 401 if status == "INVALID" else 404}
+    return fetch
+
+
+class CookieSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {"cookies": [
+            _cookie("session", "hc-value", domain=".hcaptcha.com", expires=4102444800),
+            _cookie("hostonly", "host-value", domain="dashboard.hcaptcha.com", expires=4102444800),
+            _cookie("scoped", "path-value", domain=".hcaptcha.com", expires=4102444800),
+            _cookie("sid", "google-value", domain=".google.com", expires=4102444800),
+            _cookie("old", "expired-value", domain=".hcaptcha.com", expires=10),
+            _cookie("sess", "session-value", domain=".hcaptcha.com", expires=-1),
+        ]}
+        by_name = {c["name"]: c for c in self.state["cookies"]}
+        by_name["scoped"]["path"] = "/api"
+        by_name["hostonly"]["path"] = "/"
+
+    def test_domain_and_expiry_selection(self):
+        header = select_cookie_header(self.state, "https://dashboard.hcaptcha.com/api/item")
+        self.assertIn("session=hc-value", header)
+        self.assertIn("hostonly=host-value", header)
+        self.assertIn("scoped=path-value", header)
+        self.assertIn("sess=session-value", header)
+        self.assertNotIn("google-value", header)
+        self.assertNotIn("expired-value", header)
+
+    def test_host_only_cookie_not_sent_to_sibling_subdomain(self):
+        header = select_cookie_header(self.state, "https://www.hcaptcha.com/api")
+        self.assertIn("session=hc-value", header)
+        self.assertNotIn("host-value", header)
+
+    def test_path_rules(self):
+        outside = select_cookie_header(self.state, "https://dashboard.hcaptcha.com/apix")
+        self.assertNotIn("path-value", outside)
+        inside = select_cookie_header(self.state, "https://dashboard.hcaptcha.com/api")
+        self.assertIn("scoped=path-value", inside)
+
+    def test_http_destination_never_receives_cookies(self):
+        self.assertEqual(
+            select_cookie_header(self.state, "http://dashboard.hcaptcha.com/api"), "")
+
+
+class IdentityExtractionTests(unittest.TestCase):
+    def test_nested_identity_fields(self):
+        self.assertEqual(extract_identity({"user": {"email": " A@Test.example "}}),
+                         "a@test.example")
+        self.assertEqual(extract_identity({"account_id": 12345}), "")
+        self.assertEqual(extract_identity({"profile": {"id": "u-123"}}), "u-123")
+        self.assertEqual(extract_identity({"email": "x@y.test", "id": "u-9"}), "x@y.test")
+        self.assertEqual(extract_identity({"nope": []}), "")
+
+
+class VerifiedEnrollmentTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = str(Path(self.temp.name) / "vault.bin")
+        self.key = Fernet.generate_key().decode()
+        self.vault = AccountVault(path=self.path, key=self.key)
+        self.state = _state([_cookie("session", "v", domain=".hcaptcha.com")])
+
+    def test_enroll_binds_server_identity_not_operator_string(self):
+        result = enroll_sso_session_from_state(
+            "hcaptcha", "A", self.state, ["hcaptcha.com"],
+            operator_label="typed-mismatch@example.test", vault=self.vault,
+            fetcher=_verified_fetcher("real-a@example.test"),
+        )
+        self.assertEqual(result["status"], "ENROLLED")
+        session = self.vault.get_session("hcaptcha", "A")
+        self.assertEqual(session["identity_fingerprint"],
+                         _hashlib.sha256(b"real-a@example.test").hexdigest())
+        self.assertEqual(session["validity"], "VERIFIED")
+
+    def test_same_identity_cannot_occupy_both_slots(self):
+        enroll_sso_session_from_state(
+            "hcaptcha", "A", self.state, ["hcaptcha.com"], vault=self.vault,
+            fetcher=_verified_fetcher("same@example.test"))
+        other = _state([_cookie("session", "different", domain=".hcaptcha.com")])
+        result = enroll_sso_session_from_state(
+            "hcaptcha", "B", other, ["hcaptcha.com"], vault=self.vault,
+            fetcher=_verified_fetcher("same@example.test"))
+        self.assertEqual(result["status"], "ENROLLMENT_REJECTED")
+        self.assertEqual(self.vault.get_session("hcaptcha", "B"), {})
+
+    def test_invalid_and_unknown_identities_store_nothing(self):
+        for fetcher, expected in ((_status_fetcher("INVALID"), "SESSION_INVALID_NOT_STORED"),
+                                  (_status_fetcher("UNKNOWN"), "IDENTITY_UNVERIFIED_NOT_STORED")):
+            result = enroll_sso_session_from_state(
+                "hcaptcha", "A", self.state, ["hcaptcha.com"], vault=self.vault,
+                fetcher=fetcher)
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(self.vault.get_session("hcaptcha", "A"), {})
+
+    def test_expected_identity_mismatch_rejected(self):
+        with patch.dict(os.environ, {"H350_SSO_EXPECTED_IDENTITY_A": "expected@example.test"}):
+            result = enroll_sso_session_from_state(
+                "hcaptcha", "A", self.state, ["hcaptcha.com"], vault=self.vault,
+                fetcher=_verified_fetcher("other@example.test"))
+        self.assertEqual(result["status"], "IDENTITY_MISMATCH_NOT_STORED")
+        self.assertEqual(self.vault.get_session("hcaptcha", "A"), {})
+
+
+class SessionValidityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = str(Path(self.temp.name) / "vault.bin")
+        self.key = Fernet.generate_key().decode()
+        self.env = patch.dict(os.environ, {
+            "HUNTER350_ACCOUNT_VAULT_KEY": self.key,
+            "HUNTER350_ACCOUNT_VAULT_PATH": self.path,
+        }, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        for name in account_access.credential_env_names("hcaptcha").values():
+            os.environ.pop(name, None)
+        self.vault = AccountVault(path=self.path, key=self.key)
+
+    def _store(self, label, value, expires=4102444800):
+        self.vault.put_session(
+            "hcaptcha", label,
+            _state([_cookie("session", value, domain=".hcaptcha.com", expires=expires)]),
+            identity_fingerprint=identity_fingerprint(f"{label}@example.test"),
+            validity="VERIFIED", verified_epoch=time.time())
+
+    def test_unverified_sessions_are_not_ready(self):
+        self.vault.put_session("hcaptcha", "A", _state([_cookie("s", "a", domain=".hcaptcha.com")]))
+        self.vault.put_session("hcaptcha", "B", _state([_cookie("s", "b", domain=".hcaptcha.com")]))
+        self.assertFalse(account_access.sso_sessions_ready("hcaptcha"))
+
+    def test_stale_verification_is_not_ready(self):
+        self._store("A", "va")
+        self._store("B", "vb")
+        self.vault.record_session_verification("hcaptcha", "A", "VERIFIED",
+                                                identity_fingerprint("A@example.test"),
+                                                verified_epoch=time.time() - 90000)
+        self.assertFalse(account_access.sso_sessions_ready("hcaptcha"))
+
+    def test_server_revocation_marks_invalid_and_blocks(self):
+        self._store("A", "va")
+        self._store("B", "vb")
+        self.assertTrue(account_access.sso_sessions_ready("hcaptcha"))
+        summary = verify_stored_sessions(
+            "hcaptcha", vault=self.vault, fetcher=_status_fetcher("INVALID"))
+        self.assertEqual(summary["A"], "INVALID")
+        self.assertFalse(account_access.sso_sessions_ready("hcaptcha"))
+        self.assertEqual(account_access.load_program_session_cookies(
+            "hcaptcha", "https://dashboard.hcaptcha.com/"), ("", ""))
+
+    def test_ensure_verifies_once_then_loads_scoped_cookies(self):
+        self._store("A", "va")
+        self._store("B", "vb")
+        self.vault.record_session_verification("hcaptcha", "A", "UNVERIFIED")
+        headers_after = {}
+        with patch("hunter350.sso_enrollment.fetch_identity",
+                   side_effect=lambda state, urls=None, fetcher=None: {
+                       "status": "VERIFIED",
+                       "identity": account_access.__name__ and (
+                           "B@example.test" if any(
+                               c.get("value") == "vb" for c in state["cookies"]) else "A@example.test"),
+                       "identity_fingerprint": identity_fingerprint(
+                           "B@example.test" if any(
+                               c.get("value") == "vb" for c in state["cookies"]) else "A@example.test"),
+                       "http_status": 200}):
+            self.assertTrue(account_access.ensure_sso_sessions_verified("hcaptcha"))
+        header_a, header_b = account_access.load_program_session_cookies(
+            "hcaptcha", "https://dashboard.hcaptcha.com/")
+        self.assertEqual(header_a, "session=va")
+        self.assertEqual(header_b, "session=vb")
+        self.assertTrue(headers_after == {})
+
+    def test_expired_cookies_skip_network_verification(self):
+        self.vault.put_session("hcaptcha", "A", _state([
+            _cookie("s", "a", domain=".hcaptcha.com", expires=10)]))
+        calls = []
+
+        def fetcher(state, urls):
+            calls.append(1)
+            return {"status": "VERIFIED", "identity": "a@example.test",
+                    "identity_fingerprint": identity_fingerprint("a@example.test"),
+                    "http_status": 200}
+
+        summary = verify_stored_sessions("hcaptcha", vault=self.vault, fetcher=fetcher)
+        self.assertEqual(summary["A"], "EXPIRED")
+        self.assertEqual(calls, [])
+
+
+class FetchIdentityTests(unittest.TestCase):
+    def test_fetch_identity_parses_authenticated_response(self):
+        from hunter350 import sso_enrollment
+
+        seen = {}
+
+        def fake_get(url, cookie_header):
+            seen["url"] = url
+            seen["cookie"] = cookie_header
+            return 200, {"content-type": "application/json"}, '{"email": "Op@Example.test"}'
+
+        state = _state([
+            _cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800),
+            _cookie("sid", "google-secret", domain=".google.com", expires=4102444800),
+        ])
+        with patch.object(sso_enrollment, "_identity_http_get", side_effect=fake_get):
+            result = fetch_identity(state, ["https://dashboard.hcaptcha.com/api/me"])
+        self.assertEqual(result["status"], "VERIFIED")
+        self.assertEqual(result["identity"], "op@example.test")
+        self.assertIn("session=abc", seen["cookie"])
+        self.assertNotIn("google-secret", seen["cookie"])
+
+    def test_fetch_identity_401_is_invalid(self):
+        from hunter350 import sso_enrollment
+
+        def fake_get(url, cookie_header):
+            return 401, {}, "{}"
+
+        state = _state([_cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800)])
+        with patch.object(sso_enrollment, "_identity_http_get", side_effect=fake_get):
+            result = fetch_identity(state, ["https://dashboard.hcaptcha.com/api/me"])
+        self.assertEqual(result["status"], "INVALID")
+
+    def test_fetch_identity_login_redirect_is_invalid(self):
+        from hunter350 import sso_enrollment
+
+        def fake_get(url, cookie_header):
+            return 302, {"location": "https://dashboard.hcaptcha.com/login"}, ""
+
+        state = _state([_cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800)])
+        with patch.object(sso_enrollment, "_identity_http_get", side_effect=fake_get):
+            result = fetch_identity(state, ["https://dashboard.hcaptcha.com/api/me"])
+        self.assertEqual(result["status"], "INVALID")
+
+    def test_fetch_identity_all_404_is_unknown_not_verified(self):
+        from hunter350 import sso_enrollment
+
+        def fake_get(url, cookie_header):
+            return 404, {}, "not found"
+
+        state = _state([_cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800)])
+        with patch.object(sso_enrollment, "_identity_http_get", side_effect=fake_get):
+            result = fetch_identity(state, ["https://dashboard.hcaptcha.com/api/me"])
+        self.assertEqual(result["status"], "UNKNOWN")
+
+
+class FixtureRunnerSsoTests(unittest.TestCase):
+    """The owned-fixture runner must fail closed on unverified sessions."""
+
+    def setUp(self):
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+
+        self.run_fixture = _run_owned_auth_fixture
+        self.program = {"handle": "hcaptcha", "url": "https://dashboard.hcaptcha.com"}
+        self.endpoint = {
+            "url": "https://dashboard.hcaptcha.com/api/item/{resource_id}",
+            "scope_reference": "hcaptcha-dashboard",
+            "class_hints": ["idor"],
+        }
+        names = account_access.credential_env_names("hcaptcha")
+        env = {
+            names["resource_id"]: "res-123",
+            names["marker"]: "synthetic-marker-value",
+            names["target_template"]: "https://dashboard.hcaptcha.com/api/item/{{resource_id_b}}",
+        }
+        patcher = patch.dict(os.environ, env, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for key in ("account_a", "account_b", "owner"):
+            os.environ.pop(names[key], None)
+        os.environ.pop("HUNTER350_ACCOUNT_VAULT_KEY", None)
+
+    def test_unverified_sessions_block_fixture(self):
+        with patch.object(account_access, "sso_sessions_present", return_value=True), \
+                patch.object(account_access, "ensure_sso_sessions_verified", return_value=False):
+            result = self.run_fixture(self.program, self.endpoint)
+        self.assertEqual(result["status"], "BLOCKED_SSO_SESSION_NOT_VERIFIED")
+        self.assertEqual(result["proof_status"], "NOT_PROVEN")
+
+    def test_verified_sessions_use_url_scoped_cookies(self):
+        from hunter350 import validation
+
+        captured = {}
+
+        def fake_run(plan, **kwargs):
+            captured["plan"] = plan
+            captured["kwargs"] = kwargs
+
+        def fake_load(handle, url):
+            captured["load_url"] = url
+            return "session=va", "session=vb"
+
+        with patch.object(account_access, "sso_sessions_present", return_value=True), \
+                patch.object(account_access, "ensure_sso_sessions_verified", return_value=True), \
+                patch.object(account_access, "load_program_session_cookies", side_effect=fake_load), \
+                patch.object(validation, "run_validation_plan_data", side_effect=fake_run):
+            result = self.run_fixture(self.program, self.endpoint)
+        self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
+        self.assertEqual(captured["load_url"], "https://dashboard.hcaptcha.com/api/item/res-123")
+        self.assertEqual(captured["kwargs"]["cookie_a_override"], "session=va")
+        self.assertEqual(captured["kwargs"]["cookie_b_override"], "session=vb")
+
+    def test_no_sessions_keeps_existing_no_config_path(self):
+        with patch.object(account_access, "sso_sessions_present", return_value=False):
+            self.assertIsNone(self.run_fixture(self.program, self.endpoint))
+
+
+class EnrollmentFileCliTests(unittest.TestCase):
+    def test_file_import_enrolls_verified_session_without_display(self):
+        from hunter350 import sso_enrollment
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            state_path = Path(directory) / "state.json"
+            state_path.write_text(json.dumps(_state([
+                _cookie("session", "file-value", domain=".hcaptcha.com", expires=4102444800),
+                _cookie("sid", "google-value", domain=".google.com", expires=4102444800),
+            ])), encoding="utf-8")
+            vault = AccountVault(path=path, key=key)
+            with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_KEY": key,
+                                         "HUNTER350_ACCOUNT_VAULT_PATH": path}, clear=False), \
+                    patch.object(sso_enrollment, "_program_start_context",
+                                 return_value=("https://dashboard.hcaptcha.com/", ["hcaptcha.com"])), \
+                    patch.object(sso_enrollment, "fetch_identity",
+                                 return_value={"status": "VERIFIED",
+                                               "identity": "file@example.test",
+                                               "identity_fingerprint": identity_fingerprint("file@example.test"),
+                                               "http_status": 200}):
+                code = sso_enrollment.run_enrollment_file_cli("hcaptcha", "A", str(state_path))
+            self.assertEqual(code, 0)
+            session = vault.get_session("hcaptcha", "A")
+            values = [c["value"] for c in session["storage_state"]["cookies"]]
+            self.assertEqual(values, ["file-value"])  # Google cookie filtered out
+            self.assertEqual(session["validity"], "VERIFIED")

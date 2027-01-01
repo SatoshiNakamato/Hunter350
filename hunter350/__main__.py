@@ -55,6 +55,10 @@ def main() -> None:
                       help="Enroll one operator-authenticated SSO session (A or B) into the encrypted vault via a headed browser")
     mode.add_argument("--sso-status", metavar="PROGRAM_HANDLE",
                       help="Print value-free SSO session readiness for a program")
+    mode.add_argument("--enroll-sso-file", nargs=3, metavar=("PROGRAM_HANDLE", "ACCOUNT_AB", "JSON_PATH"),
+                      help="Import an operator-exported browser storage-state JSON file into the vault for one SSO slot")
+    mode.add_argument("--verify-sso", metavar="PROGRAM_HANDLE",
+                      help="Server-verify enrolled SSO sessions now and print value-free validity")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
 
@@ -110,6 +114,15 @@ def main() -> None:
         from .sso_enrollment import print_sso_status
 
         raise SystemExit(print_sso_status(args.sso_status))
+    elif args.enroll_sso_file:
+        from .sso_enrollment import run_enrollment_file_cli
+
+        raise SystemExit(run_enrollment_file_cli(
+            args.enroll_sso_file[0], args.enroll_sso_file[1], args.enroll_sso_file[2]))
+    elif args.verify_sso:
+        from .sso_enrollment import run_verify_cli
+
+        raise SystemExit(run_verify_cli(args.verify_sso))
     elif args.report:
         from .alerts import send_detailed_report
         from .reporting import build_report

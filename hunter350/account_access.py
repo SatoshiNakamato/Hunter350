@@ -121,6 +121,7 @@ def account_credentials_status(program_handle: str) -> dict:
             "program_scoped_two_account_credentials_ready": two_credentials_ready,
             "program_scoped_one_account_credentials_ready": owner_credentials_ready,
             "sso_sessions_ready": sso_ready,
+            "sso_sessions_present": sso_sessions_present(program_handle),
             "distinct_accounts": env_ready or vault_ready or sso_ready,
             "encrypted_vault_ready": vault_ready,
             "owned_synthetic_resource_ready": resource_ready,
@@ -169,39 +170,96 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
     return "", ""
 
 
-def sso_sessions_ready(program_handle: str) -> bool:
-    """True when both vault SSO sessions exist, are distinct, and unexpired."""
+def sso_verification_ttl_seconds() -> int:
+    """How long a server-side SSO verification stays usable (default 1h)."""
+    try:
+        ttl = int(os.getenv("H350_SSO_VERIFY_TTL_SECONDS", "3600"))
+    except ValueError:
+        ttl = 3600
+    return max(60, min(ttl, 86400))
+
+
+def _vault_session_status(program_handle: str) -> dict | None:
     if not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
-        return False
+        return None
     try:
         from .account_vault import AccountVault
 
-        status = AccountVault().session_status(program_handle)
+        return AccountVault().session_status(program_handle)
+    except Exception:  # noqa: BLE001 - fail-closed external boundary
+        return None
+
+
+def sso_sessions_present(program_handle: str) -> bool:
+    """True when both slots hold some session material (verified or not)."""
+    status = _vault_session_status(program_handle)
+    return bool(status and status["A"]["present"] and status["B"]["present"])
+
+
+def sso_sessions_ready(program_handle: str) -> bool:
+    """True only for server-verified, fresh, distinct-identity sessions.
+
+    Locally unexpired cookies alone never suffice: each slot must carry a
+    VERIFIED validity with a verified identity fingerprint inside the TTL,
+    and the two verified identities must differ.
+    """
+    status = _vault_session_status(program_handle)
+    if not status or not status.get("identity_distinct"):
+        return False
+    import time as _time
+
+    ttl = sso_verification_ttl_seconds()
+    now = _time.time()
+    for label in ("A", "B"):
+        slot = status[label]
+        if not slot["present"] or slot["expired"]:
+            return False
+        if slot["validity"] != "VERIFIED" or not slot["identity_verified"]:
+            return False
+        verified_epoch = slot.get("verified_epoch", 0.0)
+        if not verified_epoch or now - verified_epoch > ttl or verified_epoch > now:
+            return False
+    return True
+
+
+def ensure_sso_sessions_verified(program_handle: str) -> bool:
+    """Return readiness, server-verifying stored sessions once if stale.
+
+    Makes no network call when no sessions are enrolled. Invalid or
+    unverifiable sessions fail closed and are marked in the vault so
+    they are not repeatedly used.
+    """
+    if sso_sessions_ready(program_handle):
+        return True
+    if not sso_sessions_present(program_handle):
+        return False
+    try:
+        from .sso_enrollment import verify_stored_sessions
+
+        verify_stored_sessions(program_handle)
     except Exception:  # noqa: BLE001 - fail-closed external boundary
         return False
-    return bool(
-        status["A"]["present"] and status["B"]["present"]
-        and not status["A"]["expired"] and not status["B"]["expired"]
-        and status.get("distinct")
-    )
+    return sso_sessions_ready(program_handle)
 
 
-def load_program_session_cookies(program_handle: str) -> tuple[str, str]:
-    """Return (A, B) Cookie headers from vault SSO sessions, failing closed."""
-    if not sso_sessions_ready(program_handle):
+def load_program_session_cookies(program_handle: str, url: str = "") -> tuple[str, str]:
+    """Return (A, B) Cookie headers scoped to ``url``, failing closed.
+
+    Requires server-verified sessions (see ``sso_sessions_ready``) and a
+    destination URL; cookies are selected per destination domain/path/
+    expiry/secure rules and never sent outside their scope.
+    """
+    if not url or not sso_sessions_ready(program_handle):
         return "", ""
     try:
         from .account_vault import AccountVault
+        from .sso_enrollment import select_cookie_header
 
         vault = AccountVault()
         headers = []
         for label in ("A", "B"):
             session = vault.get_session(program_handle, label)
-            cookies = (session.get("storage_state") or {}).get("cookies") or []
-            headers.append("; ".join(
-                f"{c['name']}={c['value']}" for c in cookies
-                if isinstance(c, dict) and c.get("name") and c.get("value")
-            ))
+            headers.append(select_cookie_header(session.get("storage_state") or {}, url))
     except Exception:  # noqa: BLE001 - fail-closed external boundary
         return "", ""
     if not headers[0] or not headers[1] or headers[0] == headers[1]:

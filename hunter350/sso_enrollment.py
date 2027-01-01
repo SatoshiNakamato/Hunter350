@@ -1,20 +1,55 @@
 """Operator-assisted SSO session enrollment for authorized test accounts.
 
 The operator authenticates manually through the identity provider (for
-example Google SSO) in a real browser. Hunter350 never automates that
-authentication, never asks for provider passwords, and never touches MFA or
-verification challenges. After the operator confirms they are signed in, the
-browser storage state is captured, restricted to the target program's
-domains, and stored in the existing encrypted account vault.
+example Google SSO). Hunter350 never automates that authentication, never
+asks for provider passwords, and never touches MFA or verification
+challenges. Two enrollment modes exist:
+
+1. Headed-browser capture (``--enroll-sso``): a local browser window opens
+   on the operator's machine; after the operator signs in and confirms,
+   the storage state is captured.
+2. Storage-state file import (``--enroll-sso-file``): the operator exports
+   the storage state of their own already-authenticated browser session
+   to a JSON file and Hunter350 imports it. This mode needs no display
+   and can run anywhere the encrypted vault file is reachable.
+
+In both modes the state is restricted to the target program's domains,
+the session's account identity is verified server-side (see
+``fetch_identity``), and the result is stored in the existing encrypted
+account vault bound to slot A or B by the verified identity fingerprint.
+Operator-entered identity strings are labels only and never trusted.
+
+Operator environment: enrollment must write the SAME vault file the
+production worker reads (``HUNTER350_ACCOUNT_VAULT_PATH``, default
+``/data/account_vault.bin`` on the Northflank persistent volume). The
+headed browser cannot run in the Northflank container (no display);
+run headed capture on a workstation that mounts the volume, in a one-off
+container with the volume mounted under ``xvfb-run``, or use file import
+anywhere the volume is mounted. Session cookie values never reach logs,
+reports, or status output.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from urllib.parse import urlparse
 
 _MAX_COOKIES = 100
 _MAX_COOKIE_VALUE = 8192
 _MAX_STORAGE_STATE_BYTES = 700 * 1024
+_MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024
+_MAX_COOKIE_HEADER_BYTES = 16384
+# Candidate authenticated-account endpoints tried (first verified identity
+# wins). Override with H350_SSO_IDENTITY_URL (comma-separated) once the
+# operator confirms the supported endpoint on their own machine.
+_DEFAULT_IDENTITY_URLS = (
+    "https://dashboard.hcaptcha.com/api/me",
+    "https://dashboard.hcaptcha.com/api/account",
+    "https://dashboard.hcaptcha.com/api/user",
+)
+_IDENTITY_EMAIL_KEYS = ("email", "user_email", "account_email", "mail")
+_IDENTITY_ID_KEYS = ("user_id", "account_id", "uid", "id", "sub", "uuid")
 
 
 def _domain_allowed(domain: str, allowed_domains) -> bool:
@@ -94,6 +129,295 @@ def session_expired(storage_state, now=None) -> bool:
     return max(dated) <= current
 
 
+def _cookie_path_matches(cookie_path: str, request_path: str) -> bool:
+    """RFC 6265 path-match."""
+    if not cookie_path:
+        cookie_path = "/"
+    if request_path == cookie_path:
+        return True
+    if request_path.startswith(cookie_path):
+        if cookie_path.endswith("/"):
+            return True
+        return len(request_path) > len(cookie_path) and request_path[len(cookie_path)] == "/"
+    return False
+
+
+def select_cookie_header(storage_state, url, now=None) -> str:
+    """Build the Cookie header for one destination URL.
+
+    A cookie is selected only when its domain matches the destination
+    host (leading-dot cookies match subdomains; host-only cookies match
+    exactly), its path path-matches the request path, it is unexpired,
+    and the destination uses HTTPS (secure transport is mandatory —
+    cookies are never sent over plaintext). Values are returned for the
+    single in-memory request only; callers must never log the result.
+    """
+    parsed = urlparse(str(url or ""))
+    if parsed.scheme != "https" or not parsed.hostname:
+        return ""
+    host = parsed.hostname.lower()
+    request_path = parsed.path or "/"
+    current = time.time() if now is None else float(now)
+    selected = []
+    for cookie in (storage_state or {}).get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        value = str(cookie.get("value") or "")
+        if not name or not value or len(value) > _MAX_COOKIE_VALUE:
+            continue
+        raw_domain = str(cookie.get("domain") or "").strip().lower()
+        domain_cookie = raw_domain.startswith(".")
+        domain = raw_domain.lstrip(".")
+        if not domain:
+            continue
+        if domain_cookie:
+            if host != domain and not host.endswith("." + domain):
+                continue
+        elif host != domain:
+            continue
+        cookie_path = str(cookie.get("path") or "/")
+        if not _cookie_path_matches(cookie_path, request_path):
+            continue
+        try:
+            expires = float(cookie.get("expires", -1))
+        except (TypeError, ValueError):
+            expires = -1
+        if expires > 0 and expires <= current:
+            continue
+        selected.append((cookie_path, name, value))
+    selected.sort(key=lambda item: (-len(item[0]), item[1]))
+    header = "; ".join(f"{name}={value}" for _, name, value in selected)
+    if len(header.encode("utf-8")) > _MAX_COOKIE_HEADER_BYTES:
+        return ""
+    return header
+
+
+def normalize_identity(value) -> str:
+    text = str(value or "").strip()
+    if "@" in text:
+        text = text.lower()
+    return text[:512]
+
+
+def identity_fingerprint(identity) -> str:
+    normalized = normalize_identity(identity)
+    if not normalized:
+        return ""
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def extract_identity(payload) -> str:
+    """Find the account identity in an authenticated JSON payload."""
+    if isinstance(payload, dict):
+        for key in _IDENTITY_EMAIL_KEYS:
+            value = payload.get(key)
+            if isinstance(value, str) and "@" in value and normalize_identity(value):
+                return normalize_identity(value)
+        for key in _IDENTITY_ID_KEYS:
+            value = payload.get(key)
+            if isinstance(value, str) and normalize_identity(value):
+                return normalize_identity(value)
+        for value in payload.values():
+            found = extract_identity(value)
+            if found:
+                return found
+    elif isinstance(payload, list):
+        for item in payload:
+            found = extract_identity(item)
+            if found:
+                return found
+    return ""
+
+
+def identity_urls() -> list[str]:
+    import os
+
+    configured = [u.strip() for u in os.getenv("H350_SSO_IDENTITY_URL", "").split(",") if u.strip()]
+    urls = configured or list(_DEFAULT_IDENTITY_URLS)
+    return [u for u in urls if urlparse(u).scheme == "https" and urlparse(u).hostname]
+
+
+def expected_identity_fingerprint(account_label: str) -> str:
+    import os
+
+    expected = os.getenv(f"H350_SSO_EXPECTED_IDENTITY_{str(account_label).upper()}", "").strip()
+    return identity_fingerprint(expected) if expected else ""
+
+
+def _identity_http_get(url: str, cookie_header: str) -> tuple[int, dict, str]:
+    """One bounded authenticated GET; returns (status, headers, body)."""
+    from http.client import HTTPException
+    from urllib.error import HTTPError, URLError
+
+    from .safe_http import safe_https_opener, user_agent_for_url
+    from .validation import _NoRedirect
+
+    headers = {
+        "User-Agent": user_agent_for_url(url, "Hunter-350/2.1 (authorized SSO session verification)"),
+        "Accept": "application/json",
+        "Cookie": cookie_header,
+    }
+    from urllib.request import Request
+
+    request = Request(url, method="GET", headers=headers)
+    try:
+        opener = safe_https_opener(url, _NoRedirect())
+        with opener.open(request, timeout=10) as response:
+            status = response.status
+            body = response.read(65537)
+            resp_headers = {k.lower(): str(v)[:300] for k, v in response.headers.items()}
+    except HTTPError as exc:
+        with exc:
+            status = exc.code
+            body = exc.read(65537)
+            resp_headers = {k.lower(): str(v)[:300] for k, v in exc.headers.items()
+                            if k.lower() in ("location", "content-type")}
+    except (URLError, TimeoutError, HTTPException, OSError):
+        return 0, {}, ""
+    if len(body) > 65536:
+        return status, resp_headers, ""
+    return status, resp_headers, body.decode("utf-8", errors="replace")
+
+
+def fetch_identity(storage_state, urls=None, fetcher=None) -> dict:
+    """Verify a session server-side and extract its account identity.
+
+    Returns a dict with ``status`` in {VERIFIED, INVALID, UNKNOWN} plus
+    the identity/fingerprint (in-memory only; callers persist the hash).
+    401/403 and login redirects prove invalidity; unreachable or
+    unrecognized endpoints stay UNKNOWN — never treated as verified.
+    """
+    urls = list(urls) if urls is not None else identity_urls()
+    if fetcher is not None:
+        try:
+            result = fetcher(storage_state, urls)
+        except Exception:  # noqa: BLE001 - verification boundary
+            return {"status": "UNKNOWN", "identity": "", "identity_fingerprint": "", "http_status": 0}
+        if isinstance(result, dict) and result.get("status") in {"VERIFIED", "INVALID", "UNKNOWN"}:
+            identity = normalize_identity(result.get("identity", ""))
+            return {
+                "status": result["status"] if identity or result["status"] != "VERIFIED" else "UNKNOWN",
+                "identity": identity,
+                "identity_fingerprint": identity_fingerprint(identity),
+                "http_status": int(result.get("http_status", 0) or 0),
+            }
+        return {"status": "UNKNOWN", "identity": "", "identity_fingerprint": "", "http_status": 0}
+    for url in urls:
+        header = select_cookie_header(storage_state, url)
+        if not header:
+            continue
+        status, headers, body = _identity_http_get(url, header)
+        if status in {401, 403}:
+            return {"status": "INVALID", "identity": "", "identity_fingerprint": "",
+                    "http_status": status}
+        if status in {301, 302, 303, 307, 308}:
+            location = headers.get("location", "").lower()
+            if any(marker in location for marker in ("login", "signin", "sign-in", "auth", "sso")):
+                return {"status": "INVALID", "identity": "", "identity_fingerprint": "",
+                        "http_status": status}
+            continue
+        if status == 200:
+            try:
+                payload = json.loads(body)
+            except (TypeError, ValueError):
+                continue
+            identity = extract_identity(payload)
+            if identity:
+                return {"status": "VERIFIED", "identity": identity,
+                        "identity_fingerprint": identity_fingerprint(identity),
+                        "http_status": 200}
+            continue
+    return {"status": "UNKNOWN", "identity": "", "identity_fingerprint": "", "http_status": 0}
+
+
+def verify_stored_sessions(program_handle, vault=None, fetcher=None) -> dict:
+    """Server-verify each enrolled slot; persist validity outcomes.
+
+    Returns a value-free ``{label: validity}`` summary. Expired-cookie
+    sessions are marked EXPIRED without any network call.
+    """
+    if vault is None:
+        from .account_vault import AccountVault
+
+        vault = AccountVault()
+    summary = {}
+    for label in ("A", "B"):
+        session = vault.get_session(program_handle, label)
+        state = session.get("storage_state") or {}
+        if not state.get("cookies"):
+            summary[label] = "ABSENT"
+            continue
+        if session_expired(state):
+            vault.record_session_verification(program_handle, label, "EXPIRED")
+            summary[label] = "EXPIRED"
+            continue
+        result = fetch_identity(state, fetcher=fetcher)
+        if result["status"] == "VERIFIED":
+            expected = expected_identity_fingerprint(label)
+            if expected and expected != result["identity_fingerprint"]:
+                vault.record_session_verification(program_handle, label, "IDENTITY_MISMATCH")
+                summary[label] = "IDENTITY_MISMATCH"
+            else:
+                vault.record_session_verification(
+                    program_handle, label, "VERIFIED",
+                    identity_fingerprint=result["identity_fingerprint"],
+                    verified_epoch=time.time())
+                summary[label] = "VERIFIED"
+        elif result["status"] == "INVALID":
+            vault.record_session_verification(program_handle, label, "INVALID")
+            summary[label] = "INVALID"
+        else:
+            vault.record_session_verification(program_handle, label, "UNVERIFIED")
+            summary[label] = "UNVERIFIED"
+    return summary
+
+
+def enroll_sso_session_from_state(program_handle, account_label, raw_state,
+                                  allowed_domains, *, operator_label="",
+                                  vault=None, fetcher=None) -> dict:
+    """Filter, server-verify identity, and vault-store one SSO session.
+
+    Enrollment fails closed: unverified, invalid, or identity-mismatched
+    sessions are never stored. The verified identity fingerprint binds
+    the session to its slot; the operator label is informational only.
+    """
+    label = str(account_label or "").strip().upper()
+    if label not in ("A", "B"):
+        return {"status": "INVALID_ACCOUNT_LABEL", "account_label": account_label}
+    filtered = filter_storage_state(raw_state, allowed_domains)
+    if not filtered["cookies"]:
+        return {"status": "NO_SESSION_COOKIES", "account_label": label,
+                "domains": list(allowed_domains)}
+    result = fetch_identity(filtered, fetcher=fetcher)
+    if result["status"] == "INVALID":
+        return {"status": "SESSION_INVALID_NOT_STORED", "account_label": label}
+    if result["status"] != "VERIFIED":
+        return {"status": "IDENTITY_UNVERIFIED_NOT_STORED", "account_label": label}
+    expected = expected_identity_fingerprint(label)
+    if expected and expected != result["identity_fingerprint"]:
+        return {"status": "IDENTITY_MISMATCH_NOT_STORED", "account_label": label}
+    if vault is None:
+        from .account_vault import AccountVault
+
+        vault = AccountVault()
+    try:
+        vault.put_session(
+            program_handle, label, filtered, identity=str(operator_label or ""),
+            identity_fingerprint=result["identity_fingerprint"],
+            validity="VERIFIED", verified_epoch=time.time())
+    except Exception:  # noqa: BLE001 - duplicate/crossover or vault failure
+        return {"status": "ENROLLMENT_REJECTED", "account_label": label}
+    return {
+        "status": "ENROLLED",
+        "account_label": label,
+        "identity_verified": True,
+        "cookie_count": len(filtered["cookies"]),
+        "cookie_names": sorted({cookie["name"] for cookie in filtered["cookies"]}),
+        "domains": list(allowed_domains),
+    }
+
+
 def _default_confirm(prompt: str) -> str:
     return input(prompt)
 
@@ -112,34 +436,18 @@ def _default_capture(start_url, confirm):
 
 def enroll_sso_session(program_handle, account_label, start_url, allowed_domains, *,
                        identity="", vault=None, capture_session=None,
-                       confirm=None) -> dict:
-    """Capture, filter, and vault-store one operator-authenticated session."""
+                       confirm=None, fetcher=None) -> dict:
+    """Capture, filter, verify, and vault-store one SSO session."""
     confirm = confirm or _default_confirm
     capture_session = capture_session or _default_capture
+    label = str(account_label or "").strip().upper()
     try:
         raw_state = capture_session(start_url, confirm)
     except Exception:  # noqa: BLE001 - enrollment boundary; caller sees status only
-        return {"status": "ENROLLMENT_FAILED", "account_label": account_label}
-    filtered = filter_storage_state(raw_state, allowed_domains)
-    if not filtered["cookies"]:
-        return {"status": "NO_SESSION_COOKIES", "account_label": account_label,
-                "domains": list(allowed_domains)}
-    if vault is None:
-        from .account_vault import AccountVault
-
-        vault = AccountVault()
-    try:
-        vault.put_session(program_handle, account_label, filtered, identity=identity)
-    except Exception:  # noqa: BLE001 - duplicate/crossover or vault failure
-        return {"status": "ENROLLMENT_REJECTED", "account_label": account_label}
-    return {
-        "status": "ENROLLED",
-        "account_label": account_label,
-        "cookie_count": len(filtered["cookies"]),
-        "cookie_names": sorted({cookie["name"] for cookie in filtered["cookies"]}),
-        "domains": list(allowed_domains),
-        "session_expired": session_expired(filtered),
-    }
+        return {"status": "ENROLLMENT_FAILED", "account_label": label}
+    return enroll_sso_session_from_state(
+        program_handle, label, raw_state, allowed_domains,
+        operator_label=identity, vault=vault, fetcher=fetcher)
 
 
 def _program_start_context(program_handle):
@@ -186,10 +494,65 @@ def run_enrollment_cli(program_handle: str, account_label: str) -> int:
         "program": program_handle,
         "account": label,
         "status": result["status"],
+        "identity_verified": result.get("identity_verified", False),
         "cookie_names": result.get("cookie_names", []),
-        "session_expired": result.get("session_expired"),
     })
     return 0 if result["status"] == "ENROLLED" else 1
+
+
+def run_enrollment_file_cli(program_handle: str, account_label: str, state_path: str) -> int:
+    """`--enroll-sso-file HANDLE A|B PATH`: import an exported storage state.
+
+    The operator exports the storage state of their own manually
+    authenticated browser session to JSON; Hunter350 filters it to the
+    program domains, verifies the identity server-side, and vaults it.
+    No display is required in this mode.
+    """
+    import pathlib
+
+    label = str(account_label or "").strip().upper()
+    if label not in ("A", "B"):
+        print("Account slot must be A or B.")
+        return 2
+    path = pathlib.Path(state_path)
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        print({"program": program_handle, "account": label, "status": "IMPORT_FILE_UNREADABLE"})
+        return 1
+    if len(raw) > _MAX_IMPORT_FILE_BYTES:
+        print({"program": program_handle, "account": label, "status": "IMPORT_FILE_TOO_LARGE"})
+        return 1
+    try:
+        state = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        print({"program": program_handle, "account": label, "status": "IMPORT_FILE_INVALID_JSON"})
+        return 1
+    _start_url, domains = _program_start_context(program_handle)
+    if not domains:
+        print("No domains resolved; set H350_SSO_DOMAINS for this program.")
+        return 2
+    result = enroll_sso_session_from_state(program_handle, label, state, domains)
+    print({
+        "program": program_handle,
+        "account": label,
+        "status": result["status"],
+        "identity_verified": result.get("identity_verified", False),
+        "cookie_names": result.get("cookie_names", []),
+    })
+    return 0 if result["status"] == "ENROLLED" else 1
+
+
+def run_verify_cli(program_handle: str) -> int:
+    """`--verify-sso HANDLE`: server-verify stored sessions and print summary."""
+    try:
+        summary = verify_stored_sessions(program_handle)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary; value-free output
+        print({"program": program_handle, "status": "VERIFICATION_UNAVAILABLE",
+               "error_type": type(exc).__name__})
+        return 1
+    print({"program": program_handle, "validity": summary})
+    return 0 if all(v == "VERIFIED" for v in summary.values()) else 1
 
 
 def print_sso_status(program_handle: str) -> int:
@@ -200,6 +563,7 @@ def print_sso_status(program_handle: str) -> int:
     print({
         "program": program_handle,
         "sso_sessions_ready": status["sso_sessions_ready"],
+        "sso_sessions_present": status.get("sso_sessions_present", False),
         "two_account_credentials_ready": status["program_scoped_two_account_credentials_ready"],
         "distinct_accounts": status["distinct_accounts"],
     })
