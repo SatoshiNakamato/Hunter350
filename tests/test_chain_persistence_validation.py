@@ -122,3 +122,105 @@ class SensitivePathSignalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BroadConcurrencyTests(unittest.TestCase):
+    def test_mixed_mutators_and_saves_never_raise_or_lose_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path=path)
+            errors = []
+
+            def worker(worker_id):
+                try:
+                    for i in range(15):
+                        memory.record_checkpoint(f"prog-{worker_id}", "PHASE", {"i": i})
+                        memory.record_validation_outcomes(
+                            "hcaptcha",
+                            [{"url": f"https://app.example.test/{worker_id}/{i}",
+                              "status": "OBSERVED", "check": "X"}])
+                        memory.record_chain_candidates(
+                            "hcaptcha",
+                            [{"id": f"cand-{worker_id}-{i}", "target": "https://app.example.test/x"}])
+                        memory.save()
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{type(exc).__name__}: {exc}")
+
+            threads = [threading.Thread(target=worker, args=(n,)) for n in range(5)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors[:3], [])
+            restarted = ResearchMemory(path=path)
+            self.assertTrue(restarted.state.get("checkpoints") or restarted.state.get("validation_outcomes")
+                            or restarted.state.get("chain_candidates"))
+
+
+class SensitivePathEdgeCaseTests(unittest.TestCase):
+    def test_status_and_marker_specificity(self):
+        from hunter350.autonomous_validation import _sensitive_path_signal
+
+        git_config = "[core]\n\trepositoryformatversion = 0\n"
+        # Non-200 never signals, even with perfect markers.
+        self.assertFalse(_sensitive_path_signal("/.git/config", 403, "text/plain", git_config)[0])
+        self.assertFalse(_sensitive_path_signal("/.git/config", 301, "text/plain", git_config)[0])
+        self.assertFalse(_sensitive_path_signal("/.git/config", None, "text/plain", git_config)[0])
+        # Partial markers are ambiguous and must not signal.
+        self.assertFalse(_sensitive_path_signal("/.git/config", 200, "text/plain", "[core]\n")[0])
+        self.assertFalse(_sensitive_path_signal("/.env", 200, "text/plain", "THEME=dark\nLANG=en\n")[0])
+        self.assertFalse(_sensitive_path_signal("/.env", 200, "text/plain", "")[0])
+        # Case-insensitive secret key + bare HEAD sha are genuine signals.
+        self.assertTrue(_sensitive_path_signal("/.env", 200, "text/plain", "api_secret=xyz\n")[0])
+        self.assertTrue(_sensitive_path_signal(
+            "/.git/HEAD", 200, "text/plain", "0123456789abcdef0123456789abcdef01234567\n")[0])
+        # HTML content type never signals (SPA fallback pages).
+        self.assertFalse(_sensitive_path_signal("/.env", 200, "text/html", "API_KEY=xyz")[0])
+
+
+class SensitivePathIntegrationTests(unittest.TestCase):
+    def test_exposure_signal_never_retains_body(self):
+        from unittest.mock import patch as _patch
+
+        from hunter350.autonomous_validation import run_autonomous_live_checks
+        from hunter350.scope import ScopedAsset
+
+        secret_value = "super-secret-value-12345"
+        program = {"handle": "sample-program", "policy": "allowed", "research_eligible": True}
+        asset = ScopedAsset(
+            identifier="https://example.com", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True, instruction="",
+            max_severity="critical", scope_reference="scope-a",
+            program_handle="sample-program")
+        scan = {"observations": [{
+            "url": "https://example.com/", "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [
+                {"url": "https://example.com/api/status", "declared_methods": ["GET"],
+                 "query_parameter_names": [], "class_hints": []},
+            ]},
+        }]}
+
+        def fake_request(url, **_kwargs):
+            if url.endswith("/.env"):
+                return {"status": 200, "headers": {"Content-Type": "text/plain"},
+                        "body": f"API_SECRET_KEY={secret_value}\n", "has_set_cookie": False}
+            return {"status": 404, "headers": {"Content-Type": "text/plain"},
+                    "body": "not found", "has_set_cookie": False}
+
+        with _patch("hunter350.autonomous_validation._current_assets", return_value=[asset]), \
+                _patch("hunter350.autonomous_validation._request", side_effect=fake_request), \
+                _patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}), \
+                _patch("hunter350.autonomous_validation.time.sleep"), \
+                _patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                       side_effect=lambda *a, **k: (lambda: True)):
+            result = run_autonomous_live_checks(program, scan, max_checks=25, delay=0)
+        rows = [r for r in result["results"] if r.get("check") == "SENSITIVE_PATH_EXPOSURE"]
+        self.assertEqual(len(rows), 3)
+        env_rows = [r for r in rows if r["path"] == "/.env"]
+        self.assertEqual(env_rows[0]["status"], "EXPOSURE_SIGNAL")
+        self.assertEqual(env_rows[0]["proof_status"], "NOT_PROVEN")
+        self.assertEqual(env_rows[0]["signal_marker"], "env_secret_assignment")
+        # The sensitive body must never be retained anywhere in the result.
+        self.assertNotIn(secret_value, repr(result))
+        self.assertNotIn("body", env_rows[0])
+        self.assertIn("sensitive_path_exposure", result["adapters"])

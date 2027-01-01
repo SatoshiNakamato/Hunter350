@@ -17,6 +17,7 @@ import shutil
 import tempfile
 import threading
 import time
+import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -370,6 +371,16 @@ def _prune_stale_research_temp_files(
 class ResearchMemory:
     def __init__(self, path: str | None = None):
         self._state_lock = threading.RLock()
+        # Serialize every public read/update path (including compaction and
+        # persistence via save) so simultaneous writers can neither lose
+        # updates nor interleave whole-state snapshots. Plain instance
+        # methods only; statics/classmethods/properties are untouched.
+        for _name in dir(type(self)):
+            if _name.startswith("_"):
+                continue
+            _attr = getattr(type(self), _name, None)
+            if _attr is not None and type(_attr) is types.FunctionType:
+                setattr(self, _name, _state_locked(_attr).__get__(self, type(self)))
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
