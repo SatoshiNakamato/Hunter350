@@ -503,6 +503,16 @@ def _positive_int(name: str, default: int, low: int) -> int:
     return value
 
 
+def _chain_components_per_cycle() -> int:
+    """Per-cycle chain-component revalidation budget (env-tunable, hard cap 40).
+
+    Default 12: at the previous default of 5, a 237-component inventory
+    needed ~48 cycles to drain one pass. Each component is still a single
+    bounded validator call, and the resumable cursor advances per component.
+    """
+    return min(_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 12, 1), 40)
+
+
 def _account_request_cooldown_hours() -> int:
     """Hours between test-account setup notifications per program (bounded 1-720)."""
     return max(1, min(_positive_int("HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS", 168, 1), 720))
@@ -2581,9 +2591,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 start_offset=component_start_offset,
                 cursor_digest=prior_executor_digest,
                 cursor_state=prior_executor_state,
-                max_components=min(
-                    _positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 5, 1), 8
-                ),
+                max_components=_chain_components_per_cycle(),
                 rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                     handle, "chain_components", asset=url, scope_reference=scope_ref
                 ),
@@ -2965,7 +2973,14 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         )
     memory.record_program(
         selected, research_disposition, len(scan_result.get("scanned", [])),
-        preserve_failure_backoff=coverage_status != "IN_SCOPE_COVERAGE_COMPLETE",
+        # This call site runs only for a PROCESSED cycle (genuine failures
+        # unwind to RESEARCH_ERROR_PENDING before reaching it). Incomplete
+        # coverage is resumable progress: expire any stale retry deadline
+        # while preserving failure_attempts/last_failure history, instead of
+        # re-arming backoff forever (production: attempts=1054, immediate
+        # RETRY_WAITING after every deploy). Complete coverage keeps the
+        # existing reset behavior (both flags false).
+        resume_failure_backoff=coverage_status != "IN_SCOPE_COVERAGE_COMPLETE",
     )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
@@ -3370,13 +3385,17 @@ MAX_SCOPE_ASSETS_PER_CYCLE = 5
 
 
 def _program_outcome_failed(outcome: dict) -> bool:
-    """A research operation is successful only after complete or explicit no-finding coverage."""
-    coverage = outcome.get("coverage_status")
-    return (
-        outcome.get("status") != "PROCESSED"
-        or (coverage is not None and coverage != "IN_SCOPE_COVERAGE_COMPLETE")
-        or outcome.get("disposition") == "RESEARCH_INCOMPLETE_NO_CONCLUSION"
-    )
+    """True only when the cycle failed to produce resumable research progress.
+
+    A PROCESSED cycle -- even one whose coverage is still incomplete -- made
+    genuine progress (work cursors advanced, findings/bindings persisted);
+    treating it as a failure re-armed failure backoff every cycle and pinned
+    the program in RETRY_WAITING at attempt 1054 in production. Incompleteness
+    is reported honestly in the outcome/coverage fields and the cycle trail;
+    failure backoff is reserved for cycles that did not process (errors,
+    persistence failures, explicit error statuses).
+    """
+    return outcome.get("status") != "PROCESSED"
 
 
 def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
@@ -3735,26 +3754,10 @@ def _run_autonomous_hunt_impl() -> tuple[int, float | None]:
             outcome = _persist_research_failure_after_unwind(
                 memory, selected, outcome, sequence_number
             )
-        elif outcome.get("status") == "PROCESSED" and _program_outcome_failed(outcome):
-            retry = memory.record_failure(
-                selected, "IncompleteResearchCycle", base_delay_minutes=1,
-                max_delay_minutes=15,
-                diagnostic={
-                    "stage": "research_cycle",
-                    "error_class": "incomplete_research",
-                    "exception_type": "IncompleteResearchCycle",
-                    "detail": str(
-                        outcome.get("coverage_status") or outcome.get("disposition") or ""
-                    ),
-                    "error_at": str(outcome.get("error_at") or "unknown"),
-                },
-            )
-            try:
-                memory.save()
-            except Exception as exc:  # noqa: BLE001 - durable checkpoint remains authoritative
-                emit_log("program_retry_persistence_failed", exception_type=type(exc).__name__)
-            outcome = {**outcome, "status": "RETRY_SCHEDULED",
-                       "retry_after_minutes": retry["retry_after_minutes"]}
+        # NOTE: a PROCESSED cycle never reaches a failure branch above:
+        # resumable incomplete coverage is progress persisted via work
+        # cursors, so it neither increments failure_attempts nor re-arms
+        # retry_at. Genuine errors keep the RESEARCH_ERROR_PENDING path.
         outcomes.append(outcome)
         memory.append_cycle_event(
             "program_research_finished", handle=selected_handle,

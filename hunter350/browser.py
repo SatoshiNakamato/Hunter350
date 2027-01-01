@@ -288,6 +288,50 @@ def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
     return total > limit_bytes
 
 
+_TLS_NEGOTIATION_CODES = (
+    "ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
+    "ERR_SSL_PROTOCOL_ERROR",
+    "ERR_SSL_FALLBACK_INAPPROPRIATE",
+)
+
+# Which side to diagnose a TLS negotiation failure as, for operator action.
+# Chromium's TLS stack offers a fixed modern profile; an
+# ERR_SSL_VERSION_OR_CIPHER_MISMATCH with no shared version/cipher therefore
+# means the SERVER endpoint cannot complete a modern handshake (legacy-only
+# protocol such as TLS 1.0/1.1-only on that host, or a broken/misconfigured
+# origin) -- not a client deficiency, and not fixable client-side without
+# weakening security settings (which this code never does). The hint is
+# informational: retry on later cycles; only the target operator can change
+# the server side.
+_TLS_CONFIG_HINTS = {
+    "ERR_SSL_VERSION_OR_CIPHER_MISMATCH": "likely_server_tls",
+    "ERR_SSL_PROTOCOL_ERROR": "likely_server_tls",
+    "ERR_SSL_FALLBACK_INAPPROPRIATE": "likely_server_tls",
+}
+
+
+def _classify_browser_navigation_failure(exc: BaseException) -> dict | None:
+    """Classify TLS-negotiation navigation errors separately from generic failures.
+
+    Production symptom: ERR_SSL_VERSION_OR_CIPHER_MISMATCH appeared only as an
+    anonymous BROWSER_NAVIGATION_FAILED, indistinguishable from timeouts or
+    DNS failures. Returning a stable error_code/config_hint lets operators see
+    which side is at fault. Reporting only: this never changes cipher/protocol
+    preferences, never re-enables legacy protocols, and never disables
+    certificate validation. Other navigation errors return None and keep the
+    existing generic handling.
+    """
+    detail = _safe_browser_error_detail(exc)
+    for code in _TLS_NEGOTIATION_CODES:
+        if code in detail:
+            return {
+                "error_class": "tls_negotiation",
+                "error_code": code,
+                "config_hint": _TLS_CONFIG_HINTS.get(code, "likely_server_tls"),
+            }
+    return None
+
+
 def _safe_browser_error_detail(value: object) -> str:
     """Keep actionable browser errors without persisting target URLs or query tokens."""
     detail = re.sub(r"https?://[^\s\"'<>]+", "<url>", str(value or ""))
@@ -1619,9 +1663,11 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                         # generic error; preserve the actual memory-pressure cause.
                         page_results.append(_browser_memory_abort_result(seed, memory_state))
                     else:
+                        classification = _classify_browser_navigation_failure(exc)
                         page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
                                              "error_type": type(exc).__name__,
-                                             "error": _safe_browser_error_detail(exc)})
+                                             "error": _safe_browser_error_detail(exc),
+                                             **(classification or {})})
                 finally:
                     page.close()
                 if page_results:
