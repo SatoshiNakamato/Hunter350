@@ -12,7 +12,11 @@ from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
 from .email_outbox import FindingConflictError
-from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .live_proof_registry import (
+    LIVE_CHAIN_EDGE_ADAPTERS,
+    LIVE_PROOF_ADAPTERS,
+    trusted_live_adapter,
+)
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
 from .program_library import fetch_program_details, fetch_structured_scopes
@@ -20,7 +24,7 @@ from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
-from .vulnerability_chaining import discover_chains
+from .vulnerability_chaining import IMPACT_WEIGHTS, discover_chains
 
 
 class EvidencePackageError(ValueError):
@@ -67,6 +71,117 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int) -> bytes:
         return payload
     finally:
         os.close(fd)
+
+_CHAIN_CLASS_ALIASES = {
+    "server_side_request_forgery": "ssrf", "owned_callback_ssrf": "ssrf",
+    "cross_site_scripting": "xss", "isolated_browser_dom_canary": "xss",
+    "isolated_browser_xss_canary": "xss", "reflected_input_canary": "xss",
+    "cross_site_request_forgery": "csrf",
+    "insecure_direct_object_reference": "idor",
+    "xml_external_entity": "xxe",
+    "remote_code_execution": "command_injection",
+    "business_logic_abuse": "business_logic",
+    "authentication_bypass": "authentication",
+    "authorization_bypass": "authorization",
+    "owned_synthetic_authorization": "authorization",
+    "sql_syntax_error_canary": "sql_injection",
+    "template_expression_canary": "template_injection",
+    "graphql_read_only": "graphql",
+    "cors_preflight": "cors",
+}
+
+
+def _chain_finding_class(finding: dict) -> str:
+    # Package root causes arrive hyphenated ("server-side-request-forgery")
+    # while assessor edge classes use underscored vulnerability classes.
+    raw = str(finding.get("root_cause") or "").strip().lower().replace("-", "_")
+    return _CHAIN_CLASS_ALIASES.get(raw, raw)
+
+
+_CHAIN_CONTRACT_VALIDATORS = {
+    str(spec.chain_contract) for spec in LIVE_CHAIN_EDGE_ADAPTERS.values()
+}
+
+
+def _resolve_chain_edges(edges: list[dict], findings: list[dict]) -> list[dict]:
+    """Map persisted proven edges onto persisted findings, fail-closed.
+
+    An edge resolves only when exactly one finding matches each side by
+    (target, class). Ambiguous or missing matches are dropped: attaching
+    an edge to a guessed finding would fabricate a chain relationship
+    the evidence does not establish. Findings produced by chain-edge
+    adapters are edge evidence, not independent components (their
+    target/class duplicate the source component they traverse), so they
+    are excluded from matching rather than treated as ambiguity.
+    """
+    by_endpoint_class: dict[tuple[str, str], list[str]] = {}
+    for finding in findings or []:
+        if not isinstance(finding, dict):
+            continue
+        finding_id = str(finding.get("id") or "")
+        if finding_id.rsplit("-", 1)[0] in _CHAIN_CONTRACT_VALIDATORS:
+            continue
+        key = (str(finding.get("target") or ""), _chain_finding_class(finding))
+        by_endpoint_class.setdefault(key, []).append(finding_id)
+    resolved = []
+    for edge in edges or []:
+        if not isinstance(edge, dict):
+            continue
+        def _edge_class(value) -> str:
+            raw = str(value or "").strip().lower().replace("-", "_")
+            return _CHAIN_CLASS_ALIASES.get(raw, raw)
+
+        from_ids = by_endpoint_class.get(
+            (str(edge.get("from_endpoint") or ""), _edge_class(edge.get("from_class"))),
+            [],
+        )
+        to_ids = by_endpoint_class.get(
+            (str(edge.get("to_endpoint") or ""), _edge_class(edge.get("to_class"))),
+            [],
+        )
+        if len(from_ids) != 1 or len(to_ids) != 1 or from_ids[0] == to_ids[0]:
+            continue
+        artifact = str(edge.get("evidence_sha256") or "").strip()
+        if not artifact:
+            continue
+        resolved.append({
+            "source": from_ids[0], "target": to_ids[0],
+            "dependency": str(edge.get("dependency") or ""),
+            "combined_impact": str(edge.get("combined_impact") or ""),
+            "evidence_artifact": artifact,
+            "dependency_proven": True,
+            "reproducible": True,
+        })
+    return resolved
+
+
+def _live_chain_finding(package: dict, result, duplicate: dict, provenance: dict) -> dict:
+    """Project a gate-validated live package into the discover_chains shape."""
+    proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+    severity = str(package.get("severity") or "unrated").strip().lower()
+    if severity not in {"critical", "high", "medium", "low", "informational", "unrated"}:
+        severity = "unrated"
+    return {
+        "id": f"{getattr(result, 'validator', '')}-{str(duplicate.get('fingerprint') or '')[:12]}",
+        "program": str(package.get("program") or ""),
+        "target": str(package.get("target") or ""),
+        "root_cause": str(package.get("root_cause") or getattr(result, "validator", "")),
+        "impact_type": getattr(result, "impact_type", "unknown"),
+        "severity": severity,
+        "scope_confirmed": proof.get("scope_confirmed") is True,
+        "policy_allows_test": proof.get("policy_allows_test") is True,
+        "reproducible": proof.get("reproducible") is True,
+        "actual_security_failure": proof.get("actual_security_failure") is True,
+        "demonstrated_impact": proof.get("demonstrated_impact") is True,
+        "researcher_controlled_data": proof.get("researcher_controlled_data") is True,
+        "evidence_artifact": (
+            _safe_text(proof.get("evidence_artifact"))
+            + "; normalized-record-sha256=" + str(provenance.get("sha256") or "")
+        ),
+        "impact_statement": _safe_text(proof.get("impact_statement")),
+        "reproduction_steps": _safe_text(proof.get("reproduction_steps")),
+    }
+
 
 def _evidence_storage_paths() -> tuple[Path, Path]:
     """Resolve private persistent evidence and provenance locations."""
@@ -682,6 +797,37 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             validated = []
             email_status = "WITHHELD_PROVENANCE_" + provenance_status
             error_type = provenance_status
+    # Cross-cycle chaining (supplementary; never blocks finding delivery):
+    # persist this batch's validated findings as chain components, then
+    # correlate the full persisted set with assessor-proven edges. A chain
+    # is presented only when it involves a finding from this batch and its
+    # signature has not already been delivered in an earlier email.
+    chain_findings_persisted = 0
+    chains: list[dict] = []
+    chains_delivered = 0
+    composed_chain_signatures: list[str] = []
+    try:
+        if validated:
+            current_chain_findings = [
+                _live_chain_finding(package, result, duplicate, provenance)
+                for package, result, duplicate, provenance in validated
+            ]
+            chain_findings_persisted = memory.record_validated_chain_findings(
+                handle, current_chain_findings,
+            )
+            persisted_findings = [
+                row for row in memory.validated_chain_findings(handle)
+                if str(row.get("impact_type") or "unknown") in IMPACT_WEIGHTS
+            ]
+            dependencies = _resolve_chain_edges(
+                memory.chain_edges_for(handle), persisted_findings,
+            )
+            if persisted_findings and dependencies:
+                chains = discover_chains(persisted_findings, dependencies)
+    except Exception:  # noqa: BLE001 - chain presentation must not lose validated findings
+        chain_findings_persisted = 0
+        chains = []
+
     # Exclude findings already in the durable outbox (any state): a later
     # batch must not re-email them merely because composition changed, and
     # an UNCERTAIN finding stays quarantined. Only genuinely new findings
@@ -696,6 +842,23 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                              if item[3]["event_hash"] not in queued_states]
     if new_validated:
         def _compose_live(subset):
+            subset_ids = {
+                f"{getattr(result, 'validator', '')}-{str(duplicate.get('fingerprint') or '')[:12]}"
+                for _package, result, duplicate, _provenance in subset
+            }
+            try:
+                already_delivered = memory.delivered_chain_signatures(handle)
+            except Exception:  # noqa: BLE001 - supplementary chain bookkeeping only
+                already_delivered = set()
+            section_chains = []
+            for chain in chains:
+                signature = "\x1f".join(chain.get("finding_ids", []))
+                if (any(fid in subset_ids for fid in chain.get("finding_ids", []))
+                        and signature not in already_delivered):
+                    section_chains.append(chain)
+            composed_chain_signatures[:] = [
+                "\x1f".join(chain.get("finding_ids", [])) for chain in section_chains
+            ]
             lines = [
                 "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
                 "",
@@ -703,6 +866,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 f"Program: {_safe_text(program_handle, 120)}",
                 f"Evidence packages passed: {len(validated)}",
                 f"Incomplete or unbound packages withheld: {pending}",
+                f"Demonstrated chains in this report: {len(section_chains)}",
                 "",
             ]
             for package, result, duplicate, provenance in subset:
@@ -719,6 +883,23 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                     "Record type: normalized validator record, not raw HTTP capture.",
                     "", "---", "",
                 ])
+            if section_chains:
+                lines += ["## Demonstrated vulnerability chains", "",
+                          "Each component passed its own evidence gate in this or an earlier cycle, and every dependency edge passed the explicit combined-impact contract. Severity is not auto-upgraded by chain length.", ""]
+                for chain_index, chain in enumerate(section_chains, 1):
+                    lines += [
+                        f"### Chain {chain_index}: {' → '.join(chain['finding_ids'])}",
+                        f"**Program:** {_safe_text(chain['program'], 120)}",
+                        f"**Combined demonstrated impact:** {_safe_text(chain['combined_impact'], 2500)}",
+                        f"**Severity:** {chain['combined_severity']} — {chain['severity_status']}",
+                        f"**Internal priority:** {chain['priority_score']}/100 (not a CVSS score or automatic severity upgrade)",
+                        "**Component targets:**",
+                    ]
+                    lines.extend(f"- {_safe_text(target, 500)}" for target in chain.get("targets", []))
+                    lines.append("**Component evidence artifacts:**")
+                    lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
+                    lines.append("**Dependency-edge evidence:**")
+                    lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
             lines.append(
                 "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
                 "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
@@ -758,6 +939,14 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             error_type = type(exc).__name__
             email_status = "OUTBOX_ERROR"
         if delivery is not _NO_DELIVERY:
+            if composed_chain_signatures:
+                chains_delivered = len(composed_chain_signatures)
+                try:
+                    memory.record_delivered_chain_signatures(
+                        handle, composed_chain_signatures,
+                    )
+                except Exception as exc:  # noqa: BLE001 - already queued; signature bookkeeping is best-effort
+                    print(f"Chain delivery signature recording skipped: {type(exc).__name__}")
             print(
                 "Evidence report email outbox: "
                 + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
@@ -803,5 +992,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         print("Evidence report email: NOT_QUEUED (normal; no finding passed the live evidence gate).")
     return {"validated": len(validated), "pending": pending,
             "fixture_only_withheld": fixture_only_withheld,
+            "chain_findings_persisted": chain_findings_persisted,
+            "chains_discovered": len(chains), "chains_delivered": chains_delivered,
             "email_sent": email_sent, "email_status": email_status,
             "error_type": error_type, "external_submissions": 0}

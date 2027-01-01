@@ -71,7 +71,8 @@ def load_plan(path: str) -> dict:
     return plan
 
 
-def _request_once(url: str, token: str | None, authorization_check=None) -> dict:
+def _request_once(url: str, token: str | None, authorization_check=None,
+                  cookie_header: str | None = None) -> dict:
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; validation request stopped.")
     headers = {
@@ -80,6 +81,8 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if cookie_header:
+        headers["Cookie"] = cookie_header
     request = Request(url, method="GET", headers=headers)
     try:
         # Opener construction performs DNS preflight/pinning; it must stay
@@ -108,6 +111,7 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
         "status": status,
         "method": "GET",
         "authorization_header_present": bool(token),
+        "cookie_header_present": bool(cookie_header),
         "headers": safe_headers,
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "marker_present": False,
@@ -130,9 +134,14 @@ def _program_request_delay(program: dict, asset) -> float:
     )
 
 def differential_check(url: str, token_a: str, token_b: str, marker: str, authorization_check=None,
-                      delay_seconds: float = 0.1) -> dict:
-    if not token_a or not token_b or token_a == token_b:
-        raise ValidationError("Two distinct non-empty researcher test-account tokens are required.")
+                       delay_seconds: float = 0.1, cookie_a: str = "", cookie_b: str = "") -> dict:
+    # Credentials may be bearer tokens or operator-enrolled SSO session
+    # cookies (vault-sourced). Both accounts need a credential, the pair must
+    # be distinct, and a session cookie never substitutes for the other slot.
+    credential_a = token_a or cookie_a
+    credential_b = token_b or cookie_b
+    if not credential_a or not credential_b or credential_a == credential_b:
+        raise ValidationError("Two distinct non-empty researcher test-account credentials are required.")
     if not MARKER.fullmatch(marker):
         raise ValidationError("Invalid synthetic marker.")
     parsed = urlparse(url)
@@ -144,11 +153,13 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str, author
     for _ in range(2):
         if request_index and request_delay:
             time.sleep(request_delay)
-        result_a = _request_once(url, token_a, authorization_check)
+        result_a = _request_once(url, token_a or None, authorization_check,
+                                 cookie_header=cookie_a or None)
         request_index += 1
         if request_delay:
             time.sleep(request_delay)
-        result_b = _request_once(url, token_b, authorization_check)
+        result_b = _request_once(url, token_b or None, authorization_check,
+                                 cookie_header=cookie_b or None)
         request_index += 1
         result_a["marker_present"] = marker in result_a.pop("_body")
         result_b["marker_present"] = marker in result_b.pop("_body")
@@ -373,7 +384,9 @@ def run_validation_plan(path: str) -> int:
 
 
 def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
-                             token_b_override: str | None = None) -> int:
+                             token_b_override: str | None = None,
+                             cookie_a_override: str | None = None,
+                             cookie_b_override: str | None = None) -> int:
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
     try:
@@ -410,8 +423,11 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
 
     token_a = token_a_override if token_a_override is not None else os.getenv(plan["account_a_token_env"], "")
     token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
+    cookie_a = cookie_a_override if cookie_a_override is not None else ""
+    cookie_b = cookie_b_override if cookie_b_override is not None else ""
     result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"], authorization_check,
-                               delay_seconds=_program_request_delay(program, asset))
+                               delay_seconds=_program_request_delay(program, asset),
+                               cookie_a=cookie_a, cookie_b=cookie_b)
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
     validator_kind = str(plan.get("vulnerability_class") or "authorization").strip().lower()
     if validator_kind not in {"authorization", "idor"}:

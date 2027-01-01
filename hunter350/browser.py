@@ -404,30 +404,92 @@ def _browser_process_env() -> dict[str, str]:
 
 
 def _chromium_launch_options(*, resolver_rules: str) -> dict:
-    """Return the single hardened Chromium launch configuration used by all callers."""
+    """Return the single hardened Chromium launch configuration used by all callers.
+
+    An empty ``resolver_rules`` means normal DNS resolution and the flag is
+    omitted entirely (operator-interactive enrollment needs real hosts).
+    """
+    args = [
+        "--renderer-process-limit=1",
+        "--disable-dev-shm-usage", "--disable-gpu",
+        "--disable-background-networking", "--disable-extensions",
+        "--disable-sync", "--disable-default-apps",
+        "--disable-component-update", "--disable-breakpad",
+        "--disable-crash-reporter", "--disable-print-preview",
+        "--disable-speech-api",
+        "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
+        "--no-first-run", "--no-default-browser-check",
+        "--disk-cache-size=16777216", "--media-cache-size=8388608",
+    ]
+    if resolver_rules:
+        args.append(f"--host-resolver-rules={resolver_rules}")
     return {
         "headless": True,
         "chromium_sandbox": True,
         "env": _browser_process_env(),
-        "args": [
-            "--renderer-process-limit=1",
-            "--disable-dev-shm-usage", "--disable-gpu",
-            "--disable-background-networking", "--disable-extensions",
-            "--disable-sync", "--disable-default-apps",
-            "--disable-component-update", "--disable-breakpad",
-            "--disable-crash-reporter", "--disable-print-preview",
-            "--disable-speech-api",
-            "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
-            "--no-first-run", "--no-default-browser-check",
-            "--disk-cache-size=16777216", "--media-cache-size=8388608",
-            f"--host-resolver-rules={resolver_rules}",
-        ],
+        "args": args,
     }
 
 
 def _launch_chromium(playwright, *, resolver_rules: str):
     """Launch Chromium with the same sandbox and process environment everywhere."""
     return playwright.chromium.launch(**_chromium_launch_options(resolver_rules=resolver_rules))
+
+
+def open_enrollment_session(start_url: str, confirm) -> dict:
+    """Open a headed browser for operator-manual SSO authentication.
+
+    The operator signs in personally (Hunter350 never types credentials or
+    interacts with MFA). After confirmation, the authenticated page's
+    visible account-context identities (email addresses rendered by the
+    signed-in dashboard) and the browser storage state are returned for
+    identity verification and encrypted vault storage. Normal DNS
+    resolution is required here — the sandbox resolver block used by the
+    unattended browser would make SSO navigation impossible.
+    """
+    from playwright.sync_api import sync_playwright
+
+    options = _chromium_launch_options(resolver_rules="")
+    options["headless"] = False
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(**options)
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+            page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
+            confirm(
+                "Sign in manually in the browser window (Google SSO / MFA is "
+                "yours to complete). Open your account menu so your account "
+                "email is visible on the dashboard, then press Enter here "
+                "to capture the authenticated session: "
+            )
+            context_identities: list[str] = []
+            try:
+                from .sso_enrollment import extract_context_identities
+
+                texts = []
+                try:
+                    texts.append(page.locator("body").inner_text(timeout=3000))
+                except Exception:  # noqa: BLE001 - harvest is best-effort per source
+                    pass
+                try:
+                    stored = page.evaluate(
+                        "() => [Object.values(localStorage), "
+                        "Object.values(sessionStorage)].flat().join(' ')"
+                    )
+                    if isinstance(stored, str):
+                        texts.append(stored)
+                except Exception:  # noqa: BLE001 - harvest is best-effort per source
+                    pass
+                context_identities = extract_context_identities(texts)
+            except Exception:  # noqa: BLE001 - context extraction is best-effort; verification decides
+                context_identities = []
+            return {
+                "storage_state": context.storage_state(),
+                "context_identities": context_identities,
+            }
+        finally:
+            browser.close()
 
 
 def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:

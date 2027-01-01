@@ -422,6 +422,213 @@ class AccountVault:
             return "", ""
         return token_a, token_b
 
+    @staticmethod
+    def _validate_storage_state(storage_state) -> dict:
+        if not isinstance(storage_state, dict):
+            raise AccountVaultError("SSO storage state must be a browser storage-state object.")
+        cookies = storage_state.get("cookies")
+        if not isinstance(cookies, list) or not cookies or len(cookies) > 100:
+            raise AccountVaultError("SSO storage state must contain 1-100 cookies.")
+        total = 0
+        for cookie in cookies:
+            if not isinstance(cookie, dict):
+                raise AccountVaultError("SSO storage state contains a malformed cookie.")
+            name = cookie.get("name")
+            value = cookie.get("value")
+            if not isinstance(name, str) or not name.strip() or len(name) > 512:
+                raise AccountVaultError("SSO storage state contains an invalid cookie name.")
+            if not isinstance(value, str) or not value or len(value) > 8192:
+                raise AccountVaultError("SSO storage state contains an invalid cookie value.")
+            total += len(name) + len(value)
+        if total > 128 * 1024:
+            raise AccountVaultError("SSO storage state exceeds the vault size bound.")
+        origins = storage_state.get("origins", [])
+        if origins is None:
+            origins = []
+        if not isinstance(origins, list) or len(origins) > 50:
+            raise AccountVaultError("SSO storage state contains invalid origin state.")
+        return {"cookies": [dict(cookie) for cookie in cookies],
+                "origins": [dict(item) for item in origins if isinstance(item, dict)]}
+
+    @staticmethod
+    def _session_fingerprint(storage_state) -> str:
+        import hashlib
+        material = json.dumps(storage_state, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    _SSO_VALIDITIES = frozenset(
+        {"VERIFIED", "UNVERIFIED", "INVALID", "EXPIRED", "IDENTITY_MISMATCH"}
+    )
+
+    def put_session(self, program_handle: str, account_label: str,
+                    storage_state, identity: str = "",
+                    identity_fingerprint: str = "", validity: str = "UNVERIFIED",
+                    verified_epoch: float = 0.0) -> dict:
+        """Store one operator-enrolled SSO session alongside the bearer row.
+
+        The session fingerprint prevents the identical session in both slots;
+        the server-verified identity fingerprint prevents the same account
+        identity occupying both slots. ``identity`` is an untrusted operator
+        label only — slot binding uses the verified fingerprint.
+        """
+        if account_label not in ACCOUNT_LABELS or not isinstance(identity, str):
+            raise AccountVaultError("Invalid SSO session enrollment.")
+        if identity_fingerprint and (
+            not isinstance(identity_fingerprint, str)
+            or len(identity_fingerprint) != 64
+            or any(ch not in "0123456789abcdef" for ch in identity_fingerprint.lower())
+        ):
+            raise AccountVaultError("Invalid SSO identity fingerprint.")
+        validity = validity if validity in self._SSO_VALIDITIES else "UNVERIFIED"
+        validated = self._validate_storage_state(storage_state)
+        fingerprint = self._session_fingerprint(validated)
+        with self._locked():
+            value = self._read()
+            program = value["programs"].setdefault(str(program_handle), {})
+            other_label = "B" if account_label == "A" else "A"
+            other = program.get(other_label)
+            if isinstance(other, dict) and other.get("sso_fingerprint") == fingerprint:
+                raise AccountVaultError(
+                    "The identical SSO session cannot be enrolled for both accounts."
+                )
+            if (
+                identity_fingerprint and isinstance(other, dict)
+                and other.get("sso_identity_fingerprint") == identity_fingerprint.lower()
+            ):
+                raise AccountVaultError(
+                    "The same verified account identity cannot occupy both slots."
+                )
+            existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
+            if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+                raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
+            row = program.get(account_label)
+            if not isinstance(row, dict):
+                row = {}
+            enrolled_at = datetime.datetime.now(datetime.UTC).isoformat()
+            row.update({
+                "sso_storage_state": validated,
+                "sso_fingerprint": fingerprint,
+                "sso_operator_label": identity.strip()[:200],
+                "sso_identity_fingerprint": identity_fingerprint.lower(),
+                "sso_validity": validity,
+                "sso_verified_epoch": float(verified_epoch or 0.0),
+                "sso_enrolled_at": enrolled_at,
+            })
+            if row.get("status") != "CREATED":
+                row["status"] = "SSO_ENROLLED"
+                row.setdefault("source", "OPERATOR_SSO_ENROLLMENT")
+            program[account_label] = row
+            self._write(value)
+            return dict(row)
+
+    def get_session(self, program_handle: str, account_label: str) -> dict:
+        if account_label not in ACCOUNT_LABELS:
+            raise AccountVaultError("Account label must be A or B.")
+        row = self.get(program_handle, account_label)
+        state = row.get("sso_storage_state")
+        if not isinstance(state, dict):
+            return {}
+        return {
+            "storage_state": state,
+            "identity": row.get("sso_operator_label", row.get("sso_identity", "")),
+            "identity_fingerprint": row.get("sso_identity_fingerprint", ""),
+            "validity": row.get("sso_validity", "UNVERIFIED"),
+            "verified_epoch": row.get("sso_verified_epoch", 0.0),
+            "enrolled_at": row.get("sso_enrolled_at", ""),
+            "fingerprint": row.get("sso_fingerprint", ""),
+        }
+
+    def record_session_verification(self, program_handle: str, account_label: str,
+                                      validity: str, identity_fingerprint: str = "",
+                                      verified_epoch: float = 0.0) -> dict:
+        """Persist the outcome of one server-side session verification."""
+        if account_label not in ACCOUNT_LABELS:
+            raise AccountVaultError("Account label must be A or B.")
+        if validity not in self._SSO_VALIDITIES:
+            raise AccountVaultError("Invalid SSO session validity.")
+        with self._locked():
+            value = self._read()
+            program = value["programs"].get(str(program_handle), {})
+            row = program.get(account_label)
+            if not isinstance(row, dict) or not row.get("sso_storage_state"):
+                raise AccountVaultError("No SSO session is enrolled for this slot.")
+            row["sso_validity"] = validity
+            if identity_fingerprint:
+                row["sso_identity_fingerprint"] = identity_fingerprint.lower()
+            if validity == "VERIFIED":
+                row["sso_verified_epoch"] = float(verified_epoch or 0.0)
+            program[account_label] = row
+            self._write(value)
+            return dict(row)
+
+    def clear_session(self, program_handle: str, account_label: str) -> None:
+        if account_label not in ACCOUNT_LABELS:
+            raise AccountVaultError("Account label must be A or B.")
+        with self._locked():
+            value = self._read()
+            program = value["programs"].get(str(program_handle), {})
+            row = program.get(account_label)
+            if isinstance(row, dict):
+                for key in ("sso_storage_state", "sso_fingerprint",
+                            "sso_identity", "sso_operator_label",
+                            "sso_identity_fingerprint", "sso_validity",
+                            "sso_verified_epoch", "sso_enrolled_at"):
+                    row.pop(key, None)
+                if not any(value for value in row.values()):
+                    program.pop(account_label, None)
+                self._write(value)
+
+    def session_status(self, program_handle: str) -> dict:
+        """Value-free session readiness for one program (identity hidden)."""
+        import time as _time
+
+        status = {}
+        fingerprints = {}
+        identity_fingerprints = {}
+        for label in ACCOUNT_LABELS:
+            row = self.get(program_handle, label)
+            state = row.get("sso_storage_state")
+            present = isinstance(state, dict) and bool(state.get("cookies"))
+            expired = False
+            cookie_count = 0
+            validity = row.get("sso_validity", "UNVERIFIED")
+            identity_fp = str(row.get("sso_identity_fingerprint", "") or "")
+            verified_epoch = row.get("sso_verified_epoch", 0.0)
+            if present:
+                cookie_count = len(state.get("cookies") or [])
+                expiries = []
+                for cookie in state.get("cookies") or []:
+                    try:
+                        expires = float(cookie.get("expires", -1))
+                    except (TypeError, ValueError):
+                        continue
+                    if expires > 0:
+                        expiries.append(expires)
+                expired = bool(expiries) and max(expiries) <= _time.time()
+                fingerprints[label] = row.get("sso_fingerprint", "")
+                if identity_fp:
+                    identity_fingerprints[label] = identity_fp
+            epoch_value = float(verified_epoch) if isinstance(
+                verified_epoch, (int, float)) and not isinstance(verified_epoch, bool) else 0.0
+            status[label] = {
+                "present": present,
+                "expired": expired,
+                "cookie_count": cookie_count,
+                "validity": validity if present else "ABSENT",
+                "identity_verified": bool(present and identity_fp and validity == "VERIFIED"),
+                "verified_epoch": epoch_value,
+                "age_seconds": max(0, int(_time.time() - epoch_value)) if epoch_value > 0 else None,
+            }
+        status["distinct"] = bool(
+            fingerprints.get("A") and fingerprints.get("B")
+            and fingerprints["A"] != fingerprints["B"]
+        )
+        status["identity_distinct"] = bool(
+            identity_fingerprints.get("A") and identity_fingerprints.get("B")
+            and identity_fingerprints["A"] != identity_fingerprints["B"]
+        )
+        return status
+
 
 def load_vault_tokens(program_handle: str) -> tuple[str, str]:
     try:

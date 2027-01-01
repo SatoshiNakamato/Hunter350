@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import functools
 import gc
 import hashlib
 import json
@@ -14,7 +15,9 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
+import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +33,16 @@ DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 MAX_RESEARCH_STATE_BYTES = 8 * 1024 * 1024
 MAX_RECOVERABLE_RESEARCH_STATE_BYTES = 256 * 1024 * 1024
+def _state_locked(fn):
+    """Serialize state mutation + save so concurrent recorders cannot lose
+    updates or interleave whole-state snapshots (RLock: record -> save)."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._state_lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 MAX_NESTED_COLLECTION_ITEMS = 500
 STATE_COLLECTION_LIMITS = {
     "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
@@ -39,6 +52,7 @@ STATE_COLLECTION_LIMITS = {
     "class_research_stats": 1000, "application_context": 500,
     "account_requests": 200, "completed_programs": 500, "runs": 50,
     "chain_candidates": 1000, "component_proofs": 1000,
+    "chain_findings": 1000, "chain_edges": 500, "chain_deliveries": 200,
     "contextual_dependencies": 1000, "contextual_research_stats": 1000,
     "coverage_endpoint_fingerprints": 5000, "self_evolution": 5000,
     "knowledge_sync_pending": 1000, "registration_candidates": 200,
@@ -103,8 +117,46 @@ _RUN_DETAIL_DROP_KEYS = {
 }
 
 
+_CHAIN_SEVERITY_RANK = {
+    "informational": 0, "unrated": 0, "low": 1, "medium": 2, "high": 3, "critical": 4,
+}
+
+
+def _chain_eviction_priority(row) -> tuple:
+    """Lower tuple = evict first. Severity dominates, then revalidation count,
+    then recency — a repeatedly confirmed critical finding must never be
+    silently dropped in favour of newer low-value rows."""
+    if not isinstance(row, dict):
+        return (0, 0, "")
+    severity = str(row.get("severity") or row.get("combined_severity") or "unrated").lower()
+    try:
+        seen_count = int(row.get("seen_count") or 0)
+    except (TypeError, ValueError):
+        seen_count = 0
+    return (
+        _CHAIN_SEVERITY_RANK.get(severity, 0),
+        seen_count,
+        str(row.get("last_seen") or row.get("first_seen") or ""),
+    )
+
+
+def _trim_chain_collection(state: dict, key: str, per_program_limit: int) -> None:
+    """Priority-aware bound for validated chain data (never silent FIFO drops)."""
+    collection = state.get(key)
+    if not isinstance(collection, dict):
+        return
+    for rows in collection.values():
+        if not isinstance(rows, dict) or len(rows) <= per_program_limit:
+            continue
+        ranked = sorted(rows.items(), key=lambda item: _chain_eviction_priority(item[1]))
+        for evict_key, _row in ranked[: len(rows) - per_program_limit]:
+            rows.pop(evict_key, None)
+
+
 def _compact_state_collections(state: dict) -> None:
     """Bound persisted collections in place, retaining newest insertion-ordered entries."""
+    _trim_chain_collection(state, "chain_findings", 500)
+    _trim_chain_collection(state, "chain_edges", 500)
     def trim(value, limit: int, depth: int = 0) -> None:
         if depth > 6:
             return
@@ -318,6 +370,17 @@ def _prune_stale_research_temp_files(
 
 class ResearchMemory:
     def __init__(self, path: str | None = None):
+        self._state_lock = threading.RLock()
+        # Serialize every public read/update path (including compaction and
+        # persistence via save) so simultaneous writers can neither lose
+        # updates nor interleave whole-state snapshots. Plain instance
+        # methods only; statics/classmethods/properties are untouched.
+        for _name in dir(type(self)):
+            if _name.startswith("_"):
+                continue
+            _attr = getattr(type(self), _name, None)
+            if _attr is not None and type(_attr) is types.FunctionType:
+                setattr(self, _name, _state_locked(_attr).__get__(self, type(self)))
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
@@ -759,6 +822,7 @@ class ResearchMemory:
             "ready": ready,
         }
 
+    @_state_locked
     def save(self, *, sync_remote: bool = True):
         """Durably replace bounded state while retaining the previous valid snapshot."""
         _compact_state_collections(self.state)
@@ -2056,6 +2120,163 @@ class ResearchMemory:
                 str(row.get("scope_reference") or ""),
             ),
         )
+
+    @_state_locked
+    def record_validated_chain_findings(self, handle: str, findings: list[dict]) -> int:
+        """Persist gate-validated findings as cross-cycle chain components.
+
+        Only findings carrying the full evidence shape (every required
+        boolean literally True and every required text non-empty) are
+        stored; anything less is a lead, not a chain component. Severity
+        is preserved verbatim (including informational/low) so low
+        findings remain available as chain components in later cycles.
+        """
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain findings.")
+        root = self.state.setdefault("chain_findings", {}).setdefault(program, {})
+        required_true = (
+            "scope_confirmed", "policy_allows_test", "reproducible",
+            "actual_security_failure", "demonstrated_impact",
+            "researcher_controlled_data",
+        )
+        required_text = ("evidence_artifact", "impact_statement", "reproduction_steps")
+        severities = {"critical", "high", "medium", "low", "informational", "unrated"}
+        recorded = 0
+        now = _now()
+        for finding in findings or []:
+            if not isinstance(finding, dict):
+                continue
+            finding_id = str(finding.get("id") or "").strip()[:200]
+            target = str(finding.get("target") or "").strip()
+            if (not finding_id or not target
+                    or str(finding.get("program") or "") != program
+                    or any(finding.get(key) is not True for key in required_true)
+                    or any(not str(finding.get(key) or "").strip() for key in required_text)):
+                continue
+            severity = str(finding.get("severity") or "unrated").strip().lower()
+            if severity not in severities:
+                severity = "unrated"
+            existing = root.get(finding_id)
+            row = {
+                "id": finding_id, "program": program, "target": target[:1000],
+                "root_cause": str(finding.get("root_cause") or "")[:160].lower(),
+                "impact_type": str(finding.get("impact_type") or "unknown")[:80].lower(),
+                "severity": severity,
+                **{key: True for key in required_true},
+                **{key: str(finding.get(key) or "")[:4000] for key in required_text},
+                "first_seen": existing.get("first_seen", now) if isinstance(existing, dict) else now,
+                "last_seen": now,
+                "seen_count": (int(existing.get("seen_count", 0)) + 1) if isinstance(existing, dict) else 1,
+            }
+            # Re-validation refreshes insertion position so recency-aware
+            # bounding never treats a just-confirmed finding as stale.
+            root.pop(finding_id, None)
+            root[finding_id] = row
+            recorded += 1
+        if recorded:
+            self.save()
+        return recorded
+
+    @_state_locked
+    def validated_chain_findings(self, handle: str) -> list[dict]:
+        """Return persisted gate-validated chain components for one program."""
+        root = self.state.setdefault("chain_findings", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)),
+            key=lambda row: str(row.get("id") or ""),
+        )
+
+    @_state_locked
+    def record_chain_edges(self, handle: str, edges: list[dict]) -> int:
+        """Persist assessor-proven dependency edges for cross-cycle chaining.
+
+        Only rows the edge assessor already proved (proof_status
+        EVIDENCE_CAPTURED with explicit dependency/combined-impact
+        evidence) are stored. Hypothesis-level plans and co-occurrence
+        never qualify here.
+        """
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain edges.")
+        root = self.state.setdefault("chain_edges", {}).setdefault(program, {})
+        recorded = 0
+        now = _now()
+        for edge in edges or []:
+            if not isinstance(edge, dict) or edge.get("proof_status") != "EVIDENCE_CAPTURED":
+                continue
+            from_endpoint = str(edge.get("from_endpoint") or "").strip()
+            to_endpoint = str(edge.get("to_endpoint") or "").strip()
+            from_class = str(edge.get("from_class") or "").strip().lower()
+            to_class = str(edge.get("to_class") or "").strip().lower()
+            if (not from_endpoint or not to_endpoint or not from_class or not to_class
+                    or not str(edge.get("dependency") or "").strip()
+                    or not str(edge.get("combined_impact") or "").strip()
+                    or not str(edge.get("evidence_sha256") or "").strip()):
+                continue
+            key = hashlib.sha256(
+                f"{program.lower()}\n{from_endpoint}\n{from_class}\n{to_endpoint}\n{to_class}".encode()
+            ).hexdigest()
+            existing = root.get(key)
+            row = {
+                "from_endpoint": from_endpoint[:1000], "from_class": from_class[:80],
+                "to_endpoint": to_endpoint[:1000], "to_class": to_class[:80],
+                "dependency": str(edge.get("dependency") or "")[:1200],
+                "combined_impact": str(edge.get("combined_impact") or "")[:1200],
+                "evidence_sha256": str(edge.get("evidence_sha256") or "")[:64],
+                "proof_origin": str(edge.get("proof_origin") or "")[:80],
+                "first_seen": existing.get("first_seen", now) if isinstance(existing, dict) else now,
+                "last_seen": now,
+            }
+            root.pop(key, None)  # refresh recency position on re-proof
+            root[key] = row
+            recorded += 1
+        if recorded:
+            self.save()
+        return recorded
+
+    @_state_locked
+    def chain_edges_for(self, handle: str) -> list[dict]:
+        """Return persisted proven dependency edges for one program."""
+        root = self.state.setdefault("chain_edges", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)),
+            key=lambda row: (
+                str(row.get("from_endpoint") or ""), str(row.get("from_class") or ""),
+                str(row.get("to_endpoint") or ""), str(row.get("to_class") or ""),
+            ),
+        )
+
+    @_state_locked
+    def delivered_chain_signatures(self, handle: str) -> set[str]:
+        """Chain signatures already included in a delivered operator email."""
+        root = self.state.setdefault("chain_deliveries", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return set()
+        return {str(key) for key in root}
+
+    @_state_locked
+    def record_delivered_chain_signatures(self, handle: str, signatures: list[str]) -> int:
+        """Remember delivered chain signatures so cycles cannot re-report them."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain deliveries.")
+        root = self.state.setdefault("chain_deliveries", {}).setdefault(program, {})
+        recorded = 0
+        now = _now()
+        for signature in signatures or []:
+            key = str(signature or "").strip()
+            if not key or key in root:
+                continue
+            root[key] = now
+            recorded += 1
+        if recorded:
+            self.save()
+        return recorded
 
     def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
         """Persist passive-only dependency metadata; never promote it to an active asset."""

@@ -2428,26 +2428,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "adaptive_hypotheses": len(adaptive_tasks),
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
-        try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
-        except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
-                               "error_type": type(evidence_exc).__name__,
-                               "external_submissions": 0}
-        memory.record_checkpoint(handle, "EVIDENCE_GATE_COMPLETED", {
-            "validated_packages": int(evidence_report.get("validated", 0) or 0),
-            "pending_packages": int(evidence_report.get("pending", 0) or 0),
-            "email_sent": evidence_report.get("email_sent") is True,
-        })
-        print(
-            f"Evidence hand-off @{handle}: validated={evidence_report.get('validated', 0)}; "
-            f"pending_live={evidence_report.get('pending', 0)}; "
-            f"fixture_only_withheld={evidence_report.get('fixture_only_withheld', 0)}; "
-            f"email_sent={evidence_report.get('email_sent') is True}; "
-            f"delivery_error={evidence_report.get('error_type', 'none')}; "
-            f"external_submissions=0.",
-            flush=True,
-        )
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
@@ -2845,6 +2825,32 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         flush=True,
     )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
+    # Persist proven edges so the evidence pipeline can correlate them with
+    # validated findings across cycles; unproven claims are never stored.
+    if chain_edge_assessment.get("proven_edges"):
+        memory.record_chain_edges(handle, chain_edge_assessment["proven_edges"])
+    # Evidence processing runs after proven-edge persistence so chains proven
+    # this cycle are delivered in the same cycle (no one-cycle lag).
+    try:
+        evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
+    except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
+                           "error_type": type(evidence_exc).__name__,
+                           "external_submissions": 0}
+    memory.record_checkpoint(handle, "EVIDENCE_GATE_COMPLETED", {
+        "validated_packages": int(evidence_report.get("validated", 0) or 0),
+        "pending_packages": int(evidence_report.get("pending", 0) or 0),
+        "email_sent": evidence_report.get("email_sent") is True,
+    })
+    print(
+        f"Evidence hand-off @{handle}: validated={evidence_report.get('validated', 0)}; "
+        f"pending_live={evidence_report.get('pending', 0)}; "
+        f"fixture_only_withheld={evidence_report.get('fixture_only_withheld', 0)}; "
+        f"email_sent={evidence_report.get('email_sent') is True}; "
+        f"delivery_error={evidence_report.get('error_type', 'none')}; "
+        f"external_submissions=0.",
+        flush=True,
+    )
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = (
         int(evidence_report.get("validated", 0) or 0)

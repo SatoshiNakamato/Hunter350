@@ -264,12 +264,15 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
     # Deterministic order: pagination slices this list by offset, but
     # discovery/merge order can vary between cycles. A pure reorder must
     # not change which endpoints a page contains or reset the cursor.
+    # Sort by the original URLs, not the sanitized pseudonyms: pseudonym
+    # ordering depends on the per-process redaction key and would make
+    # page contents flip between worker restarts.
     return sorted(
         merged.values(),
         key=lambda row: (
-            row["url"],
-            row["scope_reference"],
             tuple(sorted(row.get("_original_urls") or [])),
+            row["scope_reference"],
+            row["url"],
         ),
     )
 
