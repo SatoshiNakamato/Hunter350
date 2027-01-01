@@ -1006,6 +1006,7 @@ def _run_resumable_live_checks(memory: research_memory.ResearchMemory, program: 
     handle = str(program.get("handle") or "")
     deferred, reason = heavy_stage_deferred(f"validation:{phase}")
     if deferred:
+        memory.record_stage_deferral(handle, phase, reason)
         return {
             "status": "RESOURCE_GUARD_DEFERRED", "reason": reason,
             "checks_run": 0, "results": [], "coverage_complete": False,
@@ -1018,6 +1019,7 @@ def _run_resumable_live_checks(memory: research_memory.ResearchMemory, program: 
             "results": [], "coverage_complete": False, "cycle_complete": False,
             "candidate_endpoints": 0, "processed_endpoints": 0,
         }
+    memory.clear_stage_deferral(handle, phase)
     filtered = {**inventory, "observations": []}
     blocked_assets = 0
     for observation in inventory.get("observations", []):
@@ -1598,6 +1600,153 @@ def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program
     return outcome
 
 
+# Consecutive persisted guard deferrals after which a heavy stage earns an
+# early, low-memory attempt at cycle start (browser recon, chain components).
+# The guard thresholds themselves are unchanged: the early attempt is simply
+# measured before surface discovery and the rest of the cycle inflate the
+# working set, which is what deterministically starved these stages before.
+_STARVED_STAGE_DEFERRAL_THRESHOLD = 2
+
+
+def _stage_deferral_count(memory, handle: str, phase: str) -> int:
+    """Consecutive persisted guard deferrals for a phase (0 when unavailable)."""
+    try:
+        row = memory.stage_deferral(handle, phase)
+        return max(0, int(row.get("count", 0) or 0))
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+
+def _run_chain_component_stage(memory, handle, selected, *, delay, record_deferral=True):
+    """Build the chain frontier from persisted candidates and revalidate components.
+
+    Shared by the normal late-cycle path and the starved early-window path;
+    both read the same persisted candidate/frontier state, so an early
+    execution and a late execution are indistinguishable to cursors. The
+    chain_components cursor is persisted here exactly as the former inline
+    block did: a guard deferral preserves next_offset and records a durable
+    deferral reason so a later cycle can retry at cycle start, when the
+    working set is smallest. Server rate limits stay governed by the
+    work_rate_limits ledger and never count as resource deferrals.
+    """
+    program_chain_candidates = memory.chain_candidates(handle)
+    program_contextual_dependencies = memory.contextual_dependencies_for(handle)
+    hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
+    chain_queue = build_chain_validation_queue(
+        program_chain_candidates,
+        max_plans=_positive_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 500, 1),
+        start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
+        cursor_state=hypothesis_cursor.get("cursor_state"),
+        context_nodes=program_contextual_dependencies,
+    )
+    chain_plans = (chain_queue or {}).get("plans", [])
+    component_cursor = memory.work_cursor_for(handle, "chain_components")
+    component_inventory = chain_queue.get("component_inventory", [])
+    component_digest = str(chain_queue.get("candidate_digest") or "")
+    prior_component_state = component_cursor.get("cursor_state") or {}
+    prior_executor_state = (
+        prior_component_state.get("executor_cursor_state")
+        if isinstance(prior_component_state, dict) else None
+    )
+    prior_executor_digest = (
+        str(prior_component_state.get("executor_inventory_digest") or "")
+        if isinstance(prior_component_state, dict) else ""
+    )
+    component_start_offset = (
+        int(component_cursor.get("next_offset", 0) or 0)
+        if str(component_cursor.get("inventory_digest") or "") == component_digest
+        else 0
+    )
+    if memory.work_rate_limited(handle, "chain_components"):
+        chain_execution = {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
+            "components_revalidated": 0,
+            "candidate_components": len(component_inventory),
+            "pending_components": component_inventory,
+            "next_offset": component_start_offset,
+            "cycle_complete": False, "coverage_complete": False,
+        }
+    else:
+        chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
+        if chain_deferred:
+            if record_deferral:
+                memory.record_stage_deferral(
+                    handle, "chain_component_revalidation", chain_guard_reason,
+                )
+            chain_execution = {
+                "status": "RESOURCE_GUARD_DEFERRED", "reason": chain_guard_reason,
+                "results": [], "components_revalidated": 0,
+                "components_processed": 0,
+                "candidate_components": len(component_inventory),
+                "pending_components": component_inventory,
+                "next_offset": component_start_offset,
+                "cycle_complete": False, "coverage_complete": False,
+            }
+        else:
+            memory.clear_stage_deferral(handle, "chain_component_revalidation")
+            chain_execution = execute_chain_revalidation(
+                selected, chain_plans, run_autonomous_live_checks,
+                delay=delay,
+                component_inventory=component_inventory,
+                start_offset=component_start_offset,
+                cursor_digest=prior_executor_digest,
+                cursor_state=prior_executor_state,
+                max_components=_chain_components_per_cycle(),
+                rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
+                    handle, "chain_components", asset=url, scope_reference=scope_ref
+                ),
+            )
+    if chain_execution.get("rate_limited") is True:
+        limited_component = next((
+            row for row in chain_execution.get("results", [])
+            if isinstance(row, dict) and row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE"
+            and row.get("validator_status") == "RATE_LIMITED_STOP"
+        ), {})
+        limited_endpoint = str(limited_component.get("endpoint") or "")
+        if limited_endpoint:
+            memory.set_work_rate_limit(
+                handle, "chain_components",
+                int(chain_execution.get("retry_after_seconds", 60) or 60),
+                "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
+                asset=limited_endpoint,
+                scope_reference=str(limited_component.get("scope_reference") or ""),
+            )
+        else:
+            memory.set_work_rate_limit(
+                handle, "chain_components",
+                int(chain_execution.get("retry_after_seconds", 60) or 60),
+                "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
+            )
+    executor_inventory_digest = str(
+        chain_execution.get("inventory_digest") or prior_executor_digest
+    )
+    executor_cursor_state = chain_execution.get("cursor_state")
+    if not isinstance(executor_cursor_state, dict):
+        executor_cursor_state = prior_executor_state if isinstance(prior_executor_state, dict) else {}
+    memory.set_work_cursor(
+        handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
+        int(chain_execution.get("next_offset", component_start_offset) or 0),
+        int(chain_execution.get("candidate_components", 0) or 0),
+        cycle_complete=chain_execution.get("cycle_complete") is True,
+        cursor_state={
+            "coverage_complete": chain_execution.get("coverage_complete") is True,
+            "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+            "historical_components_revalidated": int(
+                chain_execution.get("historical_components_revalidated",
+                                    (component_cursor.get("cursor_state") or {}).get(
+                                        "historical_components_revalidated",
+                                        (component_cursor.get("cursor_state") or {}).get("components_revalidated", 0)
+                                    )) or 0
+            ),
+            "status": str(chain_execution.get("status") or "")[:80],
+            "executor_inventory_digest": executor_inventory_digest,
+            "executor_cursor_state": executor_cursor_state,
+        },
+    )
+    return chain_queue, chain_execution
+
+
 def _research_program(memory: research_memory.ResearchMemory, selected: dict, sequence_number: int,
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
@@ -1622,6 +1771,72 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
         asset_cursor = memory.scope_cursor_for(handle)
+        # Fair-scheduling early windows. A heavy stage deferred by the memory
+        # guard on consecutive cycles previously re-decided at the same
+        # memory-polluted point every cycle and could starve indefinitely.
+        # Once deferrals are persisted, the stage earns an attempt here --
+        # before surface discovery inflates the working set -- using only
+        # persisted inputs (browser seeds / chain candidates). Admission
+        # limits are unchanged: a still-deferred stage records its reason,
+        # keeps its cursor, and every other stage proceeds normally.
+        early_browser_result = None
+        browser_deferral_recorded_early = False
+        if (
+            _stage_deferral_count(memory, handle, "browser_recon")
+            >= _STARVED_STAGE_DEFERRAL_THRESHOLD
+            and not memory.work_rate_limited(handle, "browser_recon")
+            and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"
+            and memory.browser_seeds(handle)
+        ):
+            early_deferred, early_reason = heavy_stage_deferred("browser_recon")
+            if early_deferred:
+                memory.record_stage_deferral(handle, "browser_recon", early_reason)
+                browser_deferral_recorded_early = True
+                print(
+                    f"Resource guard deferred early-window browser recon @{handle}: "
+                    f"{early_reason}; it retries next cycle.",
+                    flush=True,
+                )
+            else:
+                try:
+                    early_browser_result = _run_resumable_browser_recon(
+                        memory, selected,
+                        {"observations": memory.browser_seeds(handle)},
+                        max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                    early_browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
+                                            "error": str(exc)[:180],
+                                            "pages_rendered": 0, "endpoints_discovered": 0}
+                memory.clear_stage_deferral(handle, "browser_recon")
+                print(
+                    f"Early-window browser recon @{handle}: "
+                    f"status={early_browser_result.get('status')}; "
+                    f"pages={early_browser_result.get('pages_rendered', 0)}.",
+                    flush=True,
+                )
+        early_chain_queue = None
+        early_chain_execution = None
+        chain_deferral_recorded_early = False
+        if (
+            _stage_deferral_count(memory, handle, "chain_component_revalidation")
+            >= _STARVED_STAGE_DEFERRAL_THRESHOLD
+            and not memory.work_rate_limited(handle, "chain_components")
+            and memory.chain_candidates(handle)
+        ):
+            candidate_queue, candidate_execution = _run_chain_component_stage(
+                memory, handle, selected, delay=delay,
+            )
+            if candidate_execution.get("status") == "RESOURCE_GUARD_DEFERRED":
+                chain_deferral_recorded_early = True
+            else:
+                early_chain_queue, early_chain_execution = candidate_queue, candidate_execution
+                print(
+                    f"Early-window chain component revalidation @{handle}: "
+                    f"status={candidate_execution.get('status')}; "
+                    f"components={candidate_execution.get('components_revalidated', 0)}.",
+                    flush=True,
+                )
         if memory.work_rate_limited(handle, "surface_discovery"):
             scan_result = {
                 "status": "SURFACE_DISCOVERY_DEFERRED_SERVER_RATE_LIMIT",
@@ -1675,15 +1890,21 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "scope_coverage": scan_result.get("scope_coverage", {}),
             "observations": len(scan_result.get("observations", [])),
         })
+        if scan_result.get("observations"):
+            # Persist bounded (url, scope_reference) seeds so a starved browser
+            # stage can attempt its next page at cycle start next cycle.
+            # Scope is re-verified against freshly fetched assets inside
+            # browser recon on every run; seeds alone authorize nothing.
+            memory.record_browser_seeds(handle, scan_result.get("observations", []))
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
-        if memory.work_rate_limited(handle, "browser_recon"):
+        if early_browser_result is not None:
+            browser_result = early_browser_result
+        elif memory.work_rate_limited(handle, "browser_recon"):
             browser_result = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                               "pages_rendered": 0, "endpoints_discovered": 0,
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
-            browser_deferred, browser_guard_reason = heavy_stage_deferred(
-                "browser_recon", raw_floor_mb=192,
-            )
+            browser_deferred, browser_guard_reason = heavy_stage_deferred("browser_recon")
             pressure = memory_snapshot()
             print(
                 f"Resource guard memory @{handle}: "
@@ -1696,6 +1917,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 flush=True,
             )
             if browser_deferred:
+                if not browser_deferral_recorded_early:
+                    memory.record_stage_deferral(handle, "browser_recon", browser_guard_reason)
                 browser_result = {"status": "RESOURCE_GUARD_DEFERRED",
                                   "reason": browser_guard_reason,
                                   "pages_rendered": 0, "endpoints_discovered": 0,
@@ -1715,6 +1938,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                     browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                       "error": str(exc)[:180],
                                       "pages_rendered": 0, "endpoints_discovered": 0}
+                memory.clear_stage_deferral(handle, "browser_recon")
         if browser_result.get("rate_limited") is True:
             memory.set_work_rate_limit(
                 handle, "browser_recon", int(browser_result.get("retry_after_seconds", 60) or 60),
@@ -2020,6 +2244,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 nuclei_candidate_count = 0
             nuclei_deferred, nuclei_guard_reason = heavy_stage_deferred("nuclei")
             if nuclei_deferred:
+                memory.record_stage_deferral(handle, "nuclei", nuclei_guard_reason)
                 nuclei_validation = {
                     "status": "RESOURCE_GUARD_DEFERRED", "reason": nuclei_guard_reason,
                     "results": [], "checks_run": 0,
@@ -2051,6 +2276,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                         "processed_endpoints": 0, "cycle_complete": False,
                         "coverage_complete": False,
                     }
+                memory.clear_stage_deferral(handle, "nuclei")
             print(
                 f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
                 f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
@@ -2261,9 +2487,13 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "allowed_requests": 0, "blocked_requests": 0,
             "coverage_complete": True, "cycle_complete": True,
         }
-        adaptive_browser_deferred, _ = (
+        adaptive_browser_deferred, adaptive_browser_guard_reason = (
             heavy_stage_deferred("browser_recon") if adaptive_xss_urls else (False, "")
         )
+        if adaptive_xss_urls and adaptive_browser_deferred:
+            memory.record_stage_deferral(
+                handle, "adaptive_browser_recon", adaptive_browser_guard_reason,
+            )
         if (adaptive_xss_urls and not adaptive_browser_deferred
                 and not memory.work_rate_limited(handle, "adaptive_browser_recon")
                 and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
@@ -2294,6 +2524,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                         "pages": [], "xss_proof_packages": 0,
                         "allowed_requests": 0, "blocked_requests": 0,
                     }
+                memory.clear_stage_deferral(handle, "adaptive_browser_recon")
                 if adaptive_browser_result.get("rate_limited") is True:
                     memory.set_work_rate_limit(
                         handle, "adaptive_browser_recon", int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
@@ -2576,119 +2807,23 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks
     )
     memory.record_chain_candidates(handle, current_chain_candidates)
-    program_chain_candidates = memory.chain_candidates(handle)
-    program_contextual_dependencies = memory.contextual_dependencies_for(handle)
-
     # Page the complete program-wide chain-combination frontier and component
     # inventory independently. Per-cycle budgets are continuation budgets only.
-    hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
-    chain_queue = build_chain_validation_queue(
-        program_chain_candidates,
-        max_plans=_positive_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 500, 1),
-        start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
-        cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
-        cursor_state=hypothesis_cursor.get("cursor_state"),
-        context_nodes=program_contextual_dependencies,
-    )
+    # If a starved chain stage already executed at the low-memory cycle-start
+    # window from persisted candidates, reuse that result instead of spending
+    # the per-cycle component budget twice; the fresh candidates recorded
+    # above join the persisted frontier next cycle.
+    if early_chain_execution is not None:
+        chain_queue = early_chain_queue
+        chain_execution = early_chain_execution
+    else:
+        chain_queue, chain_execution = _run_chain_component_stage(
+            memory, handle, selected, delay=delay,
+            record_deferral=not chain_deferral_recorded_early,
+        )
     chain_plans = (chain_queue or {}).get("plans", [])
-    component_cursor = memory.work_cursor_for(handle, "chain_components")
     component_inventory = chain_queue.get("component_inventory", [])
     component_digest = str(chain_queue.get("candidate_digest") or "")
-    prior_component_state = component_cursor.get("cursor_state") or {}
-    prior_executor_state = (
-        prior_component_state.get("executor_cursor_state")
-        if isinstance(prior_component_state, dict) else None
-    )
-    prior_executor_digest = (
-        str(prior_component_state.get("executor_inventory_digest") or "")
-        if isinstance(prior_component_state, dict) else ""
-    )
-    component_start_offset = (
-        int(component_cursor.get("next_offset", 0) or 0)
-        if str(component_cursor.get("inventory_digest") or "") == component_digest
-        else 0
-    )
-    if memory.work_rate_limited(handle, "chain_components"):
-        chain_execution = {
-            "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
-            "components_revalidated": 0,
-            "candidate_components": len(component_inventory),
-            "pending_components": component_inventory,
-            "next_offset": component_start_offset,
-            "cycle_complete": False, "coverage_complete": False,
-        }
-    else:
-        chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
-        if chain_deferred:
-            chain_execution = {
-                "status": "RESOURCE_GUARD_DEFERRED", "reason": chain_guard_reason,
-                "results": [], "components_revalidated": 0,
-                "components_processed": 0,
-                "candidate_components": len(component_inventory),
-                "pending_components": component_inventory,
-                "next_offset": component_start_offset,
-                "cycle_complete": False, "coverage_complete": False,
-            }
-        else:
-            chain_execution = execute_chain_revalidation(
-                selected, chain_plans, run_autonomous_live_checks,
-                delay=delay,
-                component_inventory=component_inventory,
-                start_offset=component_start_offset,
-                cursor_digest=prior_executor_digest,
-                cursor_state=prior_executor_state,
-                max_components=_chain_components_per_cycle(),
-                rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
-                    handle, "chain_components", asset=url, scope_reference=scope_ref
-                ),
-            )
-    if chain_execution.get("rate_limited") is True:
-        limited_component = next((
-            row for row in chain_execution.get("results", [])
-            if isinstance(row, dict) and row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE"
-            and row.get("validator_status") == "RATE_LIMITED_STOP"
-        ), {})
-        limited_endpoint = str(limited_component.get("endpoint") or "")
-        if limited_endpoint:
-            memory.set_work_rate_limit(
-                handle, "chain_components",
-                int(chain_execution.get("retry_after_seconds", 60) or 60),
-                "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
-                asset=limited_endpoint,
-                scope_reference=str(limited_component.get("scope_reference") or ""),
-            )
-        else:
-            memory.set_work_rate_limit(
-                handle, "chain_components",
-                int(chain_execution.get("retry_after_seconds", 60) or 60),
-                "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
-            )
-    executor_inventory_digest = str(
-        chain_execution.get("inventory_digest") or prior_executor_digest
-    )
-    executor_cursor_state = chain_execution.get("cursor_state")
-    if not isinstance(executor_cursor_state, dict):
-        executor_cursor_state = prior_executor_state if isinstance(prior_executor_state, dict) else {}
-    memory.set_work_cursor(
-        handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
-        int(chain_execution.get("next_offset", component_start_offset) or 0),
-        int(chain_execution.get("candidate_components", 0) or 0),
-        cycle_complete=chain_execution.get("cycle_complete") is True,
-        cursor_state={
-            "coverage_complete": chain_execution.get("coverage_complete") is True,
-            "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
-            "historical_components_revalidated": int(
-                chain_execution.get("historical_components_revalidated",
-                                    (component_cursor.get("cursor_state") or {}).get(
-                                        "historical_components_revalidated",
-                                        (component_cursor.get("cursor_state") or {}).get("components_revalidated", 0)
-                                    )) or 0
-            ),
-            "status": str(chain_execution.get("status") or "")[:80],
-            "executor_inventory_digest": executor_inventory_digest,
-            "executor_cursor_state": executor_cursor_state,
-        },
-    )
     chain_component_results = [
         {**item, "chain_component_revalidation": True}
         for row in chain_execution.get("results", []) if isinstance(row, dict)
@@ -2718,6 +2853,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
     else:
         edge_deferred, edge_guard_reason = heavy_stage_deferred("chain_edge_fixtures")
         if edge_deferred:
+            memory.record_stage_deferral(handle, "chain_edge_fixtures", edge_guard_reason)
             chain_edge_fixture_validation = {
                 "status": "RESOURCE_GUARD_DEFERRED", "reason": edge_guard_reason,
                 "checks_run": 0, "results": [], "coverage_complete": False,
@@ -2725,6 +2861,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "next_offset": int(edge_cursor.get("next_offset", 0) or 0),
             }
         else:
+            memory.clear_stage_deferral(handle, "chain_edge_fixtures")
             chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
                 selected, chain_plans, persisted_component_proofs,
                 limit=min(
@@ -3074,6 +3211,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "chain_edge_fixture_complete": chain_edge_fixture_complete,
             "ssrf_chain_validation_complete": ssrf_chain_validation.get("coverage_complete") is True,
             "ssrf_fetcher_candidates": int(ssrf_chain_validation.get("candidate_fetchers", 0) or 0),
+            "browser_recon_deferrals": _stage_deferral_count(memory, handle, "browser_recon"),
+            "chain_component_deferrals": _stage_deferral_count(
+                memory, handle, "chain_component_revalidation"),
         },
     )
     if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE" and coverage.get("scope_digest"):
