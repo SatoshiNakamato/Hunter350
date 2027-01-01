@@ -77,6 +77,34 @@ def _browser_memory_abort_threshold_mb() -> int:
     return max(160, min(configured, 256))
 
 
+# Cycle 000009 (deployed 4d10006) production evidence: idle cgroup memory was
+# 86 MB with 408 MB headroom, which passed the old required-headroom rule
+# (317 MB = 65% of the 488 MB limit). Within 5.5 seconds the Chromium tree
+# (headless_shell processes plus the Playwright Node driver) grew by at
+# least 402 MB, reached the 488 MB limit (memory.events.max +838), and the
+# graceful Playwright close then failed under the same pressure, orphaning
+# the tree. Admission must therefore budget the observed peak explicitly:
+# a browser-tree growth allowance plus a safety reserve that remains below
+# the cgroup limit at all times. The launch options cap the JS heap and
+# disable the V8 code cache so page-driven growth stays inside the
+# allowance; the watchdog aborts at limit-minus-reserve, and cleanup kills
+# the remaining tree by pid instead of trusting graceful close alone.
+_BROWSER_PEAK_ALLOWANCE_MB = 256
+_BROWSER_SAFETY_RESERVE_MB = 128
+
+
+def _browser_required_headroom_mb() -> int:
+    """Headroom above the idle working set required before Chromium starts."""
+    return _BROWSER_PEAK_ALLOWANCE_MB + _BROWSER_SAFETY_RESERVE_MB
+
+
+def _browser_working_set_limit_mb(limit: object) -> int:
+    """Working-set ceiling at which the watchdog aborts browser work."""
+    if isinstance(limit, int) and limit > 0:
+        return max(192, min(int(limit) - _BROWSER_SAFETY_RESERVE_MB, 512))
+    return 320
+
+
 class _BrowserMemoryPressure(RuntimeError):
     """Internal control-flow signal when the cgroup memory budget is reached."""
 
@@ -145,11 +173,11 @@ def _browser_memory_pressure(memory_state: dict):
         from .resource_guard import working_set_mb as _snapshot_working_set_mb
         working_set = _snapshot_working_set_mb({"memory_stat_mb": stats})
         memory_state["working_set_mb"] = working_set
-        limit = memory_state.get("limit_mb")
-        working_set_limit = (
-            max(192, min(352, int(limit) - 160))
-            if isinstance(limit, int) and limit > 0 else 320
-        )
+        # Abort at limit-minus-reserve: admission already required the idle
+        # working set to leave peak-allowance-plus-reserve headroom, so this
+        # ceiling grants the browser its allowance and trips before the
+        # cgroup limit (where graceful teardown itself starves) is reached.
+        working_set_limit = _browser_working_set_limit_mb(memory_state.get("limit_mb"))
         psi = memory_state.get("memory_pressure")
         psi = psi if isinstance(psi, dict) else {}
         full_avg10 = psi.get("full_avg10")
@@ -404,7 +432,7 @@ def _cleanup_browser_temp_dir() -> None:
 
 
 def _browser_process_counts() -> dict[str, int]:
-    """Count browser-related processes without reading command lines or arguments."""
+    """Count live browser-related processes (zombies excluded), comm only."""
     counts = {"headless_shell": 0, "chrome": 0, "node": 0}
     try:
         entries = os.scandir("/proc")
@@ -414,14 +442,296 @@ def _browser_process_counts() -> dict[str, int]:
         for entry in entries:
             if not entry.name.isdigit():
                 continue
-            try:
-                with open(f"/proc/{entry.name}/comm", encoding="utf-8") as handle:
-                    name = handle.read().strip()
-            except OSError:
+            parsed = _proc_stat(int(entry.name))
+            if parsed is None or parsed[1] == "Z":
                 continue
-            if name in counts:
-                counts[name] += 1
+            if parsed[0] in counts:
+                counts[parsed[0]] += 1
     return counts
+
+
+# --- Browser process ownership -------------------------------------------------
+# A process belongs to a browser session ONLY by ancestry from that launch's
+# Playwright driver, never by name alone: system-wide `node`/`chrome` matches
+# can belong to unrelated tasks sharing the host. Ownership is anchored at
+# launch (new direct `node` children of this process since a pre-launch
+# baseline snapshot) and every owned process is tracked as an identity tuple
+# (pid, /proc/<pid>/stat starttime, comm). The starttime makes identity
+# PID-reuse-safe: a recycled pid belongs to a different process generation
+# and its starttime differs, so it is never signalled and never counted as a
+# surviving owned process. Only /proc/<pid>/stat fields are read; command
+# lines are never inspected.
+#
+# The pre-launch orphan detector (_browser_process_counts) still observes
+# system-wide Chromium processes to block a new launch while a previous
+# tree survives; it plays no role in deciding what cleanup may terminate.
+# An owned process generation: (pid, starttime_ticks, comm).
+_ProcessIdentity = tuple[int, int, str]
+
+
+def _proc_stat(pid: int) -> tuple[str, str, int, int] | None:
+    """Return (comm, state, ppid, starttime) from /proc/<pid>/stat, or None."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8") as handle:
+            stat = handle.read()
+    except (OSError, ValueError):
+        return None
+    try:
+        end = stat.rindex(") ")
+        comm = stat[stat.index("(") + 1:end].strip()
+        fields = stat[end + 2:].split()
+        # fields[0] is field 3 (state); field 22 (starttime) is index 19.
+        return comm, fields[0], int(fields[1]), int(fields[19])
+    except (ValueError, IndexError):
+        return None
+
+
+def _process_comm(pid: int) -> str | None:
+    """Return a process's comm name, or None when dead/zombie/missing.
+
+    A zombie still has a readable comm until its parent reaps it, but it no
+    longer holds memory or executes, so it counts as gone for cleanup
+    verification.
+    """
+    parsed = _proc_stat(pid)
+    if parsed is None or parsed[1] == "Z" or not parsed[0]:
+        return None
+    return parsed[0]
+
+
+def _process_identity(pid: int) -> _ProcessIdentity | None:
+    """Capture (pid, starttime, comm) for a live process, else None.
+
+    The starttime (clock ticks since boot, field 22 of /proc/<pid>/stat)
+    distinguishes process generations: two different processes that ever
+    held the same pid have different starttimes, which is what makes every
+    later identity comparison PID-reuse-safe.
+    """
+    parsed = _proc_stat(pid)
+    if parsed is None or parsed[1] == "Z":
+        return None
+    comm, _state, _ppid, starttime = parsed
+    return (int(pid), starttime, comm)
+
+
+def _identity_alive(identity: _ProcessIdentity) -> bool:
+    """True only if the exact captured generation still exists (pid+starttime)."""
+    return _process_identity(identity[0]) == identity
+
+
+def _proc_ppid_map() -> dict[int, tuple[int, int, str, str]]:
+    """Snapshot pid -> (ppid, starttime, comm, state) for all live processes."""
+    rows: dict[int, tuple[int, int, str, str]] = {}
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return rows
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            parsed = _proc_stat(pid)
+            if parsed is None:
+                continue
+            comm, state, ppid, starttime = parsed
+            rows[pid] = (ppid, starttime, comm, state)
+    return rows
+
+
+def _direct_child_identities(ppid: int) -> dict[int, _ProcessIdentity]:
+    """Identities of a process's current live direct children."""
+    found: dict[int, _ProcessIdentity] = {}
+    for pid, (parent, starttime, comm, state) in _proc_ppid_map().items():
+        if parent == ppid and state != "Z":
+            found[pid] = (pid, starttime, comm)
+    return found
+
+
+def _discover_driver_identities(
+    baseline_children: dict[int, _ProcessIdentity],
+) -> list[_ProcessIdentity]:
+    """Find this launch's Playwright driver(s) among our new direct children.
+
+    The driver is a direct child of this process, spawned by
+    ``sync_playwright()`` after the pre-launch baseline snapshot, with comm
+    ``node``. Children present in the baseline with the identical generation
+    are pre-existing and excluded; a child whose pid was recycled (different
+    starttime) is a new process of this launch. Node processes parented
+    anywhere else — other tasks, other services — are never candidates.
+    """
+    drivers: list[_ProcessIdentity] = []
+    for pid, identity in _direct_child_identities(os.getpid()).items():
+        if identity[2] != "node":
+            continue
+        if baseline_children.get(pid) == identity:
+            continue
+        drivers.append(identity)
+    return drivers
+
+
+def _descendant_identities(
+    root_identity: _ProcessIdentity,
+) -> dict[int, _ProcessIdentity]:
+    """Identity-verified descendants of a root (root included) via ppid chain.
+
+    Returns an empty dict when the root generation no longer exists, so a
+    recycled pid can never inherit another session's tree.
+    """
+    if not _identity_alive(root_identity):
+        return {}
+    children: dict[int, list[int]] = {}
+    generations: dict[int, _ProcessIdentity] = {}
+    for pid, (ppid, starttime, comm, state) in _proc_ppid_map().items():
+        if state != "Z":
+            generations[pid] = (pid, starttime, comm)
+            children.setdefault(ppid, []).append(pid)
+    # If the root pid was recycled between the liveness check and this
+    # snapshot, the map's children of that pid belong to the new generation,
+    # not to this session: attribute nothing rather than the wrong tree.
+    snapshot_root = generations.get(root_identity[0])
+    if snapshot_root is not None and snapshot_root != root_identity:
+        return {}
+    owned: dict[int, _ProcessIdentity] = {root_identity[0]: root_identity}
+    stack = [root_identity[0]]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in owned and child in generations:
+                owned[child] = generations[child]
+                stack.append(child)
+    return owned
+
+
+def _terminate_owned_processes(
+    identities: dict[int, _ProcessIdentity], *, timeout_seconds: float = 2.0,
+) -> dict:
+    """SIGTERM then SIGKILL identity-verified owned processes; signal nothing else.
+
+    Each target's (pid, starttime, comm) identity is re-verified immediately
+    before every signal and on every liveness poll. A pid recycled by an
+    unrelated process fails verification (different starttime) and is never
+    signalled; it also no longer counts as a surviving owned process.
+    """
+    targets = {
+        pid: identity for pid, identity in identities.items()
+        if pid > 0 and pid != os.getpid()
+    }
+
+    def alive() -> dict[int, _ProcessIdentity]:
+        return {pid: identity for pid, identity in targets.items()
+                if _identity_alive(identity)}
+
+    for sig, budget in ((signal.SIGTERM, timeout_seconds),
+                        (signal.SIGKILL, max(0.5, timeout_seconds / 2))):
+        current = alive()
+        if not current:
+            break
+        for pid, identity in current.items():
+            if not _identity_alive(identity):
+                continue  # re-verified immediately before signalling
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                continue
+        deadline = time.monotonic() + max(0.05, budget)
+        while time.monotonic() < deadline and alive():
+            time.sleep(0.05)
+    survivors = alive()
+    return {"targets": len(targets),
+            "terminated": len(targets) - len(survivors),
+            "remaining": len(survivors),
+            "remaining_pids": sorted(survivors)}
+
+
+def _chromium_identities() -> dict[int, _ProcessIdentity]:
+    """Live Chromium processes by identity (detector/reporting use only).
+
+    Used for the pre-launch orphan detector and for reap's final
+    unattributed-survivor report. Never sufficient on its own to signal a
+    process: signalling requires driver ancestry plus identity match.
+    """
+    found: dict[int, _ProcessIdentity] = {}
+    for pid, (_ppid, starttime, comm, state) in _proc_ppid_map().items():
+        if state != "Z" and comm in ("headless_shell", "chrome"):
+            found[pid] = (pid, starttime, comm)
+    return found
+
+
+def _reap_browser_tree(
+    driver_identities, baseline_children: dict[int, _ProcessIdentity] | None = None,
+    baseline_chromium: dict[int, _ProcessIdentity] | None = None,
+    *, timeout_seconds: float = 2.0,
+) -> dict:
+    """Terminate only this launch's browser tree and verify nothing survives.
+
+    Ownership derives exclusively from ancestry under this launch's driver
+    identities (discovered at launch from new direct `node` children of this
+    process against the pre-launch baseline; re-discovery here is only a
+    fallback for a driver list that came back empty). Drivers are kept alive
+    while their descendants are terminated so descendants born during
+    shutdown remain discoverable by ancestry; the captured identity set is
+    then terminated root-last and re-verified. Processes that existed before
+    the launch, belong to other tasks, or reuse a captured pid are never
+    signalled. ``orphans_after`` is re-measured by identity, not assumed;
+    when ``baseline_chromium`` (captured pre-launch) is supplied, Chromium
+    processes that appeared during the session without proven ancestry are
+    also counted as survivors (reported, never signalled) so success is
+    never claimed while an owned process may remain.
+    """
+    drivers = list(driver_identities or [])
+    if not drivers and baseline_children is not None:
+        drivers = _discover_driver_identities(baseline_children)
+    driver_pids = {identity[0] for identity in drivers}
+    seen: dict[int, _ProcessIdentity] = {}
+    terminated = 0
+
+    def snapshot_owned() -> dict[int, _ProcessIdentity]:
+        owned: dict[int, _ProcessIdentity] = {}
+        for driver in drivers:
+            owned.update(_descendant_identities(driver))
+        return owned
+
+    # Phase 1: descendants only, driver alive as ancestry anchor. Rescanning
+    # each round accounts for processes created during launch or shutdown.
+    for _round in range(3):
+        fresh = {pid: identity for pid, identity in snapshot_owned().items()
+                 if pid not in driver_pids and seen.get(pid) != identity}
+        if not fresh:
+            break
+        seen.update(fresh)
+        terminated += _terminate_owned_processes(fresh, timeout_seconds=timeout_seconds)["terminated"]
+    # Phase 2: capture EVERYTHING owned in a fresh snapshot (including
+    # descendants born during Phase 1 termination, after the last Phase-1
+    # round), then terminate the drivers themselves. Captured descendants
+    # that outlive their driver are finished by identity in Phase 3.
+    seen.update(snapshot_owned())
+    roots = {pid: seen[pid] for pid in driver_pids if pid in seen}
+    if roots:
+        terminated += _terminate_owned_processes(roots, timeout_seconds=timeout_seconds)["terminated"]
+    # Phase 3: anything captured earlier still alive under its exact
+    # identity (including descendants reparented by a dying driver).
+    still_alive = {pid: identity for pid, identity in seen.items()
+                   if _identity_alive(identity)}
+    if still_alive:
+        terminated += _terminate_owned_processes(still_alive, timeout_seconds=timeout_seconds)["terminated"]
+    survivors = {pid: identity for pid, identity in seen.items()
+                 if _identity_alive(identity)}
+    survivors.update(snapshot_owned())
+    if baseline_chromium is not None:
+        # Reporting-only sweep: a Chromium process that appeared during
+        # this session but was never captured by ancestry (e.g. born after
+        # the final snapshot under a dying/reparented tree) may be owned,
+        # so cleanup must not claim success while it lives. It is reported,
+        # never signalled, because ownership cannot be proven by identity
+        # ancestry after reparenting.
+        for pid, identity in _chromium_identities().items():
+            if baseline_chromium.get(pid) != identity and seen.get(pid) != identity:
+                survivors.setdefault(pid, identity)
+    return {"orphans_before": len(seen),
+            "targets": len(seen),
+            "terminated": terminated,
+            "orphans_after": len(survivors),
+            "remaining_pids": sorted(survivors)}
 
 
 def _browser_process_env() -> dict[str, str]:
@@ -464,6 +774,11 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
         "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
         "--no-first-run", "--no-default-browser-check",
         "--disk-cache-size=16777216", "--media-cache-size=8388608",
+        # Bound page-driven growth inside the admission peak allowance:
+        # cap each renderer's JS heap and stop retaining serialized code
+        # cache for heavy single-page applications.
+        "--js-flags=--max-old-space-size=128",
+        "--v8-cache-options=none",
     ]
     if resolver_rules:
         args.append(f"--host-resolver-rules={resolver_rules}")
@@ -1175,10 +1490,21 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
+    # Snapshot this process's current children so the Playwright driver
+    # spawned by this launch can be identified by ancestry (new direct
+    # `node` child) at launch and cleanup. Ownership is never inferred
+    # from system-wide process names.
+    browser_baseline_children = _direct_child_identities(os.getpid())
+    browser_baseline_chromium = _chromium_identities()
+    browser_driver_identities: list[_ProcessIdentity] = []
+    browser_cleanup: dict = {}
+    result: dict | None = None
     watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
+            browser_driver_identities = _discover_driver_identities(
+                browser_baseline_children)
             if browser_memory_state["exceeded"]:
                 raise _BrowserMemoryPressure()
             context_options = {
@@ -1689,7 +2015,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
             context.close()
             browser.close()
     except _BrowserMemoryPressure:
-        return {
+        result = {
             "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
             "abort_reason": browser_memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
             "cgroup_current_mb": browser_memory_state.get("current_mb"),
@@ -1700,7 +2026,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
             "candidate_pages": len(eligible_pages), "processed_pages": processed_pages,
         }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
+        result = {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
@@ -1722,7 +2048,29 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                 browser.close()
         except Exception as exc:  # noqa: BLE001 - cleanup cannot replace the primary result
             _LOG.warning("Browser process cleanup failed: error_type=%s", type(exc).__name__)
+        # Graceful close depends on the Playwright driver, which is itself
+        # starved exactly when memory aborts happen (cycle 000009: both
+        # closes failed and the tree was orphaned). Always finish by
+        # terminating and verifying this launch's owned process tree by
+        # ancestry-and-identity (never by system-wide process name).
+        try:
+            browser_cleanup = _reap_browser_tree(
+                browser_driver_identities, browser_baseline_children,
+                browser_baseline_chromium)
+        except Exception as exc:  # noqa: BLE001 - cleanup failure is reported, never raised
+            browser_cleanup = {"orphans_before": -1, "orphans_after": -1,
+                               "error_type": type(exc).__name__}
+        if browser_cleanup.get("orphans_after") not in (0, None):
+            _LOG.warning(
+                "Browser tree cleanup incomplete: orphans_after=%s remaining_pids=%s",
+                browser_cleanup.get("orphans_after"),
+                browser_cleanup.get("remaining_pids"),
+            )
+        if isinstance(result, dict):
+            result["browser_cleanup"] = browser_cleanup
         _cleanup_browser_temp_dir()
+    if result is not None:
+        return result
     next_offset = offset + processed_pages
     cycle_complete = next_offset >= len(eligible_pages)
     if cycle_complete:
@@ -1749,6 +2097,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         ),
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
         "pages": page_results,
+        "browser_cleanup": browser_cleanup,
         "proof_adapters": ["isolated_browser_dom_canary"],
         "xss_proof_packages": sum(
             1 for row in page_results
@@ -1771,8 +2120,10 @@ def _browser_memory_admission() -> dict:
     limit-minus-current, which permanently deferred the browser after
     I/O-heavy surface discovery populated reclaimable cache on the
     512-MiB worker (observed: raw headroom 133 MB, working-set headroom
-    ~343 MB). The required headroom value is unchanged; unknown cgroup
-    metrics fail closed.
+    ~343 MB). The required headroom is the peak allowance plus the safety
+    reserve (see _browser_required_headroom_mb); cycle 000009 showed the
+    old 65%-of-limit value admitted a launch spike larger than itself.
+    Unknown cgroup metrics fail closed, as does any surviving browser tree.
     """
     try:
         from .resource_guard import (
@@ -1788,10 +2139,26 @@ def _browser_memory_admission() -> dict:
     limit = snapshot.get("limit_mb")
     if not isinstance(limit, int):
         return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
-    required = min(320, max(192, int(limit * 0.65)))
+    # Cycle 000009: the previous 65%-of-limit rule (317 MB at 488 MB) admitted
+    # Chromium into a >=402 MB launch spike with no reserve left. Require
+    # headroom for the budgeted browser-tree peak GUARANTEE plus the safety
+    # reserve, so a capped-tree launch cannot reach the cgroup limit.
+    required = _browser_required_headroom_mb()
     headroom = memory_headroom_mb(snapshot)
     if not isinstance(headroom, int):
         return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
+    # Strict exclusivity across process lifetimes, not just threads: any
+    # surviving Chromium tree (e.g. orphaned by a failed graceful close)
+    # blocks a new launch until it is gone, however much headroom remains.
+    counts = _browser_process_counts()
+    existing_browser = counts.get("headless_shell", 0) + counts.get("chrome", 0)
+    if existing_browser:
+        return {"admitted": False,
+                "reason": f"EXISTING_BROWSER_PROCESSES:{existing_browser}",
+                "headroom_mb": headroom,
+                "working_set_mb": working_set_mb(snapshot),
+                "required_headroom_mb": required,
+                "existing_browser_processes": existing_browser}
     if headroom < required:
         return {"admitted": False,
                 "reason": f"HEADROOM_{headroom}MB_BELOW_{required}MB",

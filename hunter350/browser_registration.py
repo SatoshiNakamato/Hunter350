@@ -12,11 +12,15 @@ are persisted solely into the encrypted account vault by the caller.
 from __future__ import annotations
 
 import contextlib
+import logging
+import os
 import re
 import socket
 from urllib.parse import urlsplit
 
 from .registration import RegistrationResult, discover_html_registration_forms
+
+_LOG = logging.getLogger(__name__)
 
 _CAPTCHA_MARKERS = (
     "g-recaptcha", "h-captcha", "cf-turnstile", "grecaptcha", "hcaptcha",
@@ -144,7 +148,14 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
     """Production entry point: isolated Chromium under the exclusive stage."""
     from playwright.sync_api import sync_playwright
 
-    from .browser import _browser_service_slot, _launch_chromium
+    from .browser import (
+        _browser_service_slot,
+        _chromium_identities,
+        _direct_child_identities,
+        _discover_driver_identities,
+        _launch_chromium,
+        _reap_browser_tree,
+    )
     from .resource_guard import exclusive_memory_stage
 
     @exclusive_memory_stage("browser_registration")
@@ -163,10 +174,14 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
         # than opening a DNS-rebinding window on a scope-approved host.
         return RegistrationResult("REGISTRATION_BLOCKED", "browser_form",
                                   detail="DNS_PINNING_UNAVAILABLE")
+    baseline_children = _direct_child_identities(os.getpid())
+    baseline_chromium = _chromium_identities()
+    driver_identities: list = []
     try:
         with _browser_service_slot(), sync_playwright() as playwright:
             browser = _launch_chromium(
                 playwright, resolver_rules=resolver_rules)
+            driver_identities = _discover_driver_identities(baseline_children)
             try:
                 page = browser.new_page()
                 return _run(page)
@@ -177,3 +192,20 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
         return RegistrationResult(
             "REGISTRATION_BLOCKED", "browser_form",
             detail=f"BROWSER_UNAVAILABLE:{type(exc).__name__}")
+    finally:
+        # Graceful close can fail under the same memory pressure that makes
+        # cleanup necessary; terminate and verify only this launch's owned
+        # tree (driver ancestry + pid/starttime identity), never every
+        # system-wide node/chrome process.
+        try:
+            cleanup = _reap_browser_tree(
+                driver_identities, baseline_children, baseline_chromium)
+        except Exception as exc:  # noqa: BLE001 - cleanup failure is logged, never raised
+            _LOG.warning("Browser registration tree cleanup failed: error_type=%s",
+                         type(exc).__name__)
+        else:
+            if cleanup.get("orphans_after") not in (0, None):
+                _LOG.warning(
+                    "Browser registration tree cleanup incomplete: orphans_after=%s "
+                    "remaining_pids=%s",
+                    cleanup.get("orphans_after"), cleanup.get("remaining_pids"))

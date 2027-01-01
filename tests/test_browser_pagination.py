@@ -372,6 +372,108 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_PAGES_RENDERED")
         self.assertFalse(result["coverage_complete"])
 
+    def _fake_playwright_modules(self, browser_obj):
+        class FakePlaywrightCM:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *exc):
+                return False
+
+        playwright_package = ModuleType("playwright")
+        playwright_api = ModuleType("playwright.sync_api")
+        playwright_api.sync_playwright = FakePlaywrightCM
+        playwright_package.sync_api = playwright_api
+        return {"playwright": playwright_package,
+                "playwright.sync_api": playwright_api}
+
+    def test_admission_deferral_preserves_cursor_offset(self):
+        # Unsafe-launch deferral must not consume the seed: the resumable
+        # cursor stays at the unprocessed offset for the next cycle.
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
+                   "research_eligible": True}
+        asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        observations = [
+            {"url": "https://example.com/", "scope_reference": "scope-a",
+             "surface_manifest": {"endpoints": []}},
+            {"url": "https://example.com/next", "scope_reference": "scope-a",
+             "surface_manifest": {"endpoints": []}},
+        ]
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=asset), \
+             patch("hunter350.browser.url_is_in_scope", return_value=True), \
+             patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True), \
+             patch("hunter350.browser._browser_memory_admission",
+                   return_value={"admitted": False, "reason": "HEADROOM_348MB_BELOW_384MB"}):
+            result = _run_browser_recon_locked(
+                program, {"observations": observations}, start_offset=1)
+        self.assertEqual(result["status"], "RESOURCE_GUARD_DEFERRED")
+        self.assertEqual(result["next_offset"], 1)
+        self.assertEqual(result["processed_pages"], 0)
+        self.assertFalse(result["coverage_complete"])
+
+    def test_memory_abort_reaps_tree_when_graceful_close_fails(self):
+        # Cycle 000009 production path: watchdog trips during launch and
+        # Playwright close fails under the same pressure. The outcome must
+        # keep the cursor at the unprocessed seed and record a completed
+        # process-tree reap (no orphans left holding cgroup memory).
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
+                   "research_eligible": True}
+        asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+
+        class FakeBrowser:
+            def new_context(self, **options):
+                raise AssertionError("context must not open after memory abort")
+
+            def close(self):
+                raise RuntimeError("playwright driver stalled under memory pressure")
+
+        def trip_watchdog(state):
+            state["exceeded"] = True
+            state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
+            return (None, None)
+
+        observations = [
+            {"url": "https://example.com/", "scope_reference": "scope-a",
+             "surface_manifest": {"endpoints": []}},
+            {"url": "https://example.com/next", "scope_reference": "scope-a",
+             "surface_manifest": {"endpoints": []}},
+        ]
+        reap_result = {"orphans_before": 3, "terminated": 3,
+                       "orphans_after": 0, "remaining_pids": []}
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=asset), \
+             patch("hunter350.browser.url_is_in_scope", return_value=True), \
+             patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True), \
+             patch("hunter350.browser._browser_memory_admission", return_value={"admitted": True}), \
+             patch("hunter350.browser._browser_pinned_hosts",
+                   return_value=({"example.com": "93.184.216.34"}, [])), \
+             patch("hunter350.browser._launch_chromium", return_value=FakeBrowser()), \
+             patch("hunter350.browser._start_browser_memory_watchdog",
+                   side_effect=trip_watchdog), \
+             patch("hunter350.browser._reap_browser_tree",
+                   return_value=dict(reap_result)) as reap, \
+             patch.dict("sys.modules", self._fake_playwright_modules(FakeBrowser())):
+            result = _run_browser_recon_locked(
+                program, {"observations": observations}, start_offset=1)
+        self.assertEqual(result["status"], "BROWSER_MEMORY_PRESSURE_ABORTED")
+        self.assertEqual(result["processed_pages"], 0)
+        self.assertEqual(result["next_offset"], 1)
+        self.assertFalse(result["coverage_complete"])
+        reap.assert_called_once()
+        self.assertEqual(result["browser_cleanup"]["orphans_before"], 3)
+        self.assertEqual(result["browser_cleanup"]["orphans_after"], 0)
+
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
