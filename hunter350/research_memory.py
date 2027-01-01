@@ -56,7 +56,8 @@ STATE_COLLECTION_LIMITS = {
     "contextual_dependencies": 1000, "contextual_research_stats": 1000,
     "coverage_endpoint_fingerprints": 5000, "self_evolution": 5000,
     "knowledge_sync_pending": 1000, "registration_candidates": 200,
-    "ai_pending": 500,
+    "ai_pending": 500, "stage_deferrals": 500,
+    "browser_seeds": 500,
 }
 MAX_RUNS = 50
 _FAILURE_DIAGNOSTIC_STRING_KEYS = {
@@ -745,6 +746,12 @@ class ResearchMemory:
             state.setdefault("work_cursors", {})
             if not isinstance(state["work_cursors"], dict):
                 raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
+            state.setdefault("stage_deferrals", {})
+            if not isinstance(state["stage_deferrals"], dict):
+                raise MemoryError("Research stage deferral ledger is invalid; refusing to overwrite it.")
+            state.setdefault("browser_seeds", {})
+            if not isinstance(state["browser_seeds"], dict):
+                raise MemoryError("Research browser seed ledger is invalid; refusing to overwrite it.")
             state.setdefault("surface_cursors", {})
             if not isinstance(state["surface_cursors"], dict):
                 raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
@@ -1441,6 +1448,108 @@ class ResearchMemory:
             if not root:
                 self.state["work_rate_limits"].pop(handle, None)
             self.save()
+
+    def record_stage_deferral(self, handle: str, phase: str, reason: str = "") -> dict:
+        """Persist a consecutive resource/scheduling deferral for one phase.
+
+        Deferred heavyweight stages (browser reconnaissance, chain-component
+        revalidation) otherwise re-decide from scratch every cycle at the
+        same memory-polluted point and can starve indefinitely. The durable
+        count lets the scheduler grant a starved stage an early, low-memory
+        attempt window; the last reason makes the outcome actionable.
+        """
+        handle = str(handle or "").strip()
+        phase_name = str(phase or "").strip()[:120]
+        if not handle or not phase_name:
+            raise MemoryError("Program and phase are required for a stage deferral.")
+        root = self.state.setdefault("stage_deferrals", {}).setdefault(handle, {})
+        previous = root.get(phase_name)
+        previous = previous if isinstance(previous, dict) else {}
+        try:
+            previous_count = int(previous.get("count", 0) or 0)
+        except (TypeError, ValueError):
+            previous_count = 0
+        try:
+            previous_total = int(previous.get("total_count", 0) or 0)
+        except (TypeError, ValueError):
+            previous_total = 0
+        row = {
+            "count": min(10000, previous_count + 1),
+            "total_count": min(1000000, previous_total + 1),
+            "reason": str(reason or "RESOURCE_GUARD_DEFERRED")[:200],
+            "updated_at": _now(),
+        }
+        root[phase_name] = row
+        self.save()
+        return dict(row)
+
+    def stage_deferral(self, handle: str, phase: str) -> dict:
+        """Read the persisted consecutive-deferral row for one phase."""
+        root = self.state.setdefault("stage_deferrals", {}).get(str(handle or ""), {})
+        row = root.get(str(phase or "").strip()[:120]) if isinstance(root, dict) else None
+        return dict(row) if isinstance(row, dict) else {}
+
+    def clear_stage_deferral(self, handle: str, phase: str) -> None:
+        """Zero a phase's consecutive deferral count once it actually executes.
+
+        The lifetime total and last reason are retained for auditability; only
+        the consecutive count that drives starvation scheduling resets.
+        """
+        handle = str(handle or "").strip()
+        phase_name = str(phase or "").strip()[:120]
+        if not handle or not phase_name:
+            return
+        root = self.state.setdefault("stage_deferrals", {}).get(handle, {})
+        row = root.get(phase_name) if isinstance(root, dict) else None
+        try:
+            pending = int(row.get("count", 0) or 0) if isinstance(row, dict) else 0
+        except (TypeError, ValueError):
+            pending = 0
+        if isinstance(row, dict) and pending:
+            row["count"] = 0
+            self.save()
+
+    def record_browser_seeds(self, handle: str, observations) -> int:
+        """Persist bounded browser seed observations for a first-look window.
+
+        Only (url, scope_reference) pairs are retained: browser page
+        eligibility derives from those (assets are re-fetched and scope is
+        re-verified inside browser recon on every run), so a starved browser
+        stage can attempt its next page at cycle start -- before surface
+        discovery inflates the working set -- without trusting stale scope.
+        """
+        handle = str(handle or "").strip()
+        if not handle:
+            raise MemoryError("Program handle is required for browser seeds.")
+        seeds = []
+        seen = set()
+        if isinstance(observations, list):
+            for row in observations:
+                if not isinstance(row, dict):
+                    continue
+                url = str(row.get("url") or "").strip()[:500]
+                scope_reference = str(row.get("scope_reference") or "").strip()[:200]
+                if not url or not scope_reference or (url, scope_reference) in seen:
+                    continue
+                if any(ch.isspace() or ord(ch) < 32 for ch in url):
+                    continue
+                seen.add((url, scope_reference))
+                seeds.append({"url": url, "scope_reference": scope_reference})
+                if len(seeds) >= 200:
+                    break
+        self.state.setdefault("browser_seeds", {})[handle] = {
+            "seeds": seeds, "updated_at": _now(),
+        }
+        self.save()
+        return len(seeds)
+
+    def browser_seeds(self, handle: str) -> list[dict]:
+        """Read persisted browser seed observations (copies)."""
+        row = self.state.setdefault("browser_seeds", {}).get(str(handle or ""), {})
+        seeds = row.get("seeds") if isinstance(row, dict) else None
+        if not isinstance(seeds, list):
+            return []
+        return [dict(seed) for seed in seeds if isinstance(seed, dict)]
 
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
