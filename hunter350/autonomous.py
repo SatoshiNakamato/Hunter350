@@ -2845,6 +2845,10 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         flush=True,
     )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
+    # Persist proven edges so the evidence pipeline can correlate them with
+    # validated findings across cycles; unproven claims are never stored.
+    if chain_edge_assessment.get("proven_edges"):
+        memory.record_chain_edges(handle, chain_edge_assessment["proven_edges"])
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = (
         int(evidence_report.get("validated", 0) or 0)

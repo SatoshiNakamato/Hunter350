@@ -39,6 +39,7 @@ STATE_COLLECTION_LIMITS = {
     "class_research_stats": 1000, "application_context": 500,
     "account_requests": 200, "completed_programs": 500, "runs": 50,
     "chain_candidates": 1000, "component_proofs": 1000,
+    "chain_findings": 1000, "chain_edges": 500, "chain_deliveries": 200,
     "contextual_dependencies": 1000, "contextual_research_stats": 1000,
     "coverage_endpoint_fingerprints": 5000, "self_evolution": 5000,
     "knowledge_sync_pending": 1000, "registration_candidates": 200,
@@ -2056,6 +2057,152 @@ class ResearchMemory:
                 str(row.get("scope_reference") or ""),
             ),
         )
+
+    def record_validated_chain_findings(self, handle: str, findings: list[dict]) -> int:
+        """Persist gate-validated findings as cross-cycle chain components.
+
+        Only findings carrying the full evidence shape (every required
+        boolean literally True and every required text non-empty) are
+        stored; anything less is a lead, not a chain component. Severity
+        is preserved verbatim (including informational/low) so low
+        findings remain available as chain components in later cycles.
+        """
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain findings.")
+        root = self.state.setdefault("chain_findings", {}).setdefault(program, {})
+        required_true = (
+            "scope_confirmed", "policy_allows_test", "reproducible",
+            "actual_security_failure", "demonstrated_impact",
+            "researcher_controlled_data",
+        )
+        required_text = ("evidence_artifact", "impact_statement", "reproduction_steps")
+        severities = {"critical", "high", "medium", "low", "informational", "unrated"}
+        recorded = 0
+        now = _now()
+        for finding in findings or []:
+            if not isinstance(finding, dict):
+                continue
+            finding_id = str(finding.get("id") or "").strip()[:200]
+            target = str(finding.get("target") or "").strip()
+            if (not finding_id or not target
+                    or str(finding.get("program") or "") != program
+                    or any(finding.get(key) is not True for key in required_true)
+                    or any(not str(finding.get(key) or "").strip() for key in required_text)):
+                continue
+            severity = str(finding.get("severity") or "unrated").strip().lower()
+            if severity not in severities:
+                severity = "unrated"
+            existing = root.get(finding_id)
+            row = {
+                "id": finding_id, "program": program, "target": target[:1000],
+                "root_cause": str(finding.get("root_cause") or "")[:160].lower(),
+                "impact_type": str(finding.get("impact_type") or "unknown")[:80].lower(),
+                "severity": severity,
+                **{key: True for key in required_true},
+                **{key: str(finding.get(key) or "")[:4000] for key in required_text},
+                "first_seen": existing.get("first_seen", now) if isinstance(existing, dict) else now,
+                "last_seen": now,
+                "seen_count": (int(existing.get("seen_count", 0)) + 1) if isinstance(existing, dict) else 1,
+            }
+            root[finding_id] = row
+            recorded += 1
+        if recorded:
+            self.save()
+        return recorded
+
+    def validated_chain_findings(self, handle: str) -> list[dict]:
+        """Return persisted gate-validated chain components for one program."""
+        root = self.state.setdefault("chain_findings", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)),
+            key=lambda row: str(row.get("id") or ""),
+        )
+
+    def record_chain_edges(self, handle: str, edges: list[dict]) -> int:
+        """Persist assessor-proven dependency edges for cross-cycle chaining.
+
+        Only rows the edge assessor already proved (proof_status
+        EVIDENCE_CAPTURED with explicit dependency/combined-impact
+        evidence) are stored. Hypothesis-level plans and co-occurrence
+        never qualify here.
+        """
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain edges.")
+        root = self.state.setdefault("chain_edges", {}).setdefault(program, {})
+        recorded = 0
+        now = _now()
+        for edge in edges or []:
+            if not isinstance(edge, dict) or edge.get("proof_status") != "EVIDENCE_CAPTURED":
+                continue
+            from_endpoint = str(edge.get("from_endpoint") or "").strip()
+            to_endpoint = str(edge.get("to_endpoint") or "").strip()
+            from_class = str(edge.get("from_class") or "").strip().lower()
+            to_class = str(edge.get("to_class") or "").strip().lower()
+            if (not from_endpoint or not to_endpoint or not from_class or not to_class
+                    or not str(edge.get("dependency") or "").strip()
+                    or not str(edge.get("combined_impact") or "").strip()
+                    or not str(edge.get("evidence_sha256") or "").strip()):
+                continue
+            key = hashlib.sha256(
+                f"{program.lower()}\n{from_endpoint}\n{from_class}\n{to_endpoint}\n{to_class}".encode()
+            ).hexdigest()
+            existing = root.get(key)
+            root[key] = {
+                "from_endpoint": from_endpoint[:1000], "from_class": from_class[:80],
+                "to_endpoint": to_endpoint[:1000], "to_class": to_class[:80],
+                "dependency": str(edge.get("dependency") or "")[:1200],
+                "combined_impact": str(edge.get("combined_impact") or "")[:1200],
+                "evidence_sha256": str(edge.get("evidence_sha256") or "")[:64],
+                "proof_origin": str(edge.get("proof_origin") or "")[:80],
+                "first_seen": existing.get("first_seen", now) if isinstance(existing, dict) else now,
+                "last_seen": now,
+            }
+            recorded += 1
+        if recorded:
+            self.save()
+        return recorded
+
+    def chain_edges_for(self, handle: str) -> list[dict]:
+        """Return persisted proven dependency edges for one program."""
+        root = self.state.setdefault("chain_edges", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)),
+            key=lambda row: (
+                str(row.get("from_endpoint") or ""), str(row.get("from_class") or ""),
+                str(row.get("to_endpoint") or ""), str(row.get("to_class") or ""),
+            ),
+        )
+
+    def delivered_chain_signatures(self, handle: str) -> set[str]:
+        """Chain signatures already included in a delivered operator email."""
+        root = self.state.setdefault("chain_deliveries", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return set()
+        return {str(key) for key in root}
+
+    def record_delivered_chain_signatures(self, handle: str, signatures: list[str]) -> int:
+        """Remember delivered chain signatures so cycles cannot re-report them."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain deliveries.")
+        root = self.state.setdefault("chain_deliveries", {}).setdefault(program, {})
+        recorded = 0
+        now = _now()
+        for signature in signatures or []:
+            key = str(signature or "").strip()
+            if not key or key in root:
+                continue
+            root[key] = now
+            recorded += 1
+        if recorded:
+            self.save()
+        return recorded
 
     def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
         """Persist passive-only dependency metadata; never promote it to an active asset."""
