@@ -439,4 +439,7 @@ def collect_unreferenced_objects(store: GitHubEncryptedStateStore, *,
     orphan chunks that this reclaims, while every referenced object
     (snapshot, coordinator, migration history) is always kept.
     """
-    return store.garbage_collect(referenced_object_ids(store), dry_run=dry_run)
+    # Callable form: references are resolved after the GC gate is
+    # held, inside the same exclusion as listing/deletion.
+    return store.garbage_collect(
+        lambda: referenced_object_ids(store), dry_run=dry_run)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -27,21 +28,34 @@ _MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
 _MAX_DOCUMENT_BYTES = 256 * 1024
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-# Destructive garbage collection runs under a store-wide quiescence lock
-# (the encrypted ``gc-lock`` document). While it is held, every writer
-# that could publish a new object reference — document commits and the
-# snapshot manifest advance — defers with StateConflictError, so the
-# candidate set GC computed cannot gain references underneath it. A
-# second reference scan alone would NOT close this race (a writer can
-# always commit between the scan and the delete); the lock makes
-# publication impossible during collection instead. ``put_object``
-# needs no guard: an uploaded object is unreferenced until a manifest
-# commit names it, and blocked commits retry their upload idempotently.
-# The lock expires (TTL) so a crashed collector cannot wedge the store;
-# long collections renew it.
-_GC_LOCK_DOCUMENT = "gc-lock"
-_GC_LOCK_TTL_SECONDS = 900
-_GC_LOCK_RENEW_BEFORE_SECONDS = 180
+# Reference publication and destructive garbage collection are
+# serialized through a single CAS-controlled publication gate (the
+# encrypted ``publication-gate`` document). Every writer that can make
+# an object referenced — document commits and the snapshot-manifest
+# advance — must hold the gate across its commit; GC holds the same
+# gate across candidate listing and deletion. Acquisition is a
+# compare-and-swap on the gate document, so a writer and a collector
+# can never both believe they own it: whichever loses defers with
+# StateConflictError. A read-then-publish check would NOT close the
+# race (the writer can pause between check and commit while GC
+# acquires); holding the gate across the commit does. ``put_object``
+# stays outside the gate: an unreferenced immutable upload creates no
+# live reference, and a writer blocked at commit time re-uploads
+# idempotently on retry.
+#
+# Expiry is NOT ownership transfer. An expired gate whose owner may
+# still be alive (paused process) must never be stolen automatically —
+# a stale GC resuming after a steal could delete a newly referenced
+# object, and no per-delete recheck can fence that without atomic
+# cross-document operations. Expired gates therefore fail closed for
+# everyone until an operator runs ``recover_expired_publication_gate``
+# after confirming the previous holder is inactive. GC additionally
+# re-validates ownership before every delete and renews its lease, so
+# a live collector keeps its expiry ahead of any recovery.
+_GATE_DOCUMENT = "publication-gate"
+_GATE_WRITER_TTL_SECONDS = 120
+_GATE_GC_TTL_SECONDS = 900
+_GATE_RENEW_BEFORE_SECONDS = 180
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -350,82 +364,131 @@ class GitHubEncryptedStateStore:
         self._request("DELETE", path, payload)
 
 
-    # -- GC quiescence lock -------------------------------------------------
+    # -- publication gate ---------------------------------------------------
 
-    def _read_gc_lock(self):
-        """Read the GC lock document; malformed state fails closed."""
-        document, revision = self.read_document(_GC_LOCK_DOCUMENT)
+    def _read_gate(self):
+        """Read the publication gate; malformed state fails closed."""
+        document, revision = self.read_document(_GATE_DOCUMENT)
         if document is None:
             return None, None
         owner = document.get("owner")
+        kind = document.get("kind")
         expires = document.get("expires_epoch")
         if not isinstance(owner, str) \
+                or kind not in ("writer", "gc", "") \
                 or isinstance(expires, bool) \
                 or not isinstance(expires, (int, float)):
             raise StateRepositoryError(
-                "Garbage-collection lock document is malformed.")
+                "Publication gate document is malformed.")
         return document, revision
 
-    def _assert_writers_may_publish(self) -> None:
-        """Refuse reference publication while destructive GC holds the lock.
+    def _acquire_gate(self, kind: str, ttl_seconds: int):
+        """CAS-acquire the publication gate or raise StateConflictError.
 
-        Raises StateConflictError (bounded-retryable by CAS loops,
-        fail-soft at mirror layers) when another owner holds an
-        unexpired GC lock, or when the lock state cannot be read —
-        publication is never allowed on uncertainty.
+        An expired-but-unrecovered gate blocks everyone (no stealing):
+        only ``recover_expired_publication_gate`` may clear it, after
+        an operator confirms the previous holder is inactive.
         """
-        try:
-            document, _revision = self._read_gc_lock()
-        except StateRepositoryError as exc:
-            raise StateConflictError(
-                "Garbage-collection quiescence state is unreadable; "
-                "publication deferred.") from exc
-        if document is not None and document.get("owner") \
-                and float(document["expires_epoch"]) > time.time():
-            raise StateConflictError(
-                "Garbage collection in progress; reference publication "
-                "deferred until it completes.")
-
-    def _acquire_gc_lock(self):
-        """CAS-acquire the quiescence lock; fail closed if already held."""
         owner = uuid.uuid4().hex
         for _attempt in range(3):
-            document, revision = self._read_gc_lock()
-            expires = time.time() + _GC_LOCK_TTL_SECONDS
-            if document is not None and document.get("owner") \
-                    and float(document["expires_epoch"]) > time.time():
-                raise StateRepositoryError(
-                    "Garbage collection is already in progress in this "
-                    "state repository; refusing concurrent collection.")
+            try:
+                document, revision = self._read_gate()
+            except StateRepositoryError as exc:
+                if kind == "writer":
+                    raise StateConflictError(
+                        "Publication gate state is unreadable; "
+                        "publication deferred.") from exc
+                raise
+            if document is not None and document.get("owner"):
+                if kind == "gc":
+                    raise StateConflictError(
+                        "Garbage collection already in progress in this "
+                        "state repository (publication gate held); "
+                        "refusing concurrent collection or publication.")
+                raise StateConflictError(
+                    "Publication gate held by "
+                    f"{document.get('kind') or 'unknown'}; publication "
+                    "deferred until it completes.")
+            expires = time.time() + ttl_seconds
             try:
                 new_revision = self.write_document(
-                    _GC_LOCK_DOCUMENT,
-                    {"owner": owner, "expires_epoch": expires},
+                    _GATE_DOCUMENT,
+                    {"owner": owner, "kind": kind, "expires_epoch": expires},
                     expected_sha=revision)
-                return owner, new_revision, expires
+                return {"owner": owner, "kind": kind,
+                        "revision": new_revision, "expires_epoch": expires}
             except StateConflictError:
                 continue
-        raise StateRepositoryError(
-            "Garbage-collection lock changed repeatedly; collection deferred.")
+        raise StateConflictError(
+            "Publication gate changed repeatedly; acquisition deferred.")
 
-    def _release_gc_lock(self, owner: str, revision: str | None) -> None:
-        """Tombstone the lock (best-effort; TTL expiry is the backstop)."""
+    def _release_gate(self, lease: dict) -> None:
+        """Tombstone the gate iff we still own it at our last revision.
+
+        CAS on the revision makes release safe against clobbering a
+        successor: if ownership already moved, the tombstone write
+        conflicts and is ignored (expiry/recovery is the backstop).
+        """
         try:
             self.write_document(
-                _GC_LOCK_DOCUMENT, {"owner": "", "expires_epoch": 0},
-                expected_sha=revision)
-        except Exception:  # noqa: BLE001 - expiry guarantees eventual release
+                _GATE_DOCUMENT,
+                {"owner": "", "kind": lease["kind"], "expires_epoch": 0},
+                expected_sha=lease["revision"])
+        except Exception:  # noqa: BLE001 - expiry/recovery is the backstop
             pass
 
-    def _renew_gc_lock(self, owner: str, revision: str | None, expires: float):
-        if expires - time.time() >= _GC_LOCK_RENEW_BEFORE_SECONDS:
-            return revision, expires
-        new_expires = time.time() + _GC_LOCK_TTL_SECONDS
-        new_revision = self.write_document(
-            _GC_LOCK_DOCUMENT,
-            {"owner": owner, "expires_epoch": new_expires},
+    def _renew_gate(self, lease: dict) -> dict:
+        if lease["expires_epoch"] - time.time() >= _GATE_RENEW_BEFORE_SECONDS:
+            return lease
+        expires = time.time() + _GATE_GC_TTL_SECONDS
+        revision = self.write_document(
+            _GATE_DOCUMENT,
+            {"owner": lease["owner"], "kind": lease["kind"],
+             "expires_epoch": expires},
+            expected_sha=lease["revision"])
+        return {**lease, "revision": revision, "expires_epoch": expires}
+
+    def _assert_gate_owned(self, lease: dict) -> None:
+        """Fail closed if the gate is no longer ours (lost/stolen/recovered)."""
+        document, _revision = self._read_gate()
+        if document is None or document.get("owner") != lease["owner"]:
+            raise StateRepositoryError(
+                "Publication gate ownership lost; operation aborted "
+                "before any further deletion.")
+
+    @contextlib.contextmanager
+    def _publication_gate(self, kind: str, ttl_seconds: int):
+        """Hold the publication gate across one commit (writer) or lease."""
+        lease = self._acquire_gate(kind, ttl_seconds)
+        try:
+            yield lease
+        finally:
+            self._release_gate(lease)
+
+    def recover_expired_publication_gate(self) -> bool:
+        """Operator recovery for a crashed holder's expired gate.
+
+        Fails closed while any unexpired gate is present. Only after
+        the gate has expired AND an operator has confirmed the previous
+        holder process is inactive may it be cleared; clearing makes
+        the next acquisition CAS-clean. A merely paused (alive) holder
+        must never be recovered this way — its per-operation ownership
+        rechecks are the only fence, and recovery under a live
+        collector reopens the deletion race.
+        """
+        document, revision = self._read_gate()
+        if document is None or not document.get("owner"):
+            return False
+        if float(document["expires_epoch"]) > time.time():
+            raise StateRepositoryError(
+                "Publication gate is still active; recovery refused. "
+                "Confirm the holder is inactive and retry after expiry.")
+        self.write_document(
+            _GATE_DOCUMENT,
+            {"owner": "", "kind": document.get("kind") or "gc",
+             "expires_epoch": 0},
             expected_sha=revision)
-        return new_revision, new_expires
+        return True
 
     def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:
         """Delete objects not in ``referenced_ids`` (dry-run by default).
@@ -437,23 +500,35 @@ class GitHubEncryptedStateStore:
         during an individual delete (concurrent rewrite) keeps that
         object rather than failing the whole collection.
 
-        Destructive runs first acquire the store-wide GC quiescence
-        lock: document commits and snapshot-manifest advances refuse
-        to publish new references while it is held, closing the
-        list-then-delete race an extra scan alone cannot close.
-        Writers defer (StateConflictError) and resume after release;
-        the lock expires after its TTL if a collector crashes.
+        Destructive runs hold the publication gate exclusively across
+        reference resolution, listing, and deletion: writers cannot
+        publish new references meanwhile (they defer with
+        StateConflictError), so candidates cannot become referenced
+        between listing and deletion. ``referenced_ids`` may be a set
+        or a zero-argument callable; a callable is evaluated only
+        after the gate is held, so the reference set is computed
+        inside the same exclusion. Ownership is re-validated before
+        every delete; losing it aborts before further deletion.
         Operationally, run destructive GC with the worker stopped —
-        quiescence makes concurrent writers fail soft, not corrupt.
-        Dry runs need no lock and publish nothing.
+        a collector crash leaves an expired gate that only explicit
+        operator recovery (``recover_expired_publication_gate`` after
+        confirming the collector is inactive) can clear. Dry runs
+        take no gate and publish nothing.
         """
-        referenced = set()
-        for object_id in referenced_ids:
-            if not isinstance(object_id, str) \
-                    or not re.fullmatch(r"[0-9a-f]{64}", object_id):
-                raise StateRepositoryError("Invalid referenced state object identifier.")
-            referenced.add(object_id)
+
+        def _validated(refs) -> set:
+            validated = set()
+            for object_id in refs:
+                if not isinstance(object_id, str) \
+                        or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+                    raise StateRepositoryError(
+                        "Invalid referenced state object identifier.")
+                validated.add(object_id)
+            return validated
+
         if dry_run:
+            referenced = _validated(
+                referenced_ids() if callable(referenced_ids) else referenced_ids)
             listed = self.list_objects()
             return {
                 "dry_run": True,
@@ -461,18 +536,15 @@ class GitHubEncryptedStateStore:
                 "deleted": [],
                 "kept": sorted(set(listed) & referenced),
             }
-        # Destructive collection requires quiescence: while the lock is
-        # held, no writer can publish a new reference (see
-        # _assert_writers_may_publish), so candidates computed from the
-        # listing cannot become referenced before deletion. Acquisition
-        # or lock-state failures raise before anything is listed/deleted.
-        owner, revision, expires = self._acquire_gc_lock()
-        try:
+        with self._publication_gate("gc", _GATE_GC_TTL_SECONDS) as lease:
+            referenced = _validated(
+                referenced_ids() if callable(referenced_ids) else referenced_ids)
             listed = self.list_objects()
             candidates = sorted(set(listed) - referenced)
             deleted = []
             for object_id in candidates:
-                revision, expires = self._renew_gc_lock(owner, revision, expires)
+                lease = self._renew_gate(lease)
+                self._assert_gate_owned(lease)
                 try:
                     self.delete_object(object_id)
                     deleted.append(object_id)
@@ -484,8 +556,6 @@ class GitHubEncryptedStateStore:
                 "deleted": deleted,
                 "kept": sorted(set(listed) & referenced),
             }
-        finally:
-            self._release_gc_lock(owner, revision)
 
     def save(self, snapshot: bytes) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest.
@@ -544,9 +614,11 @@ class GitHubEncryptedStateStore:
         if previous_sha:
             payload["sha"] = previous_sha
         # Publishing the manifest is what makes the new object
-        # referenced; never do it under an active GC quiescence lock.
-        self._assert_writers_may_publish()
-        self._request("PUT", self._manifest_path, payload)
+        # referenced; hold the publication gate across the advance so
+        # GC cannot list/delete in between (the object upload above
+        # stays outside the gate: unreferenced until this commit).
+        with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
+            self._request("PUT", self._manifest_path, payload)
         return SnapshotInfo(digest, digest, len(snapshot), generation + 1)
 
     def load(self):
@@ -615,9 +687,20 @@ class GitHubEncryptedStateStore:
         if not raw or len(raw) > _MAX_DOCUMENT_BYTES:
             raise StateRepositoryError("Encrypted state document exceeds its size limit.")
         self._ensure_private_repository()
-        if name != _GC_LOCK_DOCUMENT:
-            self._assert_writers_may_publish()
-        ciphertext = self._fernet.encrypt(raw)
+        if name == _GATE_DOCUMENT:
+            return self._put_document(path, name, document, expected_sha)
+        # Hold the publication gate across the whole commit (PUT +
+        # authenticated read-back): GC acquires the same gate
+        # exclusively, so a reference can never become visible while a
+        # collector is listing/deleting — the pre-check race this
+        # replaces allowed exactly that pause-then-publish window.
+        with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
+            return self._put_document(path, name, document, expected_sha)
+
+    def _put_document(self, path, name, document, expected_sha) -> str:
+        ciphertext = self._fernet.encrypt(
+            json.dumps(document, sort_keys=True,
+                       separators=(",", ":")).encode("utf-8"))
         payload = {
             "message": "Write encrypted state document " + name,
             "content": base64.b64encode(ciphertext).decode("ascii"),

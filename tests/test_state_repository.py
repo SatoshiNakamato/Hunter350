@@ -412,23 +412,31 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store.write_document("remote-jobs", {"blob": "x" * (256 * 1024)})
 
     def test_save_retries_once_on_concurrent_manifest_advance(self):
+        # Publication-gate semantics supersede the old premise: while
+        # our manifest advance holds the gate, a rival writer cannot
+        # advance mid-commit at all — it defers with StateConflictError
+        # and our commit lands at the next generation. After release
+        # the rival's retry succeeds at the following generation.
         self.assertEqual(self.store.save(b"first").generation, 1)
         fake = self.fake
 
         class ConcurrentAdvanceTransport:
-            """On the first manifest PUT, a rival writer advances the
-            generation first, forcing the in-flight save into a CAS
-            conflict that bounded retry must absorb."""
+            """On the first manifest PUT, a rival writer attempts its
+            own advance mid-commit and must defer on the gate."""
 
             def __init__(self):
                 self.done = False
                 self.rival = None
+                self.rival_error = None
 
             def __call__(self, method, url, headers, body):
                 if not self.done and method == "PUT" \
                         and "/contents/state/manifest.json" in url:
                     self.done = True
-                    self.rival.save(b"rival-state")
+                    try:
+                        self.rival.save(b"rival-state")
+                    except StateConflictError as exc:
+                        self.rival_error = exc
                 return fake(method, url, headers, body)
 
         transport = ConcurrentAdvanceTransport()
@@ -438,9 +446,14 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.store._transport = transport
         info = self.store.save(b"second")
         self.assertTrue(transport.done)
-        self.assertEqual(info.generation, 3)
+        self.assertIsInstance(transport.rival_error, StateConflictError)
+        self.assertEqual(info.generation, 2)
         restored, loaded = self.store.load()
-        self.assertEqual((restored, loaded.generation), (b"second", 3))
+        self.assertEqual((restored, loaded.generation), (b"second", 2))
+        self.store._transport = fake
+        rival_info = transport.rival.save(b"rival-state")
+        self.assertEqual(rival_info.generation, 3)
+        self.assertEqual(self.store.load()[0], b"rival-state")
 
     def test_list_objects_empty_and_populated(self):
         self.assertEqual(self.store.list_objects(), [])
@@ -485,24 +498,47 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             repository="owner/private-state", token="test-token",
             encryption_key=self._key, transport=self.fake)
 
-    def test_garbage_collect_quiescence_blocks_concurrent_publication(self):
-        # Deterministic interleave: while GC lists candidates (lock
-        # held), a writer uploads an object and tries to publish a
-        # reference to it. The upload is harmless; the reference
-        # publication must be refused until GC completes, so the
-        # candidate set cannot grow references underneath deletion.
+    def test_writer_first_gc_defers_until_writer_commits_and_releases(self):
+        # Case A: the writer holds the gate mid-publication (paused
+        # before commit). GC must fail/defer, not list or delete; after
+        # the writer commits its reference and releases, GC sees the
+        # object as referenced and protects it.
+        info = self.store.save(b"referenced-state")
+        orphan = self.store.put_object(b"orphan-chunk")
+        writer = self._writer_store()
+        lease = writer._acquire_gate("writer", 120)
+        try:
+            with self.assertRaises(StateConflictError):
+                self.store.garbage_collect({info.object_id}, dry_run=False)
+            self.assertIn(orphan, self.store.list_objects())
+        finally:
+            writer._release_gate(lease)
+        writer.write_document(
+            "remote-jobs",
+            {"schema_version": 1, "sequence": 1,
+             "jobs": [{"manifest_object_id": orphan}]})
+        others = self.store.put_object(b"second-orphan")
+        report = self.store.garbage_collect({info.object_id, orphan},
+                                            dry_run=False)
+        self.assertEqual(report["deleted"], [others])
+        self.assertIn(orphan, self.store.list_objects())
+
+    def test_gc_first_writer_defers_then_publishes_after_release(self):
+        # Case B: GC holds the gate; a writer uploading then attempting
+        # to publish a reference must defer at gate acquisition, GC
+        # deletes only true orphans, and the writer succeeds after.
         info = self.store.save(b"referenced-state")
         orphan = self.store.put_object(b"orphan-chunk")
         writer = self._writer_store()
         fake = self.fake
         blocked = []
-        late_object = {}
+        late = {}
 
         def interleaving(method, url, headers, body):
             result = fake(method, url, headers, body)
             if method == "GET" and "/contents/state/objects?" in url \
-                    and not blocked and "late_object" not in late_object:
-                late_object["id"] = writer.put_object(b"late-arriving-object")
+                    and not blocked and "id" not in late:
+                late["id"] = writer.put_object(b"late-arriving-object")
                 try:
                     writer.write_document(
                         "remote-jobs",
@@ -518,35 +554,116 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store._transport = fake
         self.assertEqual(report["deleted"], [orphan])
         self.assertEqual(len(blocked), 1)
-        # The blocked writer resumes after release: upload is idempotent
-        # and the reference can now be published and read back.
-        self.assertEqual(writer.put_object(b"late-arriving-object"),
-                         late_object["id"])
-        revision = writer.write_document(
+        self.assertEqual(writer.put_object(b"late-arriving-object"), late["id"])
+        writer.write_document(
             "remote-jobs", {"schema_version": 1, "sequence": 1, "jobs": []})
         document, _rev = writer.read_document("remote-jobs")
-        self.assertEqual(revision is not None, True)
         self.assertEqual(document["sequence"], 1)
         self.assertEqual(self.store.load()[0], b"referenced-state")
 
-    def test_garbage_collect_fails_closed_when_lock_held_by_another_owner(self):
+    def test_simultaneous_gate_acquisition_only_one_owner(self):
+        writer = self._writer_store()
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            with self.assertRaises(StateConflictError):
+                writer._acquire_gate("writer", 120)
+            with self.assertRaisesRegex(StateConflictError, "already in progress"):
+                writer._acquire_gate("gc", 900)
+        finally:
+            self.store._release_gate(lease)
+        lease2 = writer._acquire_gate("writer", 120)
+        writer._release_gate(lease2)
+
+    def test_expired_gate_never_auto_stolen_until_operator_recovery(self):
+        # An expired gate blocks everyone (no stealing). Recovery is
+        # refused while unexpired, allowed once expired, and writers
+        # proceed only after explicit operator recovery.
         info = self.store.save(b"referenced-state")
         orphan = self.store.put_object(b"orphan-chunk")
-        owner, revision, _expires = self.store._acquire_gc_lock()
-        try:
-            with self.assertRaisesRegex(StateRepositoryError, "already in progress"):
-                self.store.garbage_collect({info.object_id}, dry_run=False)
-            self.assertIn(orphan, self.store.list_objects())
-        finally:
-            self.store._release_gc_lock(owner, revision)
+        lease = self.store._acquire_gate("gc", 900)
+        with self.assertRaisesRegex(StateRepositoryError, "still active"):
+            self.store.recover_expired_publication_gate()
+        # Simulate crash + expiry passage: same owner, expiry in past.
+        _doc, revision = self.store.read_document("publication-gate")
+        self.store.write_document(
+            "publication-gate",
+            {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+            expected_sha=revision)
+        with self.assertRaises(StateConflictError):
+            self.store.write_document(
+                "remote-jobs",
+                {"schema_version": 1, "sequence": 1, "jobs": []})
+        with self.assertRaises(StateConflictError):
+            self.store.garbage_collect({info.object_id}, dry_run=False)
+        self.assertIn(orphan, self.store.list_objects())
+        self.assertTrue(self.store.recover_expired_publication_gate())
+        self.store.write_document(
+            "remote-jobs", {"schema_version": 1, "sequence": 1, "jobs": []})
         report = self.store.garbage_collect({info.object_id}, dry_run=False)
         self.assertEqual(report["deleted"], [orphan])
 
-    def test_gc_lock_malformed_fails_closed_for_gc_and_writers(self):
+    def test_stale_collector_aborts_before_deleting_newly_referenced(self):
+        # GC loses ownership mid-collection (operator recovery after
+        # expiry + a writer publishes a reference to a pending
+        # candidate). The collector must abort before deleting it.
+        info = self.store.save(b"referenced-state")
+        orphan_a = self.store.put_object(b"orphan-a")
+        orphan_b = self.store.put_object(b"orphan-b")
+        writer = self._writer_store()
+        fake = self.fake
+        state = {"interleaved": False}
+
+        def interleaving(method, url, headers, body):
+            result = fake(method, url, headers, body)
+            if method == "DELETE" and not state["interleaved"]:
+                state["interleaved"] = True
+                _doc, revision = self.store.read_document("publication-gate")
+                self.store.write_document(
+                    "publication-gate",
+                    {"owner": _doc["owner"], "kind": "gc",
+                     "expires_epoch": 0},
+                    expected_sha=revision)
+                self.assertTrue(self.store.recover_expired_publication_gate())
+                writer.write_document(
+                    "remote-jobs",
+                    {"schema_version": 1, "sequence": 1,
+                     "jobs": [{"manifest_object_id": orphan_b}]})
+            return result
+
+        self.store._transport = interleaving
+        try:
+            with self.assertRaisesRegex(StateRepositoryError, "ownership lost"):
+                self.store.garbage_collect({info.object_id}, dry_run=False)
+        finally:
+            self.store._transport = fake
+        remaining = self.store.list_objects()
+        self.assertNotIn(orphan_a, remaining)   # deleted before the loss
+        self.assertIn(orphan_b, remaining)      # protected after it
+        document, _rev = writer.read_document("remote-jobs")
+        self.assertEqual(document["jobs"][0]["manifest_object_id"], orphan_b)
+
+    def test_snapshot_manifest_publication_uses_same_gate(self):
+        info = self.store.save(b"first-state")
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            with self.assertRaises(StateConflictError):
+                self.store.save(b"second-state")
+            restored, loaded = self.store.load()
+            self.assertEqual(restored, b"first-state")
+            self.assertEqual(loaded.generation, info.generation)
+        finally:
+            self.store._release_gate(lease)
+        advanced = self.store.save(b"second-state")
+        self.assertEqual(advanced.generation, info.generation + 1)
+        self.assertEqual(self.store.load()[0], b"second-state")
+
+    def test_publication_gate_malformed_fails_closed_for_gc_and_writers(self):
         info = self.store.save(b"referenced-state")
         orphan = self.store.put_object(b"orphan-chunk")
+        _doc, gate_revision = self.store.read_document("publication-gate")
         self.store.write_document(
-            "gc-lock", {"owner": 5, "expires_epoch": "soon"})
+            "publication-gate", {"owner": 5, "expires_epoch": "soon"},
+            expected_sha=gate_revision)
         try:
             with self.assertRaisesRegex(StateRepositoryError, "malformed"):
                 self.store.garbage_collect({info.object_id}, dry_run=False)
@@ -556,22 +673,23 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                     {"schema_version": 1, "sequence": 1, "jobs": []})
             self.assertIn(orphan, self.store.list_objects())
         finally:
-            _doc, lock_revision = self.store.read_document("gc-lock")
+            _doc, revision = self.store.read_document("publication-gate")
             self.store.write_document(
-                "gc-lock", {"owner": "", "expires_epoch": 0},
-                expected_sha=lock_revision)
+                "publication-gate",
+                {"owner": "", "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
 
-    def test_garbage_collect_dry_run_needs_no_lock(self):
+    def test_garbage_collect_dry_run_needs_no_gate(self):
         info = self.store.save(b"referenced-state")
         orphan = self.store.put_object(b"orphan-chunk")
-        owner, revision, _expires = self.store._acquire_gc_lock()
+        lease = self.store._acquire_gate("gc", 900)
         try:
             report = self.store.garbage_collect({info.object_id})
             self.assertEqual(report["candidates"], [orphan])
             self.assertEqual(report["deleted"], [])
             self.assertIn(orphan, self.store.list_objects())
         finally:
-            self.store._release_gc_lock(owner, revision)
+            self.store._release_gate(lease)
 
     def test_delete_object_missing_is_noop_and_invalid_id_rejected(self):
         self.store.delete_object("b" * 64)
