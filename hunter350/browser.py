@@ -430,6 +430,33 @@ def _launch_chromium(playwright, *, resolver_rules: str):
     return playwright.chromium.launch(**_chromium_launch_options(resolver_rules=resolver_rules))
 
 
+def open_enrollment_session(start_url: str, confirm) -> dict:
+    """Open a headed browser for operator-manual SSO authentication.
+
+    The operator signs in personally (Hunter350 never types credentials or
+    interacts with MFA). After confirmation the browser storage state is
+    returned for domain filtering and encrypted vault storage.
+    """
+    from playwright.sync_api import sync_playwright
+
+    options = _chromium_launch_options(resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
+    options["headless"] = False
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(**options)
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+            page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
+            confirm(
+                "Sign in manually in the browser window (Google SSO / MFA is "
+                "yours to complete), then press Enter here to capture the "
+                "authenticated session: "
+            )
+            return context.storage_state()
+        finally:
+            browser.close()
+
+
 def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
     """Return bounded, non-secret diagnostics for a failed local browser launch."""
     error_text = str(exc)

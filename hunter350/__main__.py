@@ -51,6 +51,10 @@ def main() -> None:
                       help="Execute one bounded GitHub Actions Nuclei request and write only an encrypted result")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
+    mode.add_argument("--enroll-sso", nargs=2, metavar=("PROGRAM_HANDLE", "ACCOUNT_AB"),
+                      help="Enroll one operator-authenticated SSO session (A or B) into the encrypted vault via a headed browser")
+    mode.add_argument("--sso-status", metavar="PROGRAM_HANDLE",
+                      help="Print value-free SSO session readiness for a program")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
 
@@ -98,6 +102,14 @@ def main() -> None:
         send_run_failure(os.getenv("HUNTER350_RUN_STATUS", "failure"),
                          os.getenv("HUNTER350_RUN_URL", ""),
                          os.getenv("GITHUB_SHA", ""))
+    elif args.enroll_sso:
+        from .sso_enrollment import run_enrollment_cli
+
+        raise SystemExit(run_enrollment_cli(args.enroll_sso[0], args.enroll_sso[1]))
+    elif args.sso_status:
+        from .sso_enrollment import print_sso_status
+
+        raise SystemExit(print_sso_status(args.sso_status))
     elif args.report:
         from .alerts import send_detailed_report
         from .reporting import build_report

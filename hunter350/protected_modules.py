@@ -90,6 +90,7 @@ PROTECTED_MODULES = frozenset({
     'self_evolution.py',
     'self_maintenance.py',
     'skill_execution.py',
+    'sso_enrollment.py',
     'ssrf_validation.py',
     'state_repository.py',
     'state_store.py',

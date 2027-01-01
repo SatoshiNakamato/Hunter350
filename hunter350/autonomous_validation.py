@@ -511,11 +511,17 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     from .validation import run_validation_plan_data
     token_names = credential_env_names(str(program.get("handle") or ""))
     account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
+    # Operator-enrolled SSO sessions (cookie credentials) are a first-class
+    # alternative to bearer tokens; they are never mixed across accounts.
+    cookie_a, cookie_b = ("", "")
+    if not (account_a and account_b):
+        from .account_access import load_program_session_cookies
+        cookie_a, cookie_b = load_program_session_cookies(str(program.get("handle") or ""))
     has_program_token_config = bool(
         os.getenv(token_names["account_a"], "").strip()
         or os.getenv(token_names["account_b"], "").strip()
         or os.getenv(token_names["owner"], "").strip()
-        or account_a or account_b
+        or account_a or account_b or cookie_a or cookie_b
     )
     # Never mix program-scoped configuration/credentials with legacy global tokens.
     if not use_program_scope and has_program_token_config:
@@ -523,7 +529,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     if not use_program_scope and not has_program_token_config:
         account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
         account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
-    if account_a and account_b:
+    if (account_a and account_b) or (cookie_a and cookie_b):
         if "{{resource_id_b}}" not in template:
             return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
         resolved = template.replace("{{resource_id_b}}", quote(resource_id, safe=""))
@@ -543,7 +549,10 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
             "accounts_are_distinct_researcher_owned": True,
         }
         try:
-            run_validation_plan_data(plan, token_a_override=account_a, token_b_override=account_b)
+            run_validation_plan_data(
+                plan, token_a_override=account_a, token_b_override=account_b,
+                cookie_a_override=cookie_a or None, cookie_b_override=cookie_b or None,
+            )
             return {"status": "CROSS_ACCOUNT_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}

@@ -111,7 +111,8 @@ def account_credentials_status(program_handle: str) -> dict:
     env_ready = bool(not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
                      and values["account_a"] and values["account_b"]
                      and values["account_a"] != values["account_b"])
-    two_credentials_ready = env_ready or vault_ready
+    sso_ready = sso_sessions_ready(program_handle)
+    two_credentials_ready = env_ready or vault_ready or sso_ready
     owner_credentials_ready = bool(values["owner"])
     two_ready = bool(two_credentials_ready and resource_ready)
     owner_ready = bool(owner_credentials_ready and resource_ready)
@@ -119,7 +120,8 @@ def account_credentials_status(program_handle: str) -> dict:
             "program_scoped_one_account_ready": owner_ready,
             "program_scoped_two_account_credentials_ready": two_credentials_ready,
             "program_scoped_one_account_credentials_ready": owner_credentials_ready,
-            "distinct_accounts": env_ready or vault_ready,
+            "sso_sessions_ready": sso_ready,
+            "distinct_accounts": env_ready or vault_ready or sso_ready,
             "encrypted_vault_ready": vault_ready,
             "owned_synthetic_resource_ready": resource_ready,
             "configured_secret_names": [names[key] for key, value in values.items() if value],
@@ -165,6 +167,47 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
         except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return "", ""
     return "", ""
+
+
+def sso_sessions_ready(program_handle: str) -> bool:
+    """True when both vault SSO sessions exist, are distinct, and unexpired."""
+    if not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
+        return False
+    try:
+        from .account_vault import AccountVault
+
+        status = AccountVault().session_status(program_handle)
+    except Exception:  # noqa: BLE001 - fail-closed external boundary
+        return False
+    return bool(
+        status["A"]["present"] and status["B"]["present"]
+        and not status["A"]["expired"] and not status["B"]["expired"]
+        and status.get("distinct")
+    )
+
+
+def load_program_session_cookies(program_handle: str) -> tuple[str, str]:
+    """Return (A, B) Cookie headers from vault SSO sessions, failing closed."""
+    if not sso_sessions_ready(program_handle):
+        return "", ""
+    try:
+        from .account_vault import AccountVault
+
+        vault = AccountVault()
+        headers = []
+        for label in ("A", "B"):
+            session = vault.get_session(program_handle, label)
+            cookies = (session.get("storage_state") or {}).get("cookies") or []
+            headers.append("; ".join(
+                f"{c['name']}={c['value']}" for c in cookies
+                if isinstance(c, dict) and c.get("name") and c.get("value")
+            ))
+    except Exception:  # noqa: BLE001 - fail-closed external boundary
+        return "", ""
+    if not headers[0] or not headers[1] or headers[0] == headers[1]:
+        return "", ""
+    return headers[0], headers[1]
+
 
 _PROHIBITED_RES = (
     r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
