@@ -541,7 +541,7 @@ def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
         return False
     segments = inventory.path.split("/")
     pattern = "/".join(
-        r"[^/]+" if segment.startswith("{") and segment.endswith("}") else re.escape(segment)
+        r"[^/]+" if (segment.startswith("{") or segment.startswith("${")) and segment.endswith("}") else re.escape(segment)
         for segment in segments
     )
     return bool(re.fullmatch(pattern, resolved.path))

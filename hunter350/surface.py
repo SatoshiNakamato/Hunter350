@@ -242,6 +242,13 @@ def _record(
     raw: str, base: str, source: str, asset: ScopedAsset,
     declared_methods: list[str] | None = None,
 ) -> dict | None:
+    if source == "javascript":
+        # SPA bundles declare routes as template literals
+        # (fetch(`/api/sites/${siteId}`)). Canonicalize ${...} segments to
+        # {param} templates so persisted inventory uses the same form the
+        # fixture matcher expects for OpenAPI path templates. Passive only:
+        # discovery never requests these routes.
+        raw = re.sub(r"\$\{[^}]+\}", "{param}", raw)
     safe = _safe_candidate(raw, base, asset)
     if not safe:
         return None

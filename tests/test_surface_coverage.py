@@ -311,3 +311,46 @@ class SurfaceCoverageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JsTemplateLiteralRouteTests(unittest.TestCase):
+    """Dashboard SPA bundles declare API routes as JS template literals
+    (``fetch(`/api/sites/${siteId}`)``). Discovery must canonicalize those
+    segments to ``{param}`` templates so persisted inventory can match a
+    concrete operator-owned fixture URL later."""
+
+    def setUp(self):
+        self.asset = ScopedAsset(
+            identifier="https://example.com",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=True,
+            instruction="",
+            max_severity="critical",
+            scope_reference="scope-1",
+            program_handle="sample-program",
+        )
+
+    def test_js_template_literal_routes_normalized_to_path_templates(self):
+        html = '<script src="/assets/app.js"></script>'
+        javascript = (
+            'fetch(`/api/sites/${siteId}`); '
+            'axios.get(`/api/accounts/${accountId}/sites/${siteId}`);'
+        )
+
+        def fetch(url, *_args):
+            if url.endswith("/assets/app.js"):
+                return 200, javascript, "application/javascript"
+            return 200, html, "text/html"
+
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            surface = discover_surface("https://example.com/", self.asset, delay=0)
+
+        urls = {row["url"]: row for row in surface.get("endpoints", [])}
+        self.assertIn("https://example.com/api/sites/{param}", urls)
+        self.assertIn(
+            "https://example.com/api/accounts/{param}/sites/{param}", urls)
+        self.assertEqual(
+            urls["https://example.com/api/sites/{param}"].get("declared_methods"),
+            ["GET"])
+        self.assertTrue(all("${" not in url for url in urls))
