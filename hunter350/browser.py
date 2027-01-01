@@ -1564,13 +1564,20 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                     page.close()
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
-                    if page_results[-1].get("status") not in {
-                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED",
-                        "BROWSER_MEMORY_PRESSURE_ABORTED",
+                    if page_results[-1].get("status") in {
+                        "BROWSER_RATE_LIMITED", "BROWSER_MEMORY_PRESSURE_ABORTED",
                     }:
-                        processed_pages += 1
-                    else:
+                        # Global backpressure: retry this seed after the
+                        # rate-limit/memory condition clears.
                         break
+                    # Any other outcome -- rendered, or a recorded navigation
+                    # failure -- counts as processed for this pass so the
+                    # cursor advances past the seed (the DNS-deferred path
+                    # does the same) instead of pinning the queue at a
+                    # timing-out origin every cycle. The failed seed is
+                    # retried when the cycle wraps, and coverage_complete
+                    # stays False because rendered < pages attempted.
+                    processed_pages += 1
             context.close()
             browser.close()
     except _BrowserMemoryPressure:

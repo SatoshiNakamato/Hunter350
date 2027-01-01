@@ -104,6 +104,76 @@ class AIPaginationTests(unittest.TestCase):
             result = analyze_surface(self.scan, start_offset=30, cursor_digest="stale")
         self.assertEqual(result["start_offset"], 0)
 
+    def test_public_poc_refresh_does_not_reset_ai_cursor(self):
+        # Public PoC patterns are refreshable prompt context, not endpoint
+        # identity. A tips/PoC refresh between cycles must not reset the
+        # endpoint pagination cursor, or triage restarts at page one after
+        # every refresh and coverage can never complete.
+        def provider(_name, _prompt, _key, _model):
+            return json.dumps({"recommendations": []}), 1, {}
+
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", "test-freepi-key", "deepseek-v4.1-flash")], "auto")), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
+             patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=provider), \
+             patch("hunter350.ai_analysis._clear_provider_failure"):
+            first = analyze_surface(
+                {**self.scan, "public_poc_patterns": [{"title": "pattern-a"}]},
+            )
+            second = analyze_surface(
+                {**self.scan,
+                 "public_poc_patterns": [{"title": "pattern-b"}, {"title": "pattern-c"}]},
+                start_offset=first["next_offset"],
+                cursor_digest=first["inventory_digest"],
+            )
+        self.assertEqual(first["next_offset"], 12)
+        self.assertEqual(second["start_offset"], 12)
+        self.assertEqual(second["endpoint_count"], 1)
+        self.assertTrue(second["coverage_complete"])
+
+    def test_endpoint_discovery_order_does_not_reset_ai_cursor(self):
+        # Discovery order can vary between cycles (source merge order, page
+        # rotation). Pagination must slice a deterministic endpoint order so
+        # a pure reorder does not restart triage from page one.
+        def provider(_name, _prompt, _key, _model):
+            return json.dumps({"recommendations": []}), 1, {}
+
+        endpoints = self.scan["observations"][0]["surface_manifest"]["endpoints"]
+        reordered = {
+            "observations": [{
+                "scope_reference": "scope-a",
+                "url": "https://example.com/",
+                "surface_manifest": {"endpoints": list(reversed(endpoints))},
+            }],
+        }
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", "test-freepi-key", "deepseek-v4.1-flash")], "auto")), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
+             patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=provider), \
+             patch("hunter350.ai_analysis._clear_provider_failure"):
+            first = analyze_surface(self.scan)
+            second = analyze_surface(
+                reordered,
+                start_offset=first["next_offset"],
+                cursor_digest=first["inventory_digest"],
+            )
+        self.assertEqual(first["next_offset"], 12)
+        self.assertEqual(second["start_offset"], 12)
+        self.assertTrue(second["coverage_complete"])
+
+    def test_ai_phase_key_ignores_scope_page_start(self):
+        # The scope page advances independently of the AI sub-queue; keying
+        # the AI cursor by page_start fragmented it on every page advance
+        # and restarted endpoint pagination from zero.
+        from hunter350.autonomous import _ai_phase_key
+
+        first = _ai_phase_key({"scope_digest": "a" * 26, "page_start": 0})
+        second = _ai_phase_key({"scope_digest": "a" * 26, "page_start": 40})
+        self.assertEqual(first, second)
+        self.assertNotEqual(
+            first, _ai_phase_key({"scope_digest": "b" * 26, "page_start": 0}),
+        )
+
     def test_endpoint_rows_merge_hints_for_same_url_and_scope(self):
         from hunter350.ai_analysis import _endpoint_rows
         scan = {"observations": [
