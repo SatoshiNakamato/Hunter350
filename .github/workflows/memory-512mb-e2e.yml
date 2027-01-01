@@ -11,6 +11,11 @@ on:
       - "tests/test_resource_guard.py"
       - "tests/test_worker.py"
       - "tests/test_browser_runtime.py"
+      - "tests/test_state_repository.py"
+      - "tests/test_job_protocol.py"
+      - "tests/test_remote_job_coordinator.py"
+      - "tests/test_remote_job_service.py"
+      - "tests/test_research_state_migration.py"
       - ".github/workflows/memory-512mb-e2e.yml"
   workflow_dispatch:
 
@@ -60,6 +65,10 @@ jobs:
                 tests.test_browser_runtime \
                 tests.test_browser_resource_limits \
                 tests.test_chain_executor \
-                tests.test_validation_inventory_diagnostics
+                tests.test_validation_inventory_diagnostics \
+                tests.test_job_protocol \
+                tests.test_remote_job_coordinator \
+                tests.test_remote_job_service \
+                tests.test_research_state_migration
               python -c "import hunter350.worker; print(1)"
             '

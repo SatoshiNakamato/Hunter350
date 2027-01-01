@@ -22,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .remote_job_coordinator import QUEUE_DOCUMENT
 from .state_repository import (
     GitHubEncryptedStateStore,
     StateConflictError,
@@ -116,11 +117,15 @@ def _stage_file(store: GitHubEncryptedStateStore, path: Path, label: str) -> dic
             chunks.append({"object_id": object_id, "bytes": len(chunk)})
     if not chunks:
         raise StateMigrationError(f"{label} snapshot source is empty.")
-    entry = {"kind": label, "sha256": digest.hexdigest(),
-             "bytes": total, "chunks": chunks}
+    # High-water mark: the exact verified frontier of this source at
+    # staging time. Parity verification recomputes and compares against
+    # it, so any later divergence (tampered chunk, edited manifest, or a
+    # source that changed after staging) fails closed.
+    high_water = {"sha256": digest.hexdigest(), "bytes": total}
     if label == "knowledge-ledger":
-        entry["sqlite"] = _sqlite_facts(path)
-    return entry
+        high_water["sqlite"] = _sqlite_facts(path)
+    return {"kind": label, "sha256": digest.hexdigest(),
+            "bytes": total, "chunks": chunks, "high_water": high_water}
 
 
 def _stable_sources(research_path: Path, knowledge_path: Path | None,
@@ -251,6 +256,11 @@ def verify_staged_snapshot(*, store: GitHubEncryptedStateStore | None = None) ->
             raise StateMigrationError("Staged chunk could not be read back.") from exc
         if digest.hexdigest() != entry.get("sha256") or total != int(entry.get("bytes", -1)):
             raise StateMigrationError("Staged source failed digest parity verification.")
+        high_water = entry.get("high_water")
+        if not isinstance(high_water, dict) \
+                or high_water.get("sha256") != digest.hexdigest() \
+                or high_water.get("bytes") != total:
+            raise StateMigrationError("Staged source failed high-water mark verification.")
         report = {"kind": entry["kind"], "bytes": total,
                   "sha256": digest.hexdigest(), "chunks": len(entry["chunks"])}
         if entry["kind"] == "knowledge-ledger":
@@ -261,7 +271,7 @@ def verify_staged_snapshot(*, store: GitHubEncryptedStateStore | None = None) ->
                     for chunk in entry["chunks"]:
                         stream.write(active_store.get_object(str(chunk["object_id"])))
                 facts = _sqlite_facts(image)
-            if facts != entry.get("sqlite"):
+            if facts != (entry.get("high_water") or {}).get("sqlite"):
                 raise StateMigrationError(
                     "Staged knowledge database failed parity verification.")
             report["sqlite_tables"] = len(facts["tables"])
@@ -328,3 +338,86 @@ def restore_staged_snapshot(research_path: str | os.PathLike[str],
                          "bytes": int(entry["bytes"])})
     return {"status": "RESTORED", "snapshot_digest": latest.get("snapshot_digest"),
             "restored": restored}
+
+
+def referenced_object_ids(store: GitHubEncryptedStateStore) -> set[str]:
+    """Collect every live object reference across all state documents.
+
+    Fail-closed: an unreadable or malformed snapshot manifest, queue
+    document, or migration manifest aborts collection (and therefore
+    garbage collection) instead of risking deletion of referenced
+    objects. References cover the current snapshot generation, every
+    coordinator manifest/result object, and all retained migration
+    history (the rollback window).
+    """
+    refs: set[str] = set()
+
+    def _add(value: object) -> None:
+        if isinstance(value, str) and value:
+            if not re.fullmatch(r"[0-9a-f]{64}", value):
+                raise StateMigrationError(
+                    "Stored state references an invalid object identifier.")
+            refs.add(value)
+
+    try:
+        loaded = store.load()
+    except StateRepositoryError as exc:
+        raise StateMigrationError(
+            "Snapshot manifest could not be read for garbage collection.") from exc
+    if loaded is not None:
+        _add(loaded[1].object_id)
+    try:
+        queue, _revision = store.read_document(QUEUE_DOCUMENT)
+    except StateRepositoryError as exc:
+        raise StateMigrationError(
+            "Job queue document could not be read for garbage collection.") from exc
+    if queue is not None:
+        if not isinstance(queue, dict) or not isinstance(queue.get("jobs"), list):
+            raise StateMigrationError(
+                "Job queue document is malformed; garbage collection aborted.")
+        for row in queue["jobs"]:
+            if not isinstance(row, dict):
+                raise StateMigrationError(
+                    "Job queue document is malformed; garbage collection aborted.")
+            _add(row.get("manifest_object_id"))
+            _add(row.get("result_object_id"))
+    try:
+        manifest, _revision = store.read_document(MANIFEST_DOCUMENT)
+    except StateRepositoryError as exc:
+        raise StateMigrationError(
+            "Migration manifest could not be read for garbage collection.") from exc
+    if manifest is not None:
+        if not isinstance(manifest, dict):
+            raise StateMigrationError(
+                "Migration manifest is malformed; garbage collection aborted.")
+        snapshots = []
+        if isinstance(manifest.get("latest"), dict):
+            snapshots.append(manifest["latest"])
+        for entry in manifest.get("history") or []:
+            if isinstance(entry, dict):
+                snapshots.append(entry)
+        for snapshot in snapshots:
+            sources = snapshot.get("sources")
+            if not isinstance(sources, list):
+                raise StateMigrationError(
+                    "Migration manifest is malformed; garbage collection aborted.")
+            for source in sources:
+                if not isinstance(source, dict) \
+                        or not isinstance(source.get("chunks"), list):
+                    raise StateMigrationError(
+                        "Migration manifest is malformed; garbage collection aborted.")
+                for chunk in source["chunks"]:
+                    if isinstance(chunk, dict):
+                        _add(chunk.get("object_id"))
+    return refs
+
+
+def collect_unreferenced_objects(store: GitHubEncryptedStateStore, *,
+                                 dry_run: bool = True) -> dict:
+    """Garbage-collect objects unreferenced by any live state document.
+
+    Dry-run by default; deletion is explicit. Interrupted uploads leave
+    orphan chunks that this reclaims, while every referenced object
+    (snapshot, coordinator, migration history) is always kept.
+    """
+    return store.garbage_collect(referenced_object_ids(store), dry_run=dry_run)

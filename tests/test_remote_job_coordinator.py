@@ -6,6 +6,7 @@ from cryptography.fernet import Fernet
 
 from hunter350.job_protocol import JobManifest
 from hunter350.remote_job_coordinator import (
+    JobQueueError,
     LeaseConflict,
     RemoteJobCoordinator,
 )
@@ -203,6 +204,46 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
         self.fake.files[path] = (forged, ciphertext_sha)
         with self.assertRaisesRegex(Exception, "Remote job queue"):
             self.coordinator.get_job("x" * 64)
+
+    def test_concurrent_coordinators_one_slot_winner(self):
+        first, second = _manifest("job-one"), _manifest("job-two")
+        self.coordinator.enqueue(first)
+        self.coordinator.enqueue(second)
+        rival_store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self.key, transport=self.fake)
+        rival = RemoteJobCoordinator(rival_store)
+        claimed = self.coordinator.claim_next("owner-a", now=1000)
+        self.assertEqual(claimed["job_id"], first.job_id)
+        # The rival instance observes the same durable slot: no second claim.
+        self.assertIsNone(rival.claim_next("owner-b", now=1000))
+        with self.assertRaises(LeaseConflict):
+            rival.claim_job(second.job_id, "owner-b", now=1000)
+
+    def test_claim_job_blocked_while_another_dispatched(self):
+        first, second = _manifest("job-one"), _manifest("job-two")
+        self.coordinator.enqueue(first)
+        self.coordinator.enqueue(second)
+        claimed = self.coordinator.claim_next("owner-a", now=1000)
+        self.coordinator.mark_dispatched(
+            first.job_id, "owner-a", claimed["fencing_token"],
+            run_ref="radio-blocked", now=1000)
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.claim_job(second.job_id, "owner-b", now=1000)
+
+    def test_malformed_queue_shapes_fail_closed(self):
+        bad_documents = [
+            {"schema_version": 1, "sequence": 1, "jobs": {"not": "a-list"}},
+            {"schema_version": 2, "sequence": 1, "jobs": []},
+            {"schema_version": 1, "sequence": 1, "jobs": [{"state": "PENDING"}]},
+            {"schema_version": 1, "sequence": 1, "jobs": [{"job_id": "x" * 64, "state": "BOGUS"}]},
+        ]
+        for document in bad_documents:
+            with self.subTest(document=str(document)[:48]):
+                _current, revision = self.store.read_document("remote-jobs")
+                self.store.write_document("remote-jobs", document, expected_sha=revision)
+                with self.assertRaisesRegex(JobQueueError, "malformed"):
+                    self.coordinator.get_job("x" * 64)
 
     def test_declared_but_unimplemented_adapters_fail_closed(self):
         manifest = JobManifest(

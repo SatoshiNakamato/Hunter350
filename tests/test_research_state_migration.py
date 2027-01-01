@@ -7,14 +7,21 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
+from hunter350.remote_job_coordinator import RemoteJobCoordinator
 from hunter350.research_state_migration import (
     MANIFEST_DOCUMENT,
     StateMigrationError,
+    collect_unreferenced_objects,
+    referenced_object_ids,
     restore_staged_snapshot,
     stage_local_state_snapshot,
     verify_staged_snapshot,
 )
-from hunter350.state_repository import GitHubEncryptedStateStore
+from hunter350.state_repository import (
+    GitHubEncryptedStateStore,
+    StateRepositoryError,
+)
+from tests.test_remote_job_coordinator import _manifest
 from tests.test_state_repository import FakeGitHub
 
 
@@ -119,6 +126,133 @@ class ResearchStateMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(StateMigrationError, "unavailable"):
             stage_local_state_snapshot(
                 self.root / "missing.json", None, store=self.store)
+
+    def test_high_water_marks_recorded_and_tamper_detected(self):
+        stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        manifest, revision = self.store.read_document(MANIFEST_DOCUMENT)
+        for source in manifest["latest"]["sources"]:
+            self.assertEqual(source["high_water"]["sha256"], source["sha256"])
+            self.assertEqual(source["high_water"]["bytes"], source["bytes"])
+        knowledge = next(s for s in manifest["latest"]["sources"]
+                         if s["kind"] == "knowledge-ledger")
+        self.assertEqual(knowledge["high_water"]["sqlite"]["tables"], {"findings": 2})
+        manifest["latest"]["sources"][0]["high_water"]["bytes"] += 1
+        self.store.write_document(MANIFEST_DOCUMENT, manifest, expected_sha=revision)
+        with self.assertRaisesRegex(StateMigrationError, "high-water|parity"):
+            verify_staged_snapshot(store=self.store)
+
+    def test_interrupted_chunk_upload_keeps_previous_latest(self):
+        first = stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        self.research.write_bytes(json.dumps({"state": "live-v2", "n": 2}).encode())
+        original_put = self.store.put_object
+        calls = {"count": 0}
+
+        def flaky_put(payload):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise StateRepositoryError("injected upload failure")
+            return original_put(payload)
+
+        self.store.put_object = flaky_put
+        try:
+            with self.assertRaises(StateMigrationError):
+                stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        finally:
+            self.store.put_object = original_put
+        parity = verify_staged_snapshot(store=self.store)
+        self.assertEqual(parity["snapshot_digest"], first["snapshot_digest"])
+        restaged = stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        self.assertEqual(restaged["status"], "STAGED")
+        self.assertNotEqual(restaged["snapshot_digest"], first["snapshot_digest"])
+        self.assertEqual(verify_staged_snapshot(store=self.store)["status"], "VERIFIED")
+
+    def test_interrupted_manifest_commit_orphans_collected_then_restage(self):
+        first = stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        v2_bytes = json.dumps({"state": "live-v2", "n": 2}).encode()
+        self.research.write_bytes(v2_bytes)
+        original_write = self.store.write_document
+        state = {"injected": False}
+
+        def flaky_write(name, document, *, expected_sha=None):
+            if name == MANIFEST_DOCUMENT and not state["injected"]:
+                state["injected"] = True
+                raise StateRepositoryError("injected commit failure")
+            return original_write(name, document, expected_sha=expected_sha)
+
+        self.store.write_document = flaky_write
+        try:
+            with self.assertRaises(StateMigrationError):
+                stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        finally:
+            self.store.write_document = original_write
+        self.assertEqual(verify_staged_snapshot(store=self.store)["snapshot_digest"],
+                         first["snapshot_digest"])
+        manifest, _rev = self.store.read_document(MANIFEST_DOCUMENT)
+        v1_chunks = {chunk["object_id"]
+                     for source in manifest["latest"]["sources"]
+                     for chunk in source["chunks"]}
+        report = collect_unreferenced_objects(self.store)
+        self.assertTrue(report["candidates"])
+        self.assertTrue(v1_chunks.isdisjoint(report["candidates"]))
+        self.assertEqual(sorted(self.store.list_objects()),
+                         sorted(v1_chunks | set(report["candidates"])))
+        collect_unreferenced_objects(self.store, dry_run=False)
+        self.assertEqual(set(self.store.list_objects()), v1_chunks)
+        self.assertEqual(verify_staged_snapshot(store=self.store)["snapshot_digest"],
+                         first["snapshot_digest"])
+        restaged = stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        self.assertEqual(restaged["status"], "STAGED")
+        destination = self.root / "restored-v2.json"
+        restore_staged_snapshot(destination, None, store=self.store)
+        self.assertEqual(destination.read_bytes(), v2_bytes)
+
+    def test_failed_restore_leaves_no_partial_destination(self):
+        stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        self.assertEqual(verify_staged_snapshot(store=self.store)["status"], "VERIFIED")
+        original_get = self.store.get_object
+        armed = {"on": True}
+
+        def flaky_get(object_id):
+            if armed["on"]:
+                raise StateRepositoryError("injected read failure")
+            return original_get(object_id)
+
+        self.store.get_object = flaky_get
+        destination = self.root / "restore-fail" / "research.json"
+        try:
+            with self.assertRaises(StateMigrationError):
+                restore_staged_snapshot(destination, self.root / "restore-fail" / "k.sqlite3",
+                                        store=self.store)
+        finally:
+            self.store.get_object = original_get
+        self.assertFalse(destination.exists())
+        self.assertEqual(list(self.root.rglob("h350-restore-*")), [])
+
+    def test_garbage_collection_preserves_all_live_references(self):
+        stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        snapshot_info = self.store.save(b"snapshot-state")
+        coordinator = RemoteJobCoordinator(self.store)
+        manifest = _manifest("gc-job")
+        coordinator.enqueue(manifest)
+        claimed = coordinator.claim_next("owner", now=1000)
+        result_id = self.store.put_object(b"verified-result")
+        coordinator.mark_dispatched(manifest.job_id, "owner",
+                                    claimed["fencing_token"], run_ref="radio-gc", now=1000)
+        coordinator.finish(manifest.job_id, "owner", claimed["fencing_token"],
+                           result_object_id=result_id, now=1000)
+        orphan = self.store.put_object(b"orphan-chunk")
+        refs = referenced_object_ids(self.store)
+        self.assertIn(snapshot_info.object_id, refs)
+        committed = coordinator.get_job(manifest.job_id)
+        self.assertIn(committed["manifest_object_id"], refs)
+        self.assertIn(result_id, refs)
+        report = collect_unreferenced_objects(self.store)
+        self.assertEqual(report["candidates"], [orphan])
+        collect_unreferenced_objects(self.store, dry_run=False)
+        self.assertNotIn(orphan, self.store.list_objects())
+        self.assertEqual(verify_staged_snapshot(store=self.store)["status"], "VERIFIED")
+        self.assertEqual(coordinator.get_job(manifest.job_id)["state"], "COMMITTED")
+        self.assertEqual(self.store.load()[0], b"snapshot-state")
 
     def test_staged_bytes_are_encrypted_at_rest(self):
         stage_local_state_snapshot(self.research, self.knowledge, store=self.store)

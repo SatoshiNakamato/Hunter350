@@ -1321,6 +1321,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
             from .remote_job_service import (
                 adopt_dispatched_nuclei,
                 coordinator_from_env,
+                expire_stale_jobs,
                 nuclei_manifest,
                 record_nuclei_dispatch,
                 record_nuclei_failure,
@@ -1337,6 +1338,10 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
             print(f"Remote job coordinator disabled this cycle ({type(exc).__name__}).", flush=True)
             coordinator = None
             coord_manifest = None
+        if coordinator is not None:
+            # Lifecycle maintenance: reclaim expired leases/deadlines so a
+            # crashed worker's job cannot squat the single slot forever.
+            expire_stale_jobs(coordinator)
         if coordinator is not None and coord_manifest is not None and not pending_id:
             adopted_id, adopted_epoch = adopt_dispatched_nuclei(
                 coordinator, coord_manifest)
@@ -1391,6 +1396,13 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                     "processed_endpoints": 0, "next_offset": start_offset,
                     "cycle_complete": False, "coverage_complete": False,
                 }
+            if coordinator is not None and coord_manifest is not None:
+                # Reconcile: if the dispatch-time coordinator record failed
+                # transiently, record it now from the authoritative cursor
+                # pending_id. No-op when the row is already DISPATCHED with
+                # this run_ref; fail-soft on any conflict.
+                record_nuclei_dispatch(
+                    coordinator, coord_manifest, pending_id)
             try:
                 remote = poll_nuclei_job(pending_id)
             except HeavyExecutorError as exc:

@@ -32,12 +32,25 @@ class FakeGitHub:
             return 404, b"{}"
         path = url.split("/contents/", 1)[1].split("?", 1)[0]
         if method == "GET":
+            if path == "state/objects":
+                listing = [
+                    {"name": stored_path.split("/", 2)[2], "sha": stored_sha}
+                    for stored_path, (_content, stored_sha) in sorted(self.files.items())
+                    if stored_path.startswith("state/objects/")
+                ]
+                return 200, json.dumps(listing).encode()
             if path not in self.files:
                 return 404, b"{}"
             content, sha = self.files[path]
             response = {"content": base64.b64encode(content).decode(), "sha": sha}
             return 200, json.dumps(response).encode()
         payload = json.loads(body)
+        if method == "DELETE":
+            old = self.files.get(path)
+            if not old or payload.get("sha") != old[1]:
+                return 409, b"{}"
+            del self.files[path]
+            return 200, json.dumps({"commit": {"sha": "deleted"}}).encode()
         old = self.files.get(path)
         if path.startswith("state/objects/") and old:
             return 422, b"{}"
@@ -55,10 +68,11 @@ class FakeGitHub:
 class EncryptedStateRepositoryTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeGitHub()
+        self._key = Fernet.generate_key().decode()
         self.store = GitHubEncryptedStateStore(
             repository="owner/private-state",
             token="test-token",
-            encryption_key=Fernet.generate_key().decode(),
+            encryption_key=self._key,
             transport=self.fake,
         )
 
@@ -396,6 +410,82 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                     self.store.read_document(name)
         with self.assertRaisesRegex(StateRepositoryError, "size limit"):
             self.store.write_document("remote-jobs", {"blob": "x" * (256 * 1024)})
+
+    def test_save_retries_once_on_concurrent_manifest_advance(self):
+        self.assertEqual(self.store.save(b"first").generation, 1)
+        fake = self.fake
+
+        class ConcurrentAdvanceTransport:
+            """On the first manifest PUT, a rival writer advances the
+            generation first, forcing the in-flight save into a CAS
+            conflict that bounded retry must absorb."""
+
+            def __init__(self):
+                self.done = False
+                self.rival = None
+
+            def __call__(self, method, url, headers, body):
+                if not self.done and method == "PUT" \
+                        and "/contents/state/manifest.json" in url:
+                    self.done = True
+                    self.rival.save(b"rival-state")
+                return fake(method, url, headers, body)
+
+        transport = ConcurrentAdvanceTransport()
+        transport.rival = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self._key, transport=transport)
+        self.store._transport = transport
+        info = self.store.save(b"second")
+        self.assertTrue(transport.done)
+        self.assertEqual(info.generation, 3)
+        restored, loaded = self.store.load()
+        self.assertEqual((restored, loaded.generation), (b"second", 3))
+
+    def test_list_objects_empty_and_populated(self):
+        self.assertEqual(self.store.list_objects(), [])
+        info = self.store.save(b"listed-state")
+        orphan = self.store.put_object(b"orphan-chunk")
+        self.assertEqual(sorted(self.store.list_objects()),
+                         sorted([info.object_id, orphan]))
+
+    def test_garbage_collect_dry_run_then_real(self):
+        info = self.store.save(b"referenced-state")
+        orphan = self.store.put_object(b"orphan-chunk")
+        report = self.store.garbage_collect({info.object_id})
+        self.assertEqual(report["candidates"], [orphan])
+        self.assertEqual(report["deleted"], [])
+        self.assertEqual(sorted(self.store.list_objects()),
+                         sorted([info.object_id, orphan]))
+        report = self.store.garbage_collect({info.object_id}, dry_run=False)
+        self.assertEqual(report["deleted"], [orphan])
+        self.assertEqual(self.store.list_objects(), [info.object_id])
+        self.assertEqual(self.store.load()[0], b"referenced-state")
+
+    def test_garbage_collect_listing_failure_deletes_nothing(self):
+        info = self.store.save(b"referenced-state")
+        orphan = self.store.put_object(b"orphan-chunk")
+        fake = self.fake
+
+        def failing_listing(method, url, headers, body):
+            # Directory listing only: object GETs use .../objects/<id>.fernet
+            if method == "GET" and "/contents/state/objects?" in url:
+                return 500, b"{}"
+            return fake(method, url, headers, body)
+
+        self.store._transport = failing_listing
+        with self.assertRaisesRegex(StateRepositoryError, "HTTP 500"):
+            self.store.garbage_collect({info.object_id}, dry_run=False)
+        self.store._transport = fake
+        self.assertEqual(sorted(self.store.list_objects()),
+                         sorted([info.object_id, orphan]))
+
+    def test_delete_object_missing_is_noop_and_invalid_id_rejected(self):
+        self.store.delete_object("b" * 64)
+        with self.assertRaisesRegex(StateRepositoryError, "Invalid"):
+            self.store.delete_object("../escape")
+        with self.assertRaisesRegex(StateRepositoryError, "Invalid"):
+            self.store.garbage_collect({"not-an-id"})
 
 
 if __name__ == "__main__":

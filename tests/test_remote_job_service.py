@@ -1,5 +1,7 @@
 """Coordinator mirror integration: adoption, recording, fail-soft behavior."""
+import io
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from cryptography.fernet import Fernet
@@ -115,6 +117,48 @@ class RemoteJobServiceTests(unittest.TestCase):
             self.coordinator, manifest, big)
         row = self.coordinator.find_by_idempotency_key(manifest.idempotency_key)
         self.assertNotEqual(row["state"], "COMMITTED")
+
+    def test_expire_stale_jobs_reclaims_expired_lease(self):
+        manifest = _manifest()
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner", lease_seconds=30)
+        self.assertEqual(claimed["state"], "LEASED")
+        document, revision = self.store.read_document("remote-jobs")
+        document["jobs"][0]["lease_until"] = 1
+        self.store.write_document("remote-jobs", document, expected_sha=revision)
+        remote_job_service.expire_stale_jobs(self.coordinator)
+        row = self.coordinator.get_job(manifest.job_id)
+        self.assertEqual(row["state"], "PENDING")
+        self.assertEqual(row["lease_owner"], "")
+
+    def test_expire_stale_jobs_fail_soft_on_broken_coordinator(self):
+        broken = mock.Mock()
+        broken.expire_stale.side_effect = RuntimeError("boom")
+        remote_job_service.expire_stale_jobs(broken)
+        remote_job_service.expire_stale_jobs(None)
+
+    def test_record_dispatch_self_heals_preexisting_pending_row(self):
+        # Poll-time reconciliation path: dispatch-time record failed after
+        # enqueue, leaving a PENDING row; recording from the authoritative
+        # cursor pending_id now must claim and mark it DISPATCHED.
+        manifest = _manifest()
+        self.coordinator.enqueue(manifest)
+        remote_job_service.record_nuclei_dispatch(
+            self.coordinator, manifest, "request-777")
+        row = self.coordinator.find_by_idempotency_key(manifest.idempotency_key)
+        self.assertEqual(row["state"], "DISPATCHED")
+        self.assertEqual(row["run_ref"], "request-777")
+
+    def test_fail_soft_output_names_type_not_message(self):
+        manifest = _manifest()
+        broken = mock.Mock()
+        broken.find_by_idempotency_key.side_effect = RuntimeError("boom-secret-detail")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            remote_job_service.record_nuclei_dispatch(broken, manifest, "request-123")
+        text = output.getvalue()
+        self.assertIn("RuntimeError", text)
+        self.assertNotIn("boom-secret-detail", text)
 
     def test_legacy_cursor_without_dispatch_epoch_never_deadline_expires(self):
         self.assertFalse(_remote_nuclei_deadline_expired({}, now=10 ** 12))

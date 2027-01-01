@@ -298,10 +298,92 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Decrypted state object integrity check failed.")
         return plaintext
 
+    def list_objects(self) -> list[str]:
+        """List immutable object ids present in the state repository."""
+        self._ensure_private_repository()
+        result = self._request("GET", "state/objects?ref=" + self.branch)
+        if result is None:
+            return []
+        if not isinstance(result, list):
+            raise StateRepositoryError("State object listing is invalid.")
+        object_ids = []
+        for row in result:
+            if not isinstance(row, dict):
+                raise StateRepositoryError("State object listing is invalid.")
+            match = re.fullmatch(r"([0-9a-f]{64})\.fernet", str(row.get("name") or ""))
+            if match is None:
+                raise StateRepositoryError("State object listing is invalid.")
+            object_ids.append(match.group(1))
+        return object_ids
+
+    def delete_object(self, object_id: str) -> None:
+        """Delete one immutable object by id; a missing object is a no-op."""
+        if not isinstance(object_id, str) or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+            raise StateRepositoryError("Invalid encrypted state object identifier.")
+        self._ensure_private_repository()
+        path = "state/objects/" + object_id + ".fernet"
+        current = self._read_file(path)
+        if current is None:
+            return
+        payload = {
+            "message": "Remove unreferenced encrypted state object " + object_id[:16],
+            "sha": current[1],
+            "branch": self.branch,
+        }
+        self._request("DELETE", path, payload)
+
+    def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:
+        """Delete objects not in ``referenced_ids`` (dry-run by default).
+
+        Fails closed: any listing or validation error aborts before
+        anything is deleted. Callers must supply every live reference
+        (snapshot manifest, coordinator documents, migration manifests);
+        this method never deletes a referenced object. A CAS conflict
+        during an individual delete (concurrent rewrite) keeps that
+        object rather than failing the whole collection.
+        """
+        referenced = set()
+        for object_id in referenced_ids:
+            if not isinstance(object_id, str) \
+                    or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+                raise StateRepositoryError("Invalid referenced state object identifier.")
+            referenced.add(object_id)
+        listed = self.list_objects()
+        candidates = sorted(set(listed) - referenced)
+        deleted = []
+        if not dry_run:
+            for object_id in candidates:
+                try:
+                    self.delete_object(object_id)
+                    deleted.append(object_id)
+                except StateConflictError:
+                    continue
+        return {
+            "dry_run": bool(dry_run),
+            "candidates": candidates,
+            "deleted": deleted,
+            "kept": sorted(set(listed) & referenced),
+        }
+
     def save(self, snapshot: bytes) -> SnapshotInfo:
-        """Encrypt and publish an immutable object, then advance the manifest."""
+        """Encrypt and publish an immutable object, then advance the manifest.
+
+        Manifest compare-and-swap conflicts (a concurrent writer advanced
+        the generation first) are retried a bounded number of times with a
+        freshly authenticated manifest; authentication or integrity
+        failures are never retried.
+        """
         if not isinstance(snapshot, bytes) or not snapshot:
             raise ValueError("Snapshot must be non-empty bytes.")
+        for attempt in range(3):
+            try:
+                return self._save_attempt(snapshot)
+            except StateConflictError:
+                if attempt == 2:
+                    raise
+        raise StateRepositoryError("State manifest changed repeatedly during save.")
+
+    def _save_attempt(self, snapshot: bytes) -> SnapshotInfo:
         if len(snapshot) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds the configured size limit.")
         self._ensure_private_repository()

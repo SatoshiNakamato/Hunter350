@@ -150,6 +150,16 @@ def record_nuclei_result(coordinator: RemoteJobCoordinator | None,
         _soft_failure("result record", exc)
 
 
+def expire_stale_jobs(coordinator: RemoteJobCoordinator | None) -> None:
+    """Reclaim expired leases/deadlines in the durable queue (best-effort)."""
+    if coordinator is None:
+        return
+    try:
+        coordinator.expire_stale()
+    except Exception as exc:  # noqa: BLE001 - mirror layer stays fail-soft
+        _soft_failure("lease expiry", exc)
+
+
 def record_nuclei_failure(coordinator: RemoteJobCoordinator | None,
                           manifest: JobManifest, *,
                           delay_seconds: int = 300) -> None:
