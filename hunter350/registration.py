@@ -655,6 +655,33 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     vault_a, vault_b = load_program_bearer_tokens(handle)
     if vault_a and vault_b:
         return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
+    # OAuth-only accounts: operator-enrolled SSO sessions satisfy account
+    # readiness with no username/password registration anywhere in the flow.
+    # Never fall through to creating password accounts for enrolled slots:
+    # unverified SSO sessions block provisioning instead of being replaced.
+    try:
+        from .account_access import ensure_sso_sessions_verified
+        from .account_vault import AccountVault as _SsoStatusVault
+
+        _sso_status = _SsoStatusVault().session_status(handle)
+        _sso_present = isinstance(_sso_status, dict) and any(
+            isinstance(_sso_status.get(label), dict)
+            and _sso_status[label].get("present")
+            for label in ("A", "B")
+        )
+    except Exception:  # noqa: BLE001 - vault unavailable; existing gates below decide fail-closed
+        _sso_present = False
+    if _sso_present:
+        if ensure_sso_sessions_verified(handle):
+            return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0, "auth_mode": "SSO"}
+        return {
+            "status": "BLOCKED_SSO_SESSION_NOT_VERIFIED", "created": 0, "auth_mode": "SSO",
+            "hint": (
+                "OAuth SSO session(s) enrolled but not server-verified (expired, invalid, "
+                "or identity unverified); sign in again via the provider, replace the "
+                "secret file, and restart. Password account creation is not attempted "
+                "for SSO-enrolled accounts."),
+        }
     operator_auth = operator_authorization()
     if not _registration_opted_in(env_handle):
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
