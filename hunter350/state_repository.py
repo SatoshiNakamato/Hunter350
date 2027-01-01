@@ -7,9 +7,11 @@ import http.client
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.request import HTTPRedirectHandler
@@ -25,6 +27,21 @@ _MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
 _MAX_DOCUMENT_BYTES = 256 * 1024
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# Destructive garbage collection runs under a store-wide quiescence lock
+# (the encrypted ``gc-lock`` document). While it is held, every writer
+# that could publish a new object reference — document commits and the
+# snapshot manifest advance — defers with StateConflictError, so the
+# candidate set GC computed cannot gain references underneath it. A
+# second reference scan alone would NOT close this race (a writer can
+# always commit between the scan and the delete); the lock makes
+# publication impossible during collection instead. ``put_object``
+# needs no guard: an uploaded object is unreferenced until a manifest
+# commit names it, and blocked commits retry their upload idempotently.
+# The lock expires (TTL) so a crashed collector cannot wedge the store;
+# long collections renew it.
+_GC_LOCK_DOCUMENT = "gc-lock"
+_GC_LOCK_TTL_SECONDS = 900
+_GC_LOCK_RENEW_BEFORE_SECONDS = 180
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -332,6 +349,84 @@ class GitHubEncryptedStateStore:
         }
         self._request("DELETE", path, payload)
 
+
+    # -- GC quiescence lock -------------------------------------------------
+
+    def _read_gc_lock(self):
+        """Read the GC lock document; malformed state fails closed."""
+        document, revision = self.read_document(_GC_LOCK_DOCUMENT)
+        if document is None:
+            return None, None
+        owner = document.get("owner")
+        expires = document.get("expires_epoch")
+        if not isinstance(owner, str) \
+                or isinstance(expires, bool) \
+                or not isinstance(expires, (int, float)):
+            raise StateRepositoryError(
+                "Garbage-collection lock document is malformed.")
+        return document, revision
+
+    def _assert_writers_may_publish(self) -> None:
+        """Refuse reference publication while destructive GC holds the lock.
+
+        Raises StateConflictError (bounded-retryable by CAS loops,
+        fail-soft at mirror layers) when another owner holds an
+        unexpired GC lock, or when the lock state cannot be read —
+        publication is never allowed on uncertainty.
+        """
+        try:
+            document, _revision = self._read_gc_lock()
+        except StateRepositoryError as exc:
+            raise StateConflictError(
+                "Garbage-collection quiescence state is unreadable; "
+                "publication deferred.") from exc
+        if document is not None and document.get("owner") \
+                and float(document["expires_epoch"]) > time.time():
+            raise StateConflictError(
+                "Garbage collection in progress; reference publication "
+                "deferred until it completes.")
+
+    def _acquire_gc_lock(self):
+        """CAS-acquire the quiescence lock; fail closed if already held."""
+        owner = uuid.uuid4().hex
+        for _attempt in range(3):
+            document, revision = self._read_gc_lock()
+            expires = time.time() + _GC_LOCK_TTL_SECONDS
+            if document is not None and document.get("owner") \
+                    and float(document["expires_epoch"]) > time.time():
+                raise StateRepositoryError(
+                    "Garbage collection is already in progress in this "
+                    "state repository; refusing concurrent collection.")
+            try:
+                new_revision = self.write_document(
+                    _GC_LOCK_DOCUMENT,
+                    {"owner": owner, "expires_epoch": expires},
+                    expected_sha=revision)
+                return owner, new_revision, expires
+            except StateConflictError:
+                continue
+        raise StateRepositoryError(
+            "Garbage-collection lock changed repeatedly; collection deferred.")
+
+    def _release_gc_lock(self, owner: str, revision: str | None) -> None:
+        """Tombstone the lock (best-effort; TTL expiry is the backstop)."""
+        try:
+            self.write_document(
+                _GC_LOCK_DOCUMENT, {"owner": "", "expires_epoch": 0},
+                expected_sha=revision)
+        except Exception:  # noqa: BLE001 - expiry guarantees eventual release
+            pass
+
+    def _renew_gc_lock(self, owner: str, revision: str | None, expires: float):
+        if expires - time.time() >= _GC_LOCK_RENEW_BEFORE_SECONDS:
+            return revision, expires
+        new_expires = time.time() + _GC_LOCK_TTL_SECONDS
+        new_revision = self.write_document(
+            _GC_LOCK_DOCUMENT,
+            {"owner": owner, "expires_epoch": new_expires},
+            expected_sha=revision)
+        return new_revision, new_expires
+
     def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:
         """Delete objects not in ``referenced_ids`` (dry-run by default).
 
@@ -341,6 +436,16 @@ class GitHubEncryptedStateStore:
         this method never deletes a referenced object. A CAS conflict
         during an individual delete (concurrent rewrite) keeps that
         object rather than failing the whole collection.
+
+        Destructive runs first acquire the store-wide GC quiescence
+        lock: document commits and snapshot-manifest advances refuse
+        to publish new references while it is held, closing the
+        list-then-delete race an extra scan alone cannot close.
+        Writers defer (StateConflictError) and resume after release;
+        the lock expires after its TTL if a collector crashes.
+        Operationally, run destructive GC with the worker stopped —
+        quiescence makes concurrent writers fail soft, not corrupt.
+        Dry runs need no lock and publish nothing.
         """
         referenced = set()
         for object_id in referenced_ids:
@@ -348,22 +453,39 @@ class GitHubEncryptedStateStore:
                     or not re.fullmatch(r"[0-9a-f]{64}", object_id):
                 raise StateRepositoryError("Invalid referenced state object identifier.")
             referenced.add(object_id)
-        listed = self.list_objects()
-        candidates = sorted(set(listed) - referenced)
-        deleted = []
-        if not dry_run:
+        if dry_run:
+            listed = self.list_objects()
+            return {
+                "dry_run": True,
+                "candidates": sorted(set(listed) - referenced),
+                "deleted": [],
+                "kept": sorted(set(listed) & referenced),
+            }
+        # Destructive collection requires quiescence: while the lock is
+        # held, no writer can publish a new reference (see
+        # _assert_writers_may_publish), so candidates computed from the
+        # listing cannot become referenced before deletion. Acquisition
+        # or lock-state failures raise before anything is listed/deleted.
+        owner, revision, expires = self._acquire_gc_lock()
+        try:
+            listed = self.list_objects()
+            candidates = sorted(set(listed) - referenced)
+            deleted = []
             for object_id in candidates:
+                revision, expires = self._renew_gc_lock(owner, revision, expires)
                 try:
                     self.delete_object(object_id)
                     deleted.append(object_id)
                 except StateConflictError:
                     continue
-        return {
-            "dry_run": bool(dry_run),
-            "candidates": candidates,
-            "deleted": deleted,
-            "kept": sorted(set(listed) & referenced),
-        }
+            return {
+                "dry_run": False,
+                "candidates": candidates,
+                "deleted": deleted,
+                "kept": sorted(set(listed) & referenced),
+            }
+        finally:
+            self._release_gc_lock(owner, revision)
 
     def save(self, snapshot: bytes) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest.
@@ -421,6 +543,9 @@ class GitHubEncryptedStateStore:
         }
         if previous_sha:
             payload["sha"] = previous_sha
+        # Publishing the manifest is what makes the new object
+        # referenced; never do it under an active GC quiescence lock.
+        self._assert_writers_may_publish()
         self._request("PUT", self._manifest_path, payload)
         return SnapshotInfo(digest, digest, len(snapshot), generation + 1)
 
@@ -490,6 +615,8 @@ class GitHubEncryptedStateStore:
         if not raw or len(raw) > _MAX_DOCUMENT_BYTES:
             raise StateRepositoryError("Encrypted state document exceeds its size limit.")
         self._ensure_private_repository()
+        if name != _GC_LOCK_DOCUMENT:
+            self._assert_writers_may_publish()
         ciphertext = self._fernet.encrypt(raw)
         payload = {
             "message": "Write encrypted state document " + name,

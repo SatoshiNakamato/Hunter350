@@ -10,6 +10,7 @@ from unittest import mock
 from cryptography.fernet import Fernet
 
 from hunter350 import research_state_sync
+from hunter350.research_knowledge import KnowledgeStoreError
 from hunter350.research_memory import ResearchMemory
 from hunter350.research_state_migration import (
     KNOWLEDGE_MANIFEST_DOCUMENT,
@@ -423,6 +424,84 @@ class KnowledgeSnapshotSyncTests(unittest.TestCase):
                 document, _rev = store.read_document(KNOWLEDGE_MANIFEST_DOCUMENT)
                 self.assertIsNone(document)
                 self.assertTrue(os.path.isfile(knowledge_path))
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+
+    @staticmethod
+    def _validation_results():
+        return [
+            {"url": "https://example.com/search", "class": "sql_injection",
+             "check": "SQL_SYNTAX_ERROR_CANARY", "status": "ERROR_SIGNAL_ONLY",
+             "proof_status": "NOT_PROVEN", "database_error_signal": True},
+            {"url": "https://example.com/profile", "class": "idor",
+             "check": "approved-fixture", "status": "FIXTURE_PROVEN",
+             "proof_status": "FIXTURE_PROVEN", "fixture_only": True},
+        ]
+
+    def test_snapshot_includes_batch_recorded_by_validation_outcomes(self):
+        # F1 ordering: record_validation_outcomes queues to the spool,
+        # saves, then drains. The snapshot published inside save() must
+        # already include the just-queued batch (drain-before-stage).
+        with tempfile.TemporaryDirectory() as directory:
+            research_path, knowledge_path, store = self._build(directory)
+            patches = self._patches(knowledge_path)
+            for patch in patches:
+                patch.start()
+            try:
+                memory = ResearchMemory(research_path)
+                memory._remote_state_store = store
+                memory.record_validation_outcomes(
+                    "program-a", self._validation_results())
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+            parity = verify_staged_snapshot(
+                store=store, manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
+            self.assertEqual(parity["status"], "VERIFIED")
+            restored = os.path.join(directory, "restored", "knowledge.sqlite3")
+            os.makedirs(os.path.dirname(restored))
+            restore_staged_snapshot(
+                None, restored, store=store,
+                manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
+            conn = sqlite3.connect(restored)
+            programs = [row[0] for row in conn.execute(
+                "SELECT DISTINCT program FROM test_ledger ORDER BY program")]
+            conn.close()
+            self.assertEqual(programs, ["program-a"])
+
+    def test_snapshot_skipped_while_spool_backlog_unpublished(self):
+        # F1 deferred case: if spool replay fails, no snapshot may be
+        # published as if current; spool files and the durable local
+        # save are preserved, and a later cadence publishes correctly.
+        with tempfile.TemporaryDirectory() as directory:
+            research_path, knowledge_path, store = self._build(directory)
+            patches = self._patches(knowledge_path)
+            for patch in patches:
+                patch.start()
+            try:
+                memory = ResearchMemory(research_path)
+                memory._remote_state_store = store
+                with mock.patch(
+                    "hunter350.research_knowledge.KnowledgeStore.record_events",
+                    side_effect=KnowledgeStoreError("injected drain failure"),
+                ):
+                    memory.record_validation_outcomes(
+                        "program-a", self._validation_results())
+                document, _rev = store.read_document(KNOWLEDGE_MANIFEST_DOCUMENT)
+                self.assertIsNone(document)
+                self.assertTrue(os.path.isfile(research_path))
+                self.assertTrue(any(memory._pending_knowledge_files()))
+                # Recovery: drain succeeds; next cadence publishes a
+                # snapshot containing the batch.
+                with mock.patch(
+                    "hunter350.research_memory._KNOWLEDGE_SYNC_LAST_MONOTONIC", 0.0
+                ):
+                    memory.save()
+                parity = verify_staged_snapshot(
+                    store=store, manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
+                self.assertEqual(parity["status"], "VERIFIED")
+                self.assertFalse(any(memory._pending_knowledge_files()))
             finally:
                 for patch in reversed(patches):
                     patch.stop()

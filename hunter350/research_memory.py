@@ -632,6 +632,21 @@ class ResearchMemory:
             knowledge_path = default_database_path()
             if not knowledge_path.is_file():
                 return
+            # Ordering guarantee: a published snapshot must never appear
+            # current while a durable spool backlog is unpublished. The
+            # primary recording path queues events, saves, and only then
+            # drains the spool — so drain first (bounded, idempotent
+            # replay), and skip publication entirely if any backlog
+            # remains. Spool files are preserved for the next cadence.
+            synced, pending = self._sync_knowledge_spool()
+            if not synced or pending:
+                print(
+                    "Encrypted knowledge snapshot deferred: validation spool "
+                    f"backlog unpublished (pending={pending}); local state "
+                    "remains safe.",
+                    flush=True,
+                )
+                return
             stage_local_state_snapshot(
                 None, knowledge_path, store=store,
                 manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
