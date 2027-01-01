@@ -160,6 +160,20 @@ class RemoteJobServiceTests(unittest.TestCase):
         self.assertIn("RuntimeError", text)
         self.assertNotIn("boom-secret-detail", text)
 
+    def test_compact_coordinator_queue_bounds_terminal_history(self):
+        manifest = _manifest()
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000)
+        self.coordinator.finish(manifest.job_id, "owner-a",
+                                claimed["fencing_token"],
+                                result_object_id="a" * 64, now=1000)
+        remote_job_service.compact_coordinator_queue(self.coordinator)
+        self.assertIsNotNone(self.coordinator.get_job(manifest.job_id))
+        broken = mock.Mock()
+        broken.compact_queue.side_effect = RuntimeError("boom")
+        remote_job_service.compact_coordinator_queue(broken)
+        remote_job_service.compact_coordinator_queue(None)
+
     def test_legacy_cursor_without_dispatch_epoch_never_deadline_expires(self):
         self.assertFalse(_remote_nuclei_deadline_expired({}, now=10 ** 12))
         self.assertTrue(_remote_nuclei_deadline_expired(

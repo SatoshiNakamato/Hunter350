@@ -69,6 +69,8 @@ jobs:
                 tests.test_job_protocol \
                 tests.test_remote_job_coordinator \
                 tests.test_remote_job_service \
-                tests.test_research_state_migration
+                tests.test_research_state_migration \
+                tests.test_safe_http \
+                tests.test_transport_diagnostics
               python -c "import hunter350.worker; print(1)"
             '

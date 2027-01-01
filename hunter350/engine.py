@@ -85,7 +85,7 @@ def probe_cors(url: str, timeout: int = 8, authorization_check=None) -> dict:
         "Access-Control-Request-Headers": "content-type",
     })
     try:
-        opener = safe_https_opener(url, _NoRedirect())
+        opener = safe_https_opener(url, _NoRedirect(), operation="discovery_cors")
         with opener.open(request, timeout=timeout) as response:
             headers, status = response.headers, response.status
     except HTTPError as exc:
@@ -139,7 +139,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
     })
     started = time.monotonic()
     try:
-        opener = safe_https_opener(url, _NoRedirect())
+        opener = safe_https_opener(url, _NoRedirect(), operation="discovery_observe")
         with opener.open(request, timeout=timeout) as response:
             status, headers = response.status, response.headers
     except HTTPError as exc:

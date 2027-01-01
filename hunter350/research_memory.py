@@ -109,6 +109,7 @@ def _sanitize_failure_diagnostic(value: object) -> dict:
     return sanitized
 _REMOTE_SYNC_LAST_MONOTONIC = 0.0
 _REMOTE_SYNC_LAST_DIGEST = ""
+_KNOWLEDGE_SYNC_LAST_MONOTONIC = 0.0
 _RUN_DETAIL_DROP_KEYS = {
     "chain_validation_plans", "approved_fixture_validation", "tasks", "task_hypotheses",
     "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
@@ -369,6 +370,14 @@ def _prune_stale_research_temp_files(
     return removed
 
 
+def _state_sync_interval_seconds() -> int:
+    try:
+        interval = int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))
+    except (TypeError, ValueError):
+        interval = 900
+    return max(60, min(3600, interval))
+
+
 class ResearchMemory:
     def __init__(self, path: str | None = None):
         self._state_lock = threading.RLock()
@@ -511,11 +520,7 @@ class ResearchMemory:
         import time
 
         now = time.monotonic()
-        try:
-            interval = int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))
-        except (TypeError, ValueError):
-            interval = 900
-        interval = max(60, min(3600, interval))
+        interval = _state_sync_interval_seconds()
         try:
             store = self._remote_store()
         except Exception as exc:  # noqa: BLE001 - policy decides whether backup failure is fatal
@@ -578,6 +583,64 @@ class ResearchMemory:
             _REMOTE_SYNC_LAST_MONOTONIC = now
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
+                f"({type(exc).__name__}).",
+                flush=True,
+            )
+
+    def _sync_knowledge_snapshot(self) -> None:
+        """Publish a parity-verified encrypted snapshot of the knowledge DB.
+
+        Best-effort dual-write, coalesced to the same cadence as the
+        research snapshot: staging streams a consistent SQLite backup
+        (backup API) as encrypted chunks and verifies integrity plus
+        per-table row counts by read-back before success is reported.
+        The local SQLite index remains authoritative; any failure
+        defers to the next cadence without interrupting local saves.
+        Knowledge sync never gates startup (unlike the required
+        research backup).
+        """
+        global _KNOWLEDGE_SYNC_LAST_MONOTONIC
+        import time
+
+        now = time.monotonic()
+        try:
+            store = self._remote_store()
+        except Exception as exc:  # noqa: BLE001 - knowledge sync is best-effort
+            _KNOWLEDGE_SYNC_LAST_MONOTONIC = now
+            print(
+                "Encrypted knowledge snapshot unavailable; local state remains safe "
+                f"({type(exc).__name__}).",
+                flush=True,
+            )
+            return
+        if store is None:
+            return
+        if (_KNOWLEDGE_SYNC_LAST_MONOTONIC
+                and now - _KNOWLEDGE_SYNC_LAST_MONOTONIC
+                < _state_sync_interval_seconds()):
+            return
+        _KNOWLEDGE_SYNC_LAST_MONOTONIC = now
+        try:
+            from .research_knowledge import default_database_path
+            from .research_state_migration import (
+                KNOWLEDGE_MANIFEST_DOCUMENT,
+                stage_local_state_snapshot,
+            )
+
+            knowledge_path = default_database_path()
+            if not knowledge_path.is_file():
+                return
+            stage_local_state_snapshot(
+                None, knowledge_path, store=store,
+                manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
+            print(
+                "Encrypted knowledge snapshot VERIFIED by remote read-back; "
+                "local SQLite remains authoritative.",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - defer; local persistence already succeeded
+            print(
+                "Encrypted knowledge snapshot deferred; local state remains safe "
                 f"({type(exc).__name__}).",
                 flush=True,
             )
@@ -869,6 +932,7 @@ class ResearchMemory:
             # or interrupt an already durable local save.
             if sync_remote:
                 self._sync_remote_snapshot(strict=False)
+                self._sync_knowledge_snapshot()
         finally:
             for temporary in (tmp, backup_tmp):
                 if temporary and os.path.exists(temporary):

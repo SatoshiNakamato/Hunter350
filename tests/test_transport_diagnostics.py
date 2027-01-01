@@ -9,10 +9,18 @@ from contextlib import redirect_stdout
 from urllib.error import HTTPError, URLError
 
 from hunter350.log_context import bind
-from hunter350.safe_http import transport_error_fields
+from hunter350.safe_http import (
+    _reset_http_diagnostic_aggregator,
+    transport_error_fields,
+)
 
 
 class TransportDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        _reset_http_diagnostic_aggregator()
+
+    def tearDown(self):
+        _reset_http_diagnostic_aggregator()
     def test_classifies_dns_tls_timeout_connection_and_redirect(self):
         cases = [
             (URLError(socket.gaierror(socket.EAI_AGAIN, "Temporary DNS failure")), "dns"),
@@ -82,19 +90,25 @@ class TransportDiagnosticTests(unittest.TestCase):
 
         opener = _DiagnosticOpenerDirector()
         opener._open = lambda *_a, **_k: (_ for _ in ()).throw(
-            HTTPError("https://secret.invalid/x", 404, "Not Found", {}, io.BytesIO(b"{}"))
+            HTTPError("https://user:creds@secret.invalid/x?token=leakme",
+                      404, "Not Found", {}, io.BytesIO(b"{}"))
         )
         output = io.StringIO()
         with bind(deployment_revision="a" * 40, boot_id="boot-1",
                   cycle_id="boot-1:000001", program_handle="hcaptcha"), \
                 redirect_stdout(output), self.assertRaises(HTTPError):
-            opener.open("https://secret.invalid/x")
+            opener.open("https://user:creds@secret.invalid/x?token=leakme")
         line = output.getvalue()
         self.assertNotIn('"event":"transport_failure"', line)
         self.assertIn('"event":"http_error_response"', line)
         self.assertIn('"http_status":404', line)
         self.assertIn('"error_class":"http_response"', line)
-        self.assertNotIn("secret.invalid", line)
+        # Sanitized endpoint diagnostics carry the (public, in-scope) host
+        # but never userinfo, query values, or deeper path segments.
+        self.assertIn('"host":"secret.invalid"', line)
+        self.assertIn('"path_class":"x"', line)
+        self.assertNotIn("creds", line)
+        self.assertNotIn("leakme", line)
 
     def test_transport_event_has_cycle_correlation_without_sensitive_strings(self):
         from hunter350.safe_http import _DiagnosticOpenerDirector
@@ -108,12 +122,15 @@ class TransportDiagnosticTests(unittest.TestCase):
                 URLError(socket.gaierror(socket.EAI_NONAME, "secret.example"))
             )
             with self.assertRaises(URLError):
-                opener.open("https://secret.example/private?token=never-log")
+                opener.open("https://user:creds@secret.example/private?token=never-log")
         line = output.getvalue()
         self.assertIn('"error_class":"dns"', line)
         self.assertIn('"cycle_id":"boot-1:000001"', line)
         self.assertIn('"program_handle":"hcaptcha"', line)
-        self.assertNotIn("secret.example", line)
+        # The sanitized host is present; credentials and query values are not.
+        self.assertIn('"host":"secret.example"', line)
+        self.assertIn('"path_class":"private"', line)
+        self.assertNotIn("creds", line)
         self.assertNotIn("never-log", line)
 
 

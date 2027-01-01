@@ -245,6 +245,141 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
                 with self.assertRaisesRegex(JobQueueError, "malformed"):
                     self.coordinator.get_job("x" * 64)
 
+    @staticmethod
+    def _crafted_row(index: int, state: str, finished: float, *, lean: bool = False) -> dict:
+        if lean:
+            # Capacity tests need 500 rows under the 256 KiB document cap;
+            # compaction only reads state/finished/created/job_id.
+            return {
+                "job_id": hashlib.sha256(f"crafted-{index}".encode()).hexdigest(),
+                "state": state,
+                "finished_epoch": finished,
+                "created_epoch": finished,
+            }
+        return {
+            "job_id": hashlib.sha256(f"crafted-{index}".encode()).hexdigest(),
+            "idempotency_key": hashlib.sha256(f"crafted-key-{index}".encode()).hexdigest(),
+            "state": state,
+            "created_epoch": finished,
+            "finished_epoch": finished,
+            "lease_owner": "owner-a" if state in {"LEASED", "DISPATCHED"} else "",
+            "lease_until": 10**12 if state in {"LEASED", "DISPATCHED"} else 0,
+            "fencing_token": 3,
+            "manifest_object_id": "a" * 64,
+            "result_object_id": "b" * 64 if state == "COMMITTED" else "",
+            "attempt": 0,
+            "claim_attempts": 1,
+            "not_before_epoch": 0,
+            "dispatched_epoch": 0,
+            "deadline_epoch": 0,
+            "run_ref": "radio-crafted" if state == "DISPATCHED" else "",
+            "adapter": "nuclei.scan",
+            "program_handle": "wickr",
+            "timeout_seconds": 600,
+        }
+
+    def _craft_queue(self, rows: list[dict]) -> None:
+        _current, revision = self.store.read_document("remote-jobs")
+        self.store.write_document(
+            "remote-jobs",
+            {"schema_version": 1, "sequence": 41, "jobs": rows},
+            expected_sha=revision)
+
+    def test_compact_keeps_recent_terminal_and_all_active(self):
+        rows = [self._crafted_row(i, "COMMITTED", 100.0 * (i + 1)) for i in range(5)]
+        rows.append(self._crafted_row(5, "FAILED_FINAL", 250.0))
+        rows.append(self._crafted_row(6, "PENDING", 0.0))
+        rows.append(self._crafted_row(7, "LEASED", 0.0))
+        rows.append(self._crafted_row(8, "DISPATCHED", 0.0))
+        self._craft_queue(rows)
+        pruned = self.coordinator.compact_queue(max_terminal_jobs=3)
+        # Oldest terminal first: finished 100, 200, 250(FAILED_FINAL).
+        self.assertEqual({row["job_id"] for row in pruned},
+                         {rows[0]["job_id"], rows[1]["job_id"], rows[5]["job_id"]})
+        for kept in rows[2:5]:
+            self.assertEqual(self.coordinator.get_job(kept["job_id"])["state"], "COMMITTED")
+        for active in rows[6:]:
+            job = self.coordinator.get_job(active["job_id"])
+            self.assertEqual(job["state"], active["state"])
+        self.assertIsNone(self.coordinator.get_job(rows[0]["job_id"]))
+
+    def test_compact_frees_enqueue_at_capacity(self):
+        rows = [self._crafted_row(i, "COMMITTED", float(i), lean=True) for i in range(500)]
+        self._craft_queue(rows)
+        manifest = _manifest("after-compaction")
+        with self.assertRaisesRegex(JobQueueError, "full"):
+            self.coordinator.enqueue(manifest)
+        pruned = self.coordinator.compact_queue()
+        self.assertEqual(len(pruned), 400)
+        result = self.coordinator.enqueue(manifest)
+        self.assertEqual(result["status"], "ENQUEUED")
+        _document, _rev = self.store.read_document("remote-jobs")
+        self.assertEqual(len(_document["jobs"]), 101)
+
+    def test_compact_noop_under_retention_limit(self):
+        self.coordinator.enqueue(_manifest("job-one"))
+        before, _rev = self.store.read_document("remote-jobs")
+        self.assertEqual(self.coordinator.compact_queue(), [])
+        after, _rev = self.store.read_document("remote-jobs")
+        self.assertEqual(after["sequence"], before["sequence"])
+
+    def test_compact_retention_bounds_validated(self):
+        for bad in (True, -1, 501, "100"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(JobQueueError):
+                    self.coordinator.compact_queue(max_terminal_jobs=bad)
+
+    def test_finish_after_prune_conflicts_cleanly(self):
+        manifest = _manifest("job-one")
+        self.coordinator.enqueue(manifest)
+        claimed = self.coordinator.claim_next("owner-a", now=1000)
+        self.coordinator.finish(manifest.job_id, "owner-a",
+                                claimed["fencing_token"],
+                                result_object_id="a" * 64, now=1000)
+        pruned = self.coordinator.compact_queue(max_terminal_jobs=0)
+        self.assertEqual([row["job_id"] for row in pruned], [manifest.job_id])
+        self.assertIsNone(self.coordinator.get_job(manifest.job_id))
+        with self.assertRaises(LeaseConflict):
+            self.coordinator.finish(manifest.job_id, "owner-a",
+                                    claimed["fencing_token"],
+                                    result_object_id="a" * 64, now=1000)
+
+    def test_concurrent_compaction_leaves_exactly_retention(self):
+        rows = [self._crafted_row(i, "COMMITTED", float(i)) for i in range(10)]
+        self._craft_queue(rows)
+        rival_store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self.key, transport=self.fake)
+        rival = RemoteJobCoordinator(rival_store)
+        pruned_first = self.coordinator.compact_queue(max_terminal_jobs=4)
+        pruned_second = rival.compact_queue(max_terminal_jobs=4)
+        self.assertEqual(len(pruned_first), 6)
+        self.assertEqual(pruned_second, [])
+        document, _rev = self.store.read_document("remote-jobs")
+        terminal = [r for r in document["jobs"] if r["state"] == "COMMITTED"]
+        self.assertEqual(len(terminal), 4)
+        self.assertEqual({r["finished_epoch"] for r in terminal},
+                         {6.0, 7.0, 8.0, 9.0})
+
+    def test_compaction_cas_conflict_retries(self):
+        rows = [self._crafted_row(i, "COMMITTED", float(i)) for i in range(5)]
+        self._craft_queue(rows)
+        original = self.store.write_document
+        calls = {"count": 0}
+
+        def flaky_write(name, document, *, expected_sha=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise StateConflictError("simulated concurrent compaction")
+            return original(name, document, expected_sha=expected_sha)
+
+        self.store.write_document = flaky_write
+        try:
+            pruned = self.coordinator.compact_queue(max_terminal_jobs=2)
+        finally:
+            self.store.write_document = original
+        self.assertEqual(len(pruned), 3)
+
     def test_declared_but_unimplemented_adapters_fail_closed(self):
         manifest = JobManifest(
             job_id="d" * 64, idempotency_key="d" * 64,

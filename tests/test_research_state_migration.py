@@ -1,4 +1,5 @@
 """Staging, parity verification, restore, and rollback semantics (#266)."""
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -253,6 +254,37 @@ class ResearchStateMigrationTests(unittest.TestCase):
         self.assertEqual(verify_staged_snapshot(store=self.store)["status"], "VERIFIED")
         self.assertEqual(coordinator.get_job(manifest.job_id)["state"], "COMMITTED")
         self.assertEqual(self.store.load()[0], b"snapshot-state")
+
+    def test_compaction_then_gc_collects_only_pruned_refs(self):
+        stage_local_state_snapshot(self.research, self.knowledge, store=self.store)
+        coordinator = RemoteJobCoordinator(self.store)
+        rows = []
+        job_objects = []
+        for index in range(3):
+            manifest_id = self.store.put_object(f"manifest-{index}".encode())
+            result_id = self.store.put_object(f"result-{index}".encode())
+            job_objects.append((manifest_id, result_id))
+            rows.append({
+                "job_id": hashlib.sha256(f"gc-compact-{index}".encode()).hexdigest(),
+                "state": "COMMITTED",
+                "finished_epoch": 100.0 * (index + 1),
+                "created_epoch": 100.0 * (index + 1),
+                "manifest_object_id": manifest_id,
+                "result_object_id": result_id,
+            })
+        self.store.write_document(
+            "remote-jobs", {"schema_version": 1, "sequence": 9, "jobs": rows})
+        pruned = coordinator.compact_queue(max_terminal_jobs=1)
+        self.assertEqual(len(pruned), 2)
+        report = collect_unreferenced_objects(self.store)
+        expected_candidates = sorted(job_objects[0] + job_objects[1])
+        self.assertEqual(report["candidates"], expected_candidates)
+        deleted = collect_unreferenced_objects(self.store, dry_run=False)["deleted"]
+        self.assertEqual(sorted(deleted), expected_candidates)
+        remaining = self.store.list_objects()
+        for object_id in job_objects[2]:
+            self.assertIn(object_id, remaining)
+        self.assertEqual(verify_staged_snapshot(store=self.store)["status"], "VERIFIED")
 
     def test_staged_bytes_are_encrypted_at_rest(self):
         stage_local_state_snapshot(self.research, self.knowledge, store=self.store)

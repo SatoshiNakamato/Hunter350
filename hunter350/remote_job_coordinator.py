@@ -24,12 +24,18 @@ from .state_repository import (
 
 QUEUE_DOCUMENT = "remote-jobs"
 MAX_QUEUE_ITEMS = 500
+# Bounded terminal history: at most this many COMMITTED/FAILED_FINAL rows
+# are retained (most recent first). Without compaction, terminal rows
+# accumulate until MAX_QUEUE_ITEMS permanently blocks enqueue, and GC
+# would pin their manifest/result objects forever.
+MAX_RETAINED_TERMINAL_JOBS = 100
 MAX_CAS_RETRIES = 4
 MAX_CLAIMS = 5
 DEFAULT_LEASE_SECONDS = 900
 DISPATCH_GRACE_SECONDS = 600
 
 _JOB_STATES = {"PENDING", "LEASED", "DISPATCHED", "COMMITTED", "FAILED_FINAL"}
+_TERMINAL_STATES = {"COMMITTED", "FAILED_FINAL"}
 
 
 class JobQueueError(RuntimeError):
@@ -137,6 +143,7 @@ class RemoteJobCoordinator:
                 "lease_until": 0,
                 "fencing_token": 0,
                 "dispatched_epoch": 0,
+                "finished_epoch": 0,
                 "deadline_epoch": 0,
                 "run_ref": "",
                 "result_object_id": "",
@@ -313,6 +320,7 @@ class RemoteJobCoordinator:
             row = self._check_lease(row, owner, fencing_token, current_time,
                                     ("LEASED", "DISPATCHED"))
             row["state"] = "COMMITTED"
+            row["finished_epoch"] = current_time
             row["result_object_id"] = result_object_id
             row["lease_owner"] = ""
             row["lease_until"] = 0
@@ -365,6 +373,7 @@ class RemoteJobCoordinator:
             for row in expired:
                 if int(row.get("claim_attempts", 0)) >= MAX_CLAIMS:
                     row["state"] = "FAILED_FINAL"
+                    row["finished_epoch"] = current_time
                     row["lease_owner"] = ""
                     row["lease_until"] = 0
                     row["run_ref"] = ""
@@ -379,6 +388,51 @@ class RemoteJobCoordinator:
             except StateConflictError:
                 continue
         raise JobQueueError("Queue manifest changed repeatedly; expiry deferred.")
+
+    def compact_queue(self, *,
+                      max_terminal_jobs: int = MAX_RETAINED_TERMINAL_JOBS) -> list[dict]:
+        """Prune terminal history beyond the bounded retention count.
+
+        Only COMMITTED/FAILED_FINAL rows are eligible, oldest first by
+        finished_epoch (falling back to created_epoch); PENDING, LEASED,
+        and DISPATCHED rows are always preserved regardless of count, so
+        active leases, fencing, and retry state can never be compacted
+        away. Pruned rows' manifest/result objects become unreferenced
+        and therefore GC-eligible. CAS-retried like every mutation; a
+        malformed document fails closed via _load.
+        """
+        if isinstance(max_terminal_jobs, bool) \
+                or not isinstance(max_terminal_jobs, int) \
+                or not 0 <= max_terminal_jobs <= MAX_QUEUE_ITEMS:
+            raise JobQueueError("Terminal retention limit is invalid.")
+        for _attempt in range(MAX_CAS_RETRIES):
+            current, revision = self._load()
+            rows = current["jobs"]
+            terminal = [row for row in rows
+                        if row.get("state") in _TERMINAL_STATES]
+            excess = len(terminal) - max_terminal_jobs
+            if excess <= 0:
+                return []
+
+            def _finish_key(row: dict) -> tuple[float, str]:
+                finished = row.get("finished_epoch") \
+                    or row.get("created_epoch") or 0
+                try:
+                    finished_value = float(finished)
+                except (TypeError, ValueError):
+                    finished_value = 0.0
+                return (finished_value, str(row.get("job_id") or ""))
+
+            terminal.sort(key=_finish_key)
+            pruned = terminal[:excess]
+            pruned_ids = {id(row) for row in pruned}
+            current["jobs"] = [row for row in rows if id(row) not in pruned_ids]
+            try:
+                self._commit(current, revision)
+                return copy.deepcopy(pruned)
+            except StateConflictError:
+                continue
+        raise JobQueueError("Queue manifest changed repeatedly; compaction deferred.")
 
     @staticmethod
     def _validate_owner(owner: Any) -> None:

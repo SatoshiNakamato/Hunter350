@@ -1320,6 +1320,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
         try:
             from .remote_job_service import (
                 adopt_dispatched_nuclei,
+                compact_coordinator_queue,
                 coordinator_from_env,
                 expire_stale_jobs,
                 nuclei_manifest,
@@ -1340,8 +1341,10 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
             coord_manifest = None
         if coordinator is not None:
             # Lifecycle maintenance: reclaim expired leases/deadlines so a
-            # crashed worker's job cannot squat the single slot forever.
+            # crashed worker's job cannot squat the single slot forever,
+            # and bound terminal history so the queue cannot fill up.
             expire_stale_jobs(coordinator)
+            compact_coordinator_queue(coordinator)
         if coordinator is not None and coord_manifest is not None and not pending_id:
             adopted_id, adopted_epoch = adopt_dispatched_nuclei(
                 coordinator, coord_manifest)
@@ -2021,7 +2024,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 f"effective={pressure.get('effective_current_mb', pressure.get('current_mb', 'unknown'))}MB; "
                 f"reclaimable={pressure.get('reclaimable_mb', 0)}MB; "
                 f"raw_available={pressure.get('available_mb', 'unknown')}MB; "
-                f"effective_available={pressure.get('effective_available_mb', pressure.get('available_mb', 'unknown'))}MB.",
+                f"effective_available={pressure.get('effective_available_mb', pressure.get('available_mb', 'unknown'))}MB; "
+                f"working_set={pressure.get('working_set_mb', 'unknown')}MB; peak={pressure.get('memory_peak_mb', 'unknown')}MB.",
                 flush=True,
             )
             if browser_deferred:

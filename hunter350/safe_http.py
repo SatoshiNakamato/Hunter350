@@ -14,6 +14,8 @@ import re
 import socket
 import ssl
 import subprocess
+import threading
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import (
@@ -336,10 +338,109 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
         raise URLError(f"Blocked unsafe or unresolved HTTP(S) destination ({detail})") from exc
 
 
+_HOST_SAFE_RE = re.compile(r"^[a-z0-9._-]{1,253}$")
+_SEGMENT_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def _sanitized_endpoint_fields(raw_url) -> dict[str, object]:
+    """Endpoint diagnostics that can never leak request secrets.
+
+    Emits only the hostname (never userinfo/port), the first path
+    segment when it is a plain safe token, and a capped path depth.
+    Query strings, fragments, credentials, and deeper path segments
+    (which can carry tokens) are never included.
+    """
+    fields: dict[str, object] = {}
+    try:
+        url = getattr(raw_url, "full_url", raw_url)
+        parsed = urlsplit(str(url))
+        host = (parsed.hostname or "").lower()
+        if _HOST_SAFE_RE.fullmatch(host):
+            fields["host"] = host
+        segments = [segment for segment in parsed.path.split("/") if segment]
+        fields["path_depth"] = min(len(segments), 9)
+        if not segments:
+            fields["path_class"] = "root"
+        elif _SEGMENT_SAFE_RE.fullmatch(segments[0]):
+            fields["path_class"] = segments[0]
+        else:
+            fields["path_class"] = "other"
+    except Exception:  # noqa: BLE001 - diagnostics must never break transport
+        return {}
+    return fields
+
+
+_HTTP_DIAG_WINDOW_SECONDS = 60.0
+_HTTP_DIAG_MAX_KEYS = 256
+_HTTP_DIAG_LOCK = threading.Lock()
+_HTTP_DIAG_STATE: dict[tuple, dict] = {}
+
+
+def _reset_http_diagnostic_aggregator() -> None:
+    with _HTTP_DIAG_LOCK:
+        _HTTP_DIAG_STATE.clear()
+
+
+def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None) -> None:
+    """Emit one HTTP diagnostic, aggregating identical repeats over a window.
+
+    The first occurrence in a 60-second window emits immediately;
+    repeats only increment a counter; at rollover a ``<event>_summary``
+    line carries the count. This keeps routine discovery 404/403s
+    diagnosable (operation/host/path-class/status + volume) without a
+    log line per request. Legacy event names and fields are preserved.
+    """
+    from .log_context import emit
+
+    current = time.monotonic() if now is None else float(now)
+    status_key = fields.get("http_status", fields.get("error_class", ""))
+    key = (
+        event,
+        str(fields.get("phase") or ""),
+        str(fields.get("host") or ""),
+        str(fields.get("path_class") or ""),
+        str(status_key),
+        str(fields.get("exception_type") or ""),
+    )
+    summary: dict[str, object] | None = None
+    emit_now = True
+    with _HTTP_DIAG_LOCK:
+        entry = _HTTP_DIAG_STATE.get(key)
+        if entry is None:
+            if len(_HTTP_DIAG_STATE) < _HTTP_DIAG_MAX_KEYS:
+                _HTTP_DIAG_STATE[key] = {"window_start": current, "count": 1}
+        elif current - entry["window_start"] >= _HTTP_DIAG_WINDOW_SECONDS:
+            if entry["count"] > 1:
+                summary = {
+                    "phase": fields.get("phase"),
+                    "host": fields.get("host"),
+                    "path_class": fields.get("path_class"),
+                    "exception_type": fields.get("exception_type"),
+                    "count": entry["count"],
+                    "window_seconds": int(_HTTP_DIAG_WINDOW_SECONDS),
+                }
+                if "http_status" in fields:
+                    summary["http_status"] = fields["http_status"]
+                else:
+                    summary["error_class"] = fields.get("error_class")
+            entry["window_start"] = current
+            entry["count"] = 1
+        else:
+            entry["count"] += 1
+            emit_now = False
+    if summary is not None:
+        emit(event + "_summary", **summary)
+    if emit_now:
+        emit(event, **fields)
+
+
 class _DiagnosticOpenerDirector(OpenerDirector):
-    def __init__(self, *, emit_http_errors: bool = True):
+    def __init__(self, *, emit_http_errors: bool = True,
+                 operation: str = "http_request"):
         super().__init__()
         self._emit_http_errors = emit_http_errors
+        self._operation = operation if isinstance(operation, str) and operation \
+            else "http_request"
 
     def open(self, fullurl, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
         try:
@@ -353,12 +454,18 @@ class _DiagnosticOpenerDirector(OpenerDirector):
             # encrypted state repository, where 404 is the missing-object
             # sentinel) opt out of the diagnostic entirely.
             if self._emit_http_errors:
-                from .log_context import emit
-                emit("http_error_response", phase="http_request", **transport_error_fields(exc))
+                _emit_http_diagnostic(
+                    "http_error_response",
+                    {"phase": self._operation, **transport_error_fields(exc),
+                     **_sanitized_endpoint_fields(fullurl)},
+                )
             raise
         except (URLError, OSError, TimeoutError, ssl.SSLError) as exc:
-            from .log_context import emit
-            emit("transport_failure", phase="http_request", **transport_error_fields(exc))
+            _emit_http_diagnostic(
+                "transport_failure",
+                {"phase": self._operation, **transport_error_fields(exc),
+                 **_sanitized_endpoint_fields(fullurl)},
+            )
             raise
 
 
@@ -452,7 +559,8 @@ class _PinnedHTTPSHandler(HTTPSHandler):
         )
 
 
-def safe_https_opener(url: str, *handlers, emit_http_errors: bool = True):
+def safe_https_opener(url: str, *handlers, emit_http_errors: bool = True,
+                      operation: str = "http_request"):
     """Build a no-proxy, DNS-pinned HTTP(S) opener for one public host.
 
     ``emit_http_errors=False`` suppresses transport_failure logs for HTTP
@@ -470,7 +578,8 @@ def safe_https_opener(url: str, *handlers, emit_http_errors: bool = True):
     # handlers plus FTP/file/data handlers. A redirect could otherwise escape
     # the one-host DNS pin. Register only the handlers needed for urllib's
     # response/error processing and this pinned scheme.
-    opener = _DiagnosticOpenerDirector(emit_http_errors=emit_http_errors)
+    opener = _DiagnosticOpenerDirector(emit_http_errors=emit_http_errors,
+                                       operation=operation)
     for handler in (
         HTTPDefaultErrorHandler(),
         HTTPErrorProcessor(),

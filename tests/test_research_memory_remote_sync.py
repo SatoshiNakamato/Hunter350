@@ -2,12 +2,24 @@
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
 
+from cryptography.fernet import Fernet
+
 from hunter350 import research_state_sync
 from hunter350.research_memory import ResearchMemory
+from hunter350.research_state_migration import (
+    KNOWLEDGE_MANIFEST_DOCUMENT,
+    MANIFEST_DOCUMENT,
+    referenced_object_ids,
+    restore_staged_snapshot,
+    verify_staged_snapshot,
+)
+from hunter350.state_repository import GitHubEncryptedStateStore, StateRepositoryError
+from tests.test_state_repository import FakeGitHub
 
 
 class FakeStateStore:
@@ -319,6 +331,119 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             with open(path, "rb") as stream:
                 self.assertIn(b'"local"', stream.read())
             self.assertEqual(store.save.call_count, 1)
+
+
+class KnowledgeSnapshotSyncTests(unittest.TestCase):
+    """Worker save-path dual-write of the knowledge DB (#266 increment)."""
+
+    def _build(self, directory):
+        research_path = os.path.join(directory, "research.json")
+        knowledge_path = os.path.join(directory, "research-knowledge.sqlite3")
+        conn = sqlite3.connect(knowledge_path)
+        conn.execute("CREATE TABLE findings (id INTEGER PRIMARY KEY, title TEXT)")
+        conn.executemany("INSERT INTO findings VALUES (?, ?)",
+                         [(1, "alpha"), (2, "beta")])
+        conn.commit()
+        conn.close()
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=FakeGitHub())
+        return research_path, knowledge_path, store
+
+    def _patches(self, knowledge_path):
+        return (
+            mock.patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": knowledge_path}),
+            mock.patch("hunter350.research_memory._KNOWLEDGE_SYNC_LAST_MONOTONIC", 0.0),
+            mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0),
+            mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""),
+        )
+
+    def test_save_publishes_verified_knowledge_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            research_path, knowledge_path, store = self._build(directory)
+            patches = self._patches(knowledge_path)
+            for patch in patches:
+                patch.start()
+            try:
+                memory = ResearchMemory(research_path)
+                memory._remote_state_store = store
+                memory.save()
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+            parity = verify_staged_snapshot(
+                store=store, manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
+            self.assertEqual(parity["status"], "VERIFIED")
+            self.assertEqual([row["kind"] for row in parity["sources"]],
+                             ["knowledge-ledger"])
+            restored = os.path.join(directory, "restored", "knowledge.sqlite3")
+            os.makedirs(os.path.dirname(restored))
+            restore_staged_snapshot(
+                None, restored, store=store,
+                manifest_document=KNOWLEDGE_MANIFEST_DOCUMENT)
+            conn = sqlite3.connect(restored)
+            rows = conn.execute("SELECT title FROM findings ORDER BY id").fetchall()
+            conn.close()
+            self.assertEqual(rows, [("alpha",), ("beta",)])
+            full, _rev = store.read_document(MANIFEST_DOCUMENT)
+            self.assertIsNone(full)
+            # GC reference gathering must protect the knowledge snapshot.
+            knowledge_chunks = {
+                chunk["object_id"]
+                for source in parity["sources"] for chunk in []}
+            manifest_doc, _rev = store.read_document(KNOWLEDGE_MANIFEST_DOCUMENT)
+            knowledge_chunks = {
+                chunk["object_id"]
+                for source in manifest_doc["latest"]["sources"]
+                for chunk in source["chunks"]}
+            self.assertTrue(knowledge_chunks)
+            self.assertTrue(knowledge_chunks <= referenced_object_ids(store))
+
+    def test_knowledge_sync_failure_defers_without_blocking_local_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            research_path, knowledge_path, store = self._build(directory)
+            patches = self._patches(knowledge_path)
+            for patch in patches:
+                patch.start()
+            try:
+                memory = ResearchMemory(research_path)
+                memory._remote_state_store = store
+                original_put = store.put_object
+
+                def broken_put(payload):
+                    raise StateRepositoryError("injected upload failure")
+
+                store.put_object = broken_put
+                try:
+                    memory.save()  # must not raise: local save already durable
+                finally:
+                    store.put_object = original_put
+                self.assertTrue(os.path.isfile(research_path))
+                document, _rev = store.read_document(KNOWLEDGE_MANIFEST_DOCUMENT)
+                self.assertIsNone(document)
+                self.assertTrue(os.path.isfile(knowledge_path))
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+
+    def test_knowledge_sync_coalesced_by_cadence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            research_path, knowledge_path, store = self._build(directory)
+            patches = self._patches(knowledge_path)
+            for patch in patches:
+                patch.start()
+            try:
+                memory = ResearchMemory(research_path)
+                memory._remote_state_store = store
+                memory.save()
+                first, _rev = store.read_document(KNOWLEDGE_MANIFEST_DOCUMENT)
+                memory.save()
+                second, _rev = store.read_document(KNOWLEDGE_MANIFEST_DOCUMENT)
+                self.assertEqual(second["sequence"], first["sequence"])
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
 
 
 if __name__ == "__main__":

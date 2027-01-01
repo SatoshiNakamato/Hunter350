@@ -1,4 +1,6 @@
 """Tests for public-only DNS-pinned HTTPS transport."""
+import io
+import json
 import os
 import shutil
 import socket
@@ -12,7 +14,10 @@ from urllib.error import URLError
 from urllib.request import Request
 
 from hunter350.safe_http import (
+    _emit_http_diagnostic,
     _PinnedHTTPSConnection,
+    _reset_http_diagnostic_aggregator,
+    _sanitized_endpoint_fields,
     resolve_public_https_target,
     safe_https_opener,
     transport_error_fields,
@@ -355,6 +360,82 @@ class RealCertificateVerificationTests(unittest.TestCase):
         # not against the pinned IP or the presented certificate name.
         self.assertEqual(sni_names, [self.HOST])
         self.assertEqual(events[0][0], "handshake_error")
+
+
+class HttpDiagnosticAggregationTests(unittest.TestCase):
+    """Sanitized endpoint fields + bounded aggregation of HTTP errors."""
+
+    def setUp(self):
+        _reset_http_diagnostic_aggregator()
+
+    def tearDown(self):
+        _reset_http_diagnostic_aggregator()
+
+    def _emit(self, fields, now):
+        from contextlib import redirect_stdout
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _emit_http_diagnostic("http_error_response", fields, now=now)
+        return [json.loads(line) for line in buffer.getvalue().splitlines() if line.strip()]
+
+    def _fields(self, **overrides):
+        fields = {"phase": "discovery_observe", "error_class": "http_response",
+                  "exception_type": "HTTPError", "http_status": 404,
+                  "host": "example.com", "path_class": "missing", "path_depth": 2}
+        fields.update(overrides)
+        return fields
+
+    def test_endpoint_fields_never_leak_secrets(self):
+        fields = _sanitized_endpoint_fields(
+            "https://user:pw123@Example.COM/reset/TOKENVALUE123?token=secret-token-999&q=x#frag")
+        rendered = json.dumps(fields)
+        self.assertEqual(fields["host"], "example.com")
+        self.assertEqual(fields["path_class"], "reset")
+        self.assertEqual(fields["path_depth"], 2)
+        for secret in ("pw123", "TOKENVALUE123", "secret-token-999", "user", "frag"):
+            self.assertNotIn(secret, rendered)
+
+    def test_endpoint_fields_root_and_other_classes(self):
+        self.assertEqual(
+            _sanitized_endpoint_fields("https://example.com/?a=b")["path_class"], "root")
+        self.assertEqual(
+            _sanitized_endpoint_fields("https://example.com/%65vil/deep")["path_class"], "other")
+        deep = _sanitized_endpoint_fields("https://example.com/" + "/".join(["a"] * 20))
+        self.assertEqual(deep["path_depth"], 9)
+        garbage = _sanitized_endpoint_fields("not a url at all")
+        self.assertNotIn("host", garbage)
+        self.assertEqual(garbage["path_class"], "other")
+
+    def test_first_emits_repeats_suppressed_rollover_summarizes(self):
+        first = self._emit(self._fields(), now=100.0)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["event"], "http_error_response")
+        self.assertEqual(first[0]["phase"], "discovery_observe")
+        self.assertEqual(first[0]["http_status"], 404)
+        self.assertEqual(self._emit(self._fields(), now=110.0), [])
+        self.assertEqual(self._emit(self._fields(), now=130.0), [])
+        rollover = self._emit(self._fields(), now=161.0)
+        self.assertEqual([row["event"] for row in rollover],
+                         ["http_error_response_summary", "http_error_response"])
+        self.assertEqual(rollover[0]["count"], 3)
+        self.assertEqual(rollover[0]["host"], "example.com")
+        self.assertEqual(rollover[0]["window_seconds"], 60)
+
+    def test_distinct_endpoints_emit_independently(self):
+        self.assertEqual(len(self._emit(self._fields(), now=100.0)), 1)
+        other_status = self._emit(self._fields(http_status=403), now=101.0)
+        self.assertEqual(len(other_status), 1)
+        other_host = self._emit(self._fields(host="other.example.org"), now=102.0)
+        self.assertEqual(len(other_host), 1)
+        # The original key is still inside its window.
+        self.assertEqual(self._emit(self._fields(), now=103.0), [])
+
+    def test_aggregator_key_cap_preserves_emission(self):
+        emitted = 0
+        for index in range(300):
+            emitted += len(self._emit(self._fields(host=f"h{index}.example.com"), now=100.0))
+        self.assertEqual(emitted, 300)
 
 
 if __name__ == "__main__":

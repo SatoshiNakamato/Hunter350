@@ -30,6 +30,9 @@ from .state_repository import (
 )
 
 MANIFEST_DOCUMENT = "migration-snapshot"
+# Knowledge-only snapshots published by the worker's dual-write sync live
+# under their own manifest so they never clobber a full staged snapshot.
+KNOWLEDGE_MANIFEST_DOCUMENT = "knowledge-snapshot"
 CHUNK_BYTES = 512 * 1024
 MAX_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_TABLES = 100
@@ -128,14 +131,16 @@ def _stage_file(store: GitHubEncryptedStateStore, path: Path, label: str) -> dic
             "bytes": total, "chunks": chunks, "high_water": high_water}
 
 
-def _stable_sources(research_path: Path, knowledge_path: Path | None,
+def _stable_sources(research_path: Path | None, knowledge_path: Path | None,
                     temp_dir: str) -> list[tuple[Path, str]]:
-    research = Path(research_path)
-    if not research.is_file():
-        raise StateMigrationError("Research snapshot source is unavailable.")
-    stable_research = Path(temp_dir) / "research.json"
-    _copy_bounded(research, stable_research, "Research")
-    staged = [(stable_research, "research-state")]
+    staged: list[tuple[Path, str]] = []
+    if research_path is not None:
+        research = Path(research_path)
+        if not research.is_file():
+            raise StateMigrationError("Research snapshot source is unavailable.")
+        stable_research = Path(temp_dir) / "research.json"
+        _copy_bounded(research, stable_research, "Research")
+        staged.append((stable_research, "research-state"))
     if knowledge_path is not None:
         source_path = Path(knowledge_path)
         if source_path.exists():
@@ -163,25 +168,30 @@ def _snapshot_digest(entries: list[dict]) -> str:
         for entry in entries).encode("utf-8")).hexdigest()
 
 
-def stage_local_state_snapshot(research_path: str | os.PathLike[str],
+def stage_local_state_snapshot(research_path: str | os.PathLike[str] | None = None,
                                knowledge_path: str | os.PathLike[str] | None = None,
-                               *, store: GitHubEncryptedStateStore | None = None) -> dict:
+                               *, store: GitHubEncryptedStateStore | None = None,
+                               manifest_document: str = MANIFEST_DOCUMENT) -> dict:
     """Upload encrypted content-addressed chunks; CAS the snapshot manifest.
 
     Source files are never modified. Re-staging identical content is
     idempotent (``ALREADY_STAGED``), and the committed manifest is read
-    back and parity-verified before success is reported.
+    back and parity-verified before success is reported. Either source
+    may be staged alone; ``manifest_document`` selects the manifest
+    (full snapshots vs the worker's knowledge-only dual-write).
     """
+    if research_path is None and knowledge_path is None:
+        raise StateMigrationError("No snapshot source was supplied.")
     active_store = _store_or_raise(store)
     with tempfile.TemporaryDirectory(prefix="hunter350-state-export-") as temp:
-        staged = _stable_sources(Path(research_path),
+        staged = _stable_sources(Path(research_path) if research_path else None,
                                  Path(knowledge_path) if knowledge_path else None,
                                  temp)
         entries = [_stage_file(active_store, path, label) for path, label in staged]
     snapshot_digest = _snapshot_digest(entries)
     for _attempt in range(_MAX_CAS_RETRIES):
         try:
-            current, revision = active_store.read_document(MANIFEST_DOCUMENT)
+            current, revision = active_store.read_document(manifest_document)
         except StateRepositoryError as exc:
             raise StateMigrationError(
                 "Migration manifest could not be read.") from exc
@@ -199,7 +209,7 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
                    "history": ([*history, latest])[-8:]}
         try:
             new_revision = active_store.write_document(
-                MANIFEST_DOCUMENT, updated, expected_sha=revision)
+                manifest_document, updated, expected_sha=revision)
         except StateConflictError:
             continue
         except StateRepositoryError as exc:
@@ -209,7 +219,8 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
     else:
         raise StateMigrationError(
             "Migration manifest changed repeatedly; staging deferred.")
-    parity = verify_staged_snapshot(store=active_store)
+    parity = verify_staged_snapshot(store=active_store,
+                                    manifest_document=manifest_document)
     if parity["status"] != "VERIFIED" \
             or parity["snapshot_digest"] != snapshot_digest:
         raise StateMigrationError("Staged snapshot failed read-back parity verification.")
@@ -219,9 +230,10 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
             "source_bytes": sum(item["bytes"] for item in entries)}
 
 
-def _load_latest(store: GitHubEncryptedStateStore) -> dict:
+def _load_latest(store: GitHubEncryptedStateStore,
+                 manifest_document: str = MANIFEST_DOCUMENT) -> dict:
     try:
-        manifest, _revision = store.read_document(MANIFEST_DOCUMENT)
+        manifest, _revision = store.read_document(manifest_document)
     except StateRepositoryError as exc:
         raise StateMigrationError("Migration manifest could not be read.") from exc
     latest = (manifest or {}).get("latest") if isinstance(manifest, dict) else None
@@ -231,7 +243,8 @@ def _load_latest(store: GitHubEncryptedStateStore) -> dict:
     return latest
 
 
-def verify_staged_snapshot(*, store: GitHubEncryptedStateStore | None = None) -> dict:
+def verify_staged_snapshot(*, store: GitHubEncryptedStateStore | None = None,
+                           manifest_document: str = MANIFEST_DOCUMENT) -> dict:
     """Reassemble every staged source remotely and check parity.
 
     Recomputes each source digest/byte count and, for the knowledge
@@ -239,7 +252,7 @@ def verify_staged_snapshot(*, store: GitHubEncryptedStateStore | None = None) ->
     values recorded at staging time.
     """
     active_store = _store_or_raise(store)
-    latest = _load_latest(active_store)
+    latest = _load_latest(active_store, manifest_document)
     sources = []
     for entry in latest["sources"]:
         digest = hashlib.sha256()
@@ -280,10 +293,11 @@ def verify_staged_snapshot(*, store: GitHubEncryptedStateStore | None = None) ->
             "sequence": latest.get("sequence"), "sources": sources}
 
 
-def restore_staged_snapshot(research_path: str | os.PathLike[str],
+def restore_staged_snapshot(research_path: str | os.PathLike[str] | None,
                             knowledge_path: str | os.PathLike[str] | None = None,
                             *, store: GitHubEncryptedStateStore | None = None,
-                            overwrite: bool = False) -> dict:
+                            overwrite: bool = False,
+                            manifest_document: str = MANIFEST_DOCUMENT) -> dict:
     """Restore staged state into absent destinations (or explicit overwrite).
 
     Parity is verified before anything is installed. Files are written
@@ -292,11 +306,14 @@ def restore_staged_snapshot(research_path: str | os.PathLike[str],
     which case installation is an atomic replace of the verified bytes.
     """
     active_store = _store_or_raise(store)
-    parity = verify_staged_snapshot(store=active_store)
+    parity = verify_staged_snapshot(store=active_store,
+                                    manifest_document=manifest_document)
     if parity["status"] != "VERIFIED":
         raise StateMigrationError("Staged snapshot parity verification failed.")
-    latest = _load_latest(active_store)
-    destinations = {"research-state": Path(research_path)}
+    latest = _load_latest(active_store, manifest_document)
+    destinations = {}
+    if research_path is not None:
+        destinations["research-state"] = Path(research_path)
     if knowledge_path is not None:
         destinations["knowledge-ledger"] = Path(knowledge_path)
     restored = []
@@ -381,12 +398,14 @@ def referenced_object_ids(store: GitHubEncryptedStateStore) -> set[str]:
                     "Job queue document is malformed; garbage collection aborted.")
             _add(row.get("manifest_object_id"))
             _add(row.get("result_object_id"))
-    try:
-        manifest, _revision = store.read_document(MANIFEST_DOCUMENT)
-    except StateRepositoryError as exc:
-        raise StateMigrationError(
-            "Migration manifest could not be read for garbage collection.") from exc
-    if manifest is not None:
+    for document_name in (MANIFEST_DOCUMENT, KNOWLEDGE_MANIFEST_DOCUMENT):
+        try:
+            manifest, _revision = store.read_document(document_name)
+        except StateRepositoryError as exc:
+            raise StateMigrationError(
+                "Migration manifest could not be read for garbage collection.") from exc
+        if manifest is None:
+            continue
         if not isinstance(manifest, dict):
             raise StateMigrationError(
                 "Migration manifest is malformed; garbage collection aborted.")

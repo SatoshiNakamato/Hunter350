@@ -160,6 +160,16 @@ def expire_stale_jobs(coordinator: RemoteJobCoordinator | None) -> None:
         _soft_failure("lease expiry", exc)
 
 
+def compact_coordinator_queue(coordinator: RemoteJobCoordinator | None) -> None:
+    """Bound terminal job history so the queue can never fill permanently."""
+    if coordinator is None:
+        return
+    try:
+        coordinator.compact_queue()
+    except Exception as exc:  # noqa: BLE001 - mirror layer stays fail-soft
+        _soft_failure("queue compaction", exc)
+
+
 def record_nuclei_failure(coordinator: RemoteJobCoordinator | None,
                           manifest: JobManifest, *,
                           delay_seconds: int = 300) -> None:

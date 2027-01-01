@@ -422,6 +422,16 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(waits, [5])
 
+    def test_peak_delta_attributes_new_high_water_per_cycle(self):
+        from hunter350.worker import _peak_delta_mb
+
+        self.assertEqual(_peak_delta_mb(None, 488), None)
+        self.assertEqual(_peak_delta_mb(488, 488), 0)
+        self.assertEqual(_peak_delta_mb(300, 488), 188)
+        self.assertEqual(_peak_delta_mb(488, 300), 0)
+        self.assertEqual(_peak_delta_mb("unknown", 488), None)
+        self.assertEqual(_peak_delta_mb(300, None), None)
+
     def test_worker_releases_unused_process_memory_after_each_cycle(self):
         with (
             tempfile.TemporaryDirectory() as directory,

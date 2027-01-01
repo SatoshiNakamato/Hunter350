@@ -27,7 +27,7 @@ intentionally not adopted (see "Key contract").
 |---|---|---|
 | Encrypted state store | `hunter350/state_repository.py` | Immutable content-addressed objects (≤512 KiB), snapshot manifest with prior-sha CAS, encrypted CAS documents (≤256 KiB), bounded retry on manifest CAS conflicts, dry-run-default garbage collection that never deletes referenced objects |
 | Job protocol | `hunter350/job_protocol.py` | Schema-v1 typed manifests; adapter allow-list distinguishes *declared* from *implemented*; only implemented adapters validate |
-| Job coordinator | `hunter350/remote_job_coordinator.py` | Single-slot lease queue on the store's `remote-jobs` document: fencing tokens, lease/deadline expiry reclaim, bounded claim budget, retry backoff, idempotent fence-protected commits |
+| Job coordinator | `hunter350/remote_job_coordinator.py` | Single-slot lease queue on the store's `remote-jobs` document: fencing tokens, lease/deadline expiry reclaim, bounded claim budget, retry backoff, idempotent fence-protected commits, bounded terminal retention (100 most recent; active rows never pruned) wired into the worker cycle |
 | Coordinator service | `hunter350/remote_job_service.py` | Worker-lifecycle integration for remote Nuclei: dispatch recording/reconciliation, adoption after cursor loss, lease-expiry maintenance, result commit, failure release. Opt-in (`HUNTER350_REMOTE_COORDINATOR_ENABLED`, default off) and fail-soft; the pre-existing cursor flow stays authoritative for execution progress |
 | Heavy executor | `hunter350/heavy_executor.py` | Production Nuclei adapter: dispatch/poll/execute with policy+scope revalidation (`BLOCKED_POLICY`), request identity binding, encrypted handoff under `HUNTER350_HEAVY_RESULT_KEY` |
 | State migration | `hunter350/research_state_migration.py` | Bounded staged snapshots (research JSON + knowledge SQLite via backup API) with per-source high-water marks, read-back parity verification, non-destructive restore, reference gathering for GC |
@@ -72,8 +72,8 @@ by the executor pattern proven by `nuclei.scan`.
   locally, then publishes the encrypted snapshot remotely with
   read-back decode verification (`research_state_sync`), coalesced to
   a 60–3600 s cadence. Knowledge events flow research-memory → local
-  spool → SQLite. Live remote dual-write for the SQLite index is
-  **not** done: the verified mechanism is the staged snapshot below.
+  spool → SQLite. The knowledge SQLite is additionally dual-written
+  by a verified snapshot sync from the save path (see below).
 - **Staged migration:** `--stage-state-snapshot` copies the research
   JSON and a consistent SQLite backup, uploads encrypted
   content-addressed chunks (≤512 KiB, 32 MiB/source cap), and commits
@@ -92,6 +92,38 @@ by the executor pattern proven by `nuclei.scan`.
   default) reclaims orphan chunks from interrupted uploads while
   always preserving snapshot-manifest, coordinator, and migration
   references.
+
+## Dispatch idempotency boundary
+
+The worker dispatches to GitHub Actions before recording the dispatch
+in the coordinator/cursor (the coordinator is a mirror of an
+externally-paced flow), so exactly-once *external* dispatch is not
+claimed in the abstract. The concrete duplicate window is closed by
+the workflow protocol itself: `dispatch_nuclei_job` derives a
+deterministic `request_id` from (handle, scan_digest, start_offset,
+attempt) and, before posting, looks up recent runs by the
+`Heavy Nuclei {request_id}` title — a crash between POST and durable
+recording re-dispatches with the same attempt, hits the existing run,
+and returns its id instead of posting a second run. Residual limits:
+dedupe sees the last 100 workflow runs (single-slot concurrency makes
+>100 intervening runs from this one worker impossible in practice),
+and a failure-driven attempt increment intentionally mints a new run.
+
+## Runtime memory accounting (Northflank)
+
+`memory.current` includes page cache, so on a 512 MiB cgroup any
+sustained file I/O (Chromium libraries/profile, SQLite, state files)
+grows cache toward the limit: `memory.peak` saturating at ~488 MB and
+`memory.events.max` incrementing (with `oom*` at zero) means the
+kernel repeatedly reclaimed cache under allocation — expected
+pressure accounting, not anonymous-memory exhaustion. Admission
+decisions therefore use cache-adjusted figures (`working_set` =
+anon + active_file + shmem + resident kernel; headroom =
+limit − working_set) rather than raw current. The after-cycle log
+reports `peak_delta_since_last_cycle` and `working_set` so a new
+high-water mark can be attributed to its cycle; the offline 512 MiB
+CI workflow runs unit tests only (no Chromium, live I/O, or tool
+subprocesses) and does not model production cache fill.
 
 ## Verification
 

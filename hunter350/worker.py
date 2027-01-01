@@ -84,6 +84,19 @@ def _runtime_build_identity() -> dict:
     }
 
 
+def _peak_delta_mb(previous: object, current: object) -> int | None:
+    """New cgroup high-water since the previous cycle snapshot.
+
+    ``memory.peak`` is a lifetime-max scalar (including reclaimable page
+    cache), so the per-cycle delta is what attributes a new high-water
+    mark to the cycle (and, with the stat breakdown, the stage class)
+    that set it. None when either sample is unknown.
+    """
+    if isinstance(previous, int) and isinstance(current, int):
+        return max(0, current - previous)
+    return None
+
+
 def _log_cgroup_memory_snapshot(label: str) -> None:
     """Emit a small periodic cgroup snapshot so pressure before an OOM remains observable."""
     try:
@@ -623,6 +636,7 @@ def run_worker(
     program_library_delay = 0
     cycle_failure_count = 0
     boot_id = uuid.uuid4().hex
+    previous_cycle_peak_mb: int | None = None
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -751,11 +765,17 @@ def run_worker(
                 reclaimed = release_process_memory()
                 _mark_worker_progress()
                 pressure = memory_snapshot()
+                _cycle_peak_mb = pressure.get("memory_peak_mb")
+                _peak_delta = _peak_delta_mb(previous_cycle_peak_mb, _cycle_peak_mb)
+                if isinstance(_cycle_peak_mb, int):
+                    previous_cycle_peak_mb = _cycle_peak_mb
                 print(
                     f"Worker cgroup memory after cycle {cycles}: "
                     f"process_memory_trimmed={reclaimed}; "
                     f"current={pressure.get('current_mb', 'unknown')}MB; "
                     f"peak={pressure.get('memory_peak_mb', 'unknown')}MB; "
+                    f"peak_delta_since_last_cycle={_peak_delta if _peak_delta is not None else 'unknown'}MB; "
+                    f"working_set={pressure.get('working_set_mb', 'unknown')}MB; "
                     f"limit={pressure.get('limit_mb', 'unknown')}MB; "
                     f"available={pressure.get('available_mb', 'unknown')}MB; "
                     f"memory_events={pressure.get('memory_events') or 'unavailable'}; "
