@@ -297,6 +297,71 @@ class DeferredStageSchedulingCycleTests(unittest.TestCase):
                 for patcher in reversed(patches):
                     patcher.stop()
 
+    def test_early_browser_window_uses_configured_raw_floor_not_override(self):
+        """Regression: PR #385 review -- the early window must not weaken the
+        configured raw-memory reserve.
+
+        Headroom is fabricated at 220MB: above the old hardcoded 192MB
+        override (which would have admitted the early attempt) but below
+        the configured 256MB raw floor. With the override gone, the real
+        guard must defer, record the configured reason, and never execute
+        browser recon -- exactly like normal late admission.
+        """
+        from hunter350 import resource_guard
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_browser_seeds(HANDLE, SEED_OBSERVATIONS)
+            memory.record_stage_deferral(HANDLE, "browser_recon", "seeded starvation")
+            memory.record_stage_deferral(HANDLE, "browser_recon", "seeded starvation")
+            mocks, patches, _manager = self._harness()
+            scan_mock, browser_mock, executor_mock, ai_mock = mocks
+            scan_mock.return_value = self._scan_result(list(SEED_OBSERVATIONS))
+            ai_mock.return_value = {
+                "status": "ANALYZED", "provider": "stub", "recommendations": [],
+                "provider_attempts": {}, "provider_errors": {}, "errors": [],
+                "coverage_complete": True, "endpoint_count": 0,
+                "next_offset": 0, "candidate_endpoints": 0,
+            }
+            pressure = {
+                "limit_mb": 512, "working_set_mb": 292,  # headroom == 220MB
+                "current_mb": 292, "effective_current_mb": 292,
+                "available_mb": 220, "effective_available_mb": 220,
+                "cpu_fraction": 0.0,
+            }
+            env = {
+                "HUNTER350_BROWSER_ENABLED": "true",
+                "HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB": "256",
+                "HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB": "0",
+                "HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB": "0",
+                "HUNTER350_RESOURCE_GUARD_CPU_CEILING": "0",
+            }
+            resource_guard.reset_resource_guard_state()
+            try:
+                with (
+                    patch.object(autonomous, "heavy_stage_deferred",
+                                 resource_guard.heavy_stage_deferred),
+                    patch.object(resource_guard, "measure_pressure",
+                                 return_value=dict(pressure)),
+                    patch.dict(os.environ, env),
+                    redirect_stdout(StringIO()),
+                ):
+                    outcome = autonomous._research_program(
+                        memory, dict(PROGRAM), 1, 1, 1)
+            finally:
+                resource_guard.reset_resource_guard_state()
+                for patcher in reversed(patches):
+                    patcher.stop()
+            self.assertEqual(outcome["status"], "PROCESSED")
+            self.assertEqual(scan_mock.call_count, 1)  # unrelated work continues
+            # 220MB headroom < configured 256MB floor: no execution. The old
+            # raw_floor_mb=192 override would have admitted it here.
+            self.assertEqual(browser_mock.call_count, 0)
+            self.assertEqual(executor_mock.call_count, 0)
+            row = memory.stage_deferral(HANDLE, "browser_recon")
+            self.assertEqual(row["count"], 3)  # early record only, no double count
+            self.assertIn("raw_floor=256MB", row["reason"])
+
     def test_unstarved_stages_keep_late_cycle_order_and_execute_once(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
