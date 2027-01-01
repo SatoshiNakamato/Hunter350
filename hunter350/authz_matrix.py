@@ -155,9 +155,19 @@ def diff_identities(
         handle = (program_handle or "").strip()
         if handle and not (tokens["account_a"] or tokens["account_b"]):
             try:
-                from .account_access import load_program_session_cookies
+                from .account_access import (
+                    ensure_sso_sessions_verified,
+                    load_program_session_cookies,
+                )
 
-                cookie_a, cookie_b = load_program_session_cookies(handle, clean_url)
+                # Server-verify (or re-verify stale) enrolled sessions first:
+                # cookies load only for fresh, distinct, verified identities.
+                # On the secret-file enrollment path this also imports any
+                # operator-mounted storage states before judging readiness.
+                if ensure_sso_sessions_verified(handle):
+                    cookie_a, cookie_b = load_program_session_cookies(handle, clean_url)
+                else:
+                    cookie_a, cookie_b = "", ""
             except Exception:  # noqa: BLE001 - fail-closed external boundary
                 cookie_a, cookie_b = "", ""
             if cookie_a and cookie_b and cookie_a != cookie_b:
@@ -176,6 +186,16 @@ def diff_identities(
             ("account_b", {"Cookie": cookies["account_b"]}),
         ]
         secrets = [cookies["account_a"], cookies["account_b"]]
+        # Redact every individual cookie pair and bare value too: a server
+        # echoing one pair (or one value) must not leak it via captures.
+        for header in (cookies["account_a"], cookies["account_b"]):
+            for part in header.split(";"):
+                part = part.strip()
+                if not part:
+                    continue
+                secrets.append(part)
+                if "=" in part:
+                    secrets.append(part.split("=", 1)[1].strip())
     else:
         identities = [
             ("anonymous", {}),
