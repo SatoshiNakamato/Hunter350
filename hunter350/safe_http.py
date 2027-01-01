@@ -372,13 +372,55 @@ def _sanitized_endpoint_fields(raw_url) -> dict[str, object]:
 
 _HTTP_DIAG_WINDOW_SECONDS = 60.0
 _HTTP_DIAG_MAX_KEYS = 256
+# Keys beyond the full-key cap aggregate into coarse overflow buckets
+# keyed by (event, phase, status, exception) — never by host/path, so
+# bucket cardinality stays tiny. A single catch-all bucket absorbs any
+# further cardinality. Total state is therefore hard-bounded at
+# _HTTP_DIAG_MAX_KEYS + _HTTP_DIAG_MAX_OVERFLOW_KEYS + 1 entries no
+# matter how many distinct endpoints the worker ever sees, and repeats
+# of unseen keys can never degrade into one log line per request.
+_HTTP_DIAG_MAX_OVERFLOW_KEYS = 16
 _HTTP_DIAG_LOCK = threading.Lock()
 _HTTP_DIAG_STATE: dict[tuple, dict] = {}
+_HTTP_DIAG_OVERFLOW: dict[tuple, dict] = {}
 
 
 def _reset_http_diagnostic_aggregator() -> None:
     with _HTTP_DIAG_LOCK:
         _HTTP_DIAG_STATE.clear()
+        _HTTP_DIAG_OVERFLOW.clear()
+
+
+def _diag_summary_fields(identity: dict, count: int) -> dict[str, object]:
+    summary: dict[str, object] = {
+        "phase": identity.get("phase"),
+        "exception_type": identity.get("exception_type"),
+        "count": count,
+        "window_seconds": int(_HTTP_DIAG_WINDOW_SECONDS),
+    }
+    if identity.get("overflow"):
+        summary["overflow"] = True
+    else:
+        summary["host"] = identity.get("host")
+        summary["path_class"] = identity.get("path_class")
+    if identity.get("http_status") is not None:
+        summary["http_status"] = identity["http_status"]
+    elif identity.get("error_class") is not None:
+        summary["error_class"] = identity["error_class"]
+    return summary
+
+
+def _diag_touch(entry: dict, identity: dict, fields: dict, current: float):
+    """Advance one entry's window; return (summary_or_None, emit_now)."""
+    if current - entry["window_start"] >= _HTTP_DIAG_WINDOW_SECONDS:
+        summary = None
+        if entry["count"] > 1:
+            summary = _diag_summary_fields(identity, entry["count"])
+        entry["window_start"] = current
+        entry["count"] = 1
+        return summary, True
+    entry["count"] += 1
+    return None, False
 
 
 def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None) -> None:
@@ -402,36 +444,69 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
         str(status_key),
         str(fields.get("exception_type") or ""),
     )
-    summary: dict[str, object] | None = None
+    identity = {
+        "phase": fields.get("phase"),
+        "host": fields.get("host"),
+        "path_class": fields.get("path_class"),
+        "exception_type": fields.get("exception_type"),
+    }
+    if "http_status" in fields:
+        identity["http_status"] = fields["http_status"]
+    elif "error_class" in fields:
+        identity["error_class"] = fields["error_class"]
+    overflow_key = (
+        event,
+        str(fields.get("phase") or ""),
+        str(status_key),
+        str(fields.get("exception_type") or ""),
+    )
+    summaries: list[dict[str, object]] = []
     emit_now = True
+    emitted_fields = fields
     with _HTTP_DIAG_LOCK:
         entry = _HTTP_DIAG_STATE.get(key)
-        if entry is None:
-            if len(_HTTP_DIAG_STATE) < _HTTP_DIAG_MAX_KEYS:
-                _HTTP_DIAG_STATE[key] = {"window_start": current, "count": 1}
-        elif current - entry["window_start"] >= _HTTP_DIAG_WINDOW_SECONDS:
-            if entry["count"] > 1:
-                summary = {
-                    "phase": fields.get("phase"),
-                    "host": fields.get("host"),
-                    "path_class": fields.get("path_class"),
-                    "exception_type": fields.get("exception_type"),
-                    "count": entry["count"],
-                    "window_seconds": int(_HTTP_DIAG_WINDOW_SECONDS),
-                }
-                if "http_status" in fields:
-                    summary["http_status"] = fields["http_status"]
-                else:
-                    summary["error_class"] = fields.get("error_class")
-            entry["window_start"] = current
-            entry["count"] = 1
+        if entry is not None:
+            summary, emit_now = _diag_touch(entry, identity, fields, current)
+            if summary is not None:
+                summaries.append(summary)
         else:
-            entry["count"] += 1
-            emit_now = False
-    if summary is not None:
-        emit(event + "_summary", **summary)
+            if len(_HTTP_DIAG_STATE) >= _HTTP_DIAG_MAX_KEYS:
+                # Reclaim expired full keys before resorting to overflow;
+                # their counts are summarized, never silently dropped.
+                for stale_key in [k for k, v in _HTTP_DIAG_STATE.items()
+                                  if current - v["window_start"]
+                                  >= _HTTP_DIAG_WINDOW_SECONDS]:
+                    stale = _HTTP_DIAG_STATE.pop(stale_key)
+                    if stale["count"] > 1:
+                        summaries.append(_diag_summary_fields(
+                            stale["identity"], stale["count"]))
+            if len(_HTTP_DIAG_STATE) < _HTTP_DIAG_MAX_KEYS:
+                _HTTP_DIAG_STATE[key] = {
+                    "window_start": current, "count": 1, "identity": identity}
+            else:
+                bucket = _HTTP_DIAG_OVERFLOW.get(overflow_key)
+                if bucket is None and len(_HTTP_DIAG_OVERFLOW) >= _HTTP_DIAG_MAX_OVERFLOW_KEYS:
+                    overflow_key = ("__overflow_catch_all__",)
+                    bucket = _HTTP_DIAG_OVERFLOW.get(overflow_key)
+                if bucket is None:
+                    _HTTP_DIAG_OVERFLOW[overflow_key] = {
+                        "window_start": current, "count": 1,
+                        "identity": {**identity, "host": None,
+                                     "path_class": None, "overflow": True}}
+                    emitted_fields = {**fields, "overflow": True}
+                else:
+                    summary, emit_now = _diag_touch(
+                        bucket, {**identity, "host": None,
+                                 "path_class": None, "overflow": True},
+                        fields, current)
+                    if summary is not None:
+                        summaries.append(summary)
+                    if emit_now:
+                        emitted_fields = {**fields, "overflow": True}
+    for pending in summaries:
+        emit(event + "_summary", **pending)
     if emit_now:
-        emit(event, **fields)
+        emit(event, **emitted_fields)
 
 
 class _DiagnosticOpenerDirector(OpenerDirector):

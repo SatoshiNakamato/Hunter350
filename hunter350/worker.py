@@ -84,13 +84,46 @@ def _runtime_build_identity() -> dict:
     }
 
 
+_MEMORY_EVENT_KEYS = ("max", "high", "oom", "oom_kill", "oom_group_kill")
+
+
+def _memory_event_deltas(previous: object, current: object) -> dict:
+    """Per-cycle deltas for cgroup-v2 ``memory.events`` counters.
+
+    The counters are cumulative for the cgroup's lifetime; the delta is
+    the pressure attributable to the bracketed window. ``max`` counts
+    times usage was about to exceed ``memory.max`` (kernel cgroup-v2
+    semantics) — it is not a count of successful reclamations and does
+    not identify what was reclaimed. Semantics per counter:
+
+    - both samples present and current >= previous: current - previous
+    - current < previous (counter reset/restart inside the window):
+      the current value (counts since the reset — a lower bound)
+    - either sample missing or non-integer: ``None`` (unknown, never
+      silently zero)
+    """
+    deltas: dict[str, int | None] = {}
+    for key in _MEMORY_EVENT_KEYS:
+        before = previous.get(key) if isinstance(previous, dict) else None
+        after = current.get(key) if isinstance(current, dict) else None
+        if isinstance(before, bool) or isinstance(after, bool) \
+                or not isinstance(before, int) or not isinstance(after, int):
+            deltas[key] = None
+        elif after >= before:
+            deltas[key] = after - before
+        else:
+            deltas[key] = after
+    return deltas
+
+
 def _peak_delta_mb(previous: object, current: object) -> int | None:
     """New cgroup high-water since the previous cycle snapshot.
 
-    ``memory.peak`` is a lifetime-max scalar (including reclaimable page
-    cache), so the per-cycle delta is what attributes a new high-water
-    mark to the cycle (and, with the stat breakdown, the stage class)
-    that set it. None when either sample is unknown.
+    ``memory.peak`` is a lifetime-max scalar, not a per-cycle gauge:
+    once it saturates (e.g. at the cgroup limit) its delta stays zero
+    even if pressure recurs every cycle. Recurring pressure is visible
+    in the ``memory.events`` ``max``/``high`` deltas instead. None when
+    either sample is unknown.
     """
     if isinstance(previous, int) and isinstance(current, int):
         return max(0, current - previous)
@@ -637,6 +670,8 @@ def run_worker(
     cycle_failure_count = 0
     boot_id = uuid.uuid4().hex
     previous_cycle_peak_mb: int | None = None
+    previous_cycle_events: dict | None = None
+    cycle_start_pressure: dict | None = None
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -679,6 +714,12 @@ def run_worker(
         )
         try:
             pressure = memory_snapshot()
+            # Baseline for cycle-1 attribution: without it the first
+            # cycle has no delta reference at all.
+            if isinstance(pressure.get("memory_peak_mb"), int):
+                previous_cycle_peak_mb = pressure["memory_peak_mb"]
+            if isinstance(pressure.get("memory_events"), dict):
+                previous_cycle_events = pressure["memory_events"]
             events = pressure.get("memory_events", {})
             print(
                 "Worker cgroup memory diagnostic: "
@@ -705,6 +746,10 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
+            try:
+                cycle_start_pressure = memory_snapshot()
+            except Exception:  # noqa: BLE001 - diagnostics must never break the cycle
+                cycle_start_pressure = None
             cycle_id = f"{boot_id}:{cycles:06d}"
             set_log_fields(cycle_id=cycle_id, program_handle="none")
             _mark_worker_progress()
@@ -769,6 +814,14 @@ def run_worker(
                 _peak_delta = _peak_delta_mb(previous_cycle_peak_mb, _cycle_peak_mb)
                 if isinstance(_cycle_peak_mb, int):
                     previous_cycle_peak_mb = _cycle_peak_mb
+                _start_events = (cycle_start_pressure or {}).get("memory_events") \
+                    if isinstance(cycle_start_pressure, dict) else None
+                _events_delta = _memory_event_deltas(
+                    _start_events if isinstance(_start_events, dict)
+                    else previous_cycle_events,
+                    pressure.get("memory_events"))
+                if isinstance(pressure.get("memory_events"), dict):
+                    previous_cycle_events = pressure["memory_events"]
                 print(
                     f"Worker cgroup memory after cycle {cycles}: "
                     f"process_memory_trimmed={reclaimed}; "
@@ -779,6 +832,7 @@ def run_worker(
                     f"limit={pressure.get('limit_mb', 'unknown')}MB; "
                     f"available={pressure.get('available_mb', 'unknown')}MB; "
                     f"memory_events={pressure.get('memory_events') or 'unavailable'}; "
+                    f"memory_events_delta_since_cycle_start={_events_delta}; "
                     f"memory_stat_mb={pressure.get('memory_stat_mb') or 'unavailable'}; "
                     f"top_process_rss={process_memory_top()}." ,
                     flush=True,

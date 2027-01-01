@@ -72,8 +72,13 @@ by the executor pattern proven by `nuclei.scan`.
   locally, then publishes the encrypted snapshot remotely with
   read-back decode verification (`research_state_sync`), coalesced to
   a 60–3600 s cadence. Knowledge events flow research-memory → local
-  spool → SQLite. The knowledge SQLite is additionally dual-written
-  by a verified snapshot sync from the save path (see below).
+  spool → SQLite. The knowledge SQLite is additionally backed up by
+  periodic parity-verified encrypted snapshots published from the
+  save path on the same coalesced cadence (see below). This is
+  snapshot replication, not per-mutation row-level dual-write:
+  direct `KnowledgeStore` writes (startup seeding in `worker.py`,
+  `public_research.py`, `self_evolution.py`) do not trigger it, so a
+  snapshot can lag those mutations until the next save-path sync.
 - **Staged migration:** `--stage-state-snapshot` copies the research
   JSON and a consistent SQLite backup, uploads encrypted
   content-addressed chunks (≤512 KiB, 32 MiB/source cap), and commits
@@ -111,19 +116,43 @@ and a failure-driven attempt increment intentionally mints a new run.
 
 ## Runtime memory accounting (Northflank)
 
-`memory.current` includes page cache, so on a 512 MiB cgroup any
-sustained file I/O (Chromium libraries/profile, SQLite, state files)
-grows cache toward the limit: `memory.peak` saturating at ~488 MB and
-`memory.events.max` incrementing (with `oom*` at zero) means the
-kernel repeatedly reclaimed cache under allocation — expected
-pressure accounting, not anonymous-memory exhaustion. Admission
-decisions therefore use cache-adjusted figures (`working_set` =
+What the Northflank observations do and do not prove (cgroup-v2
+semantics; see the kernel cgroup-v2 documentation):
+
+- `memory.current` includes page cache. A stat breakdown measured at
+  one moment (e.g. substantial inactive/active file cache alongside
+  ~101 MB Python RSS, operator-supplied 2026-12-31) describes memory
+  composition *at that moment only*.
+- `memory.peak` is a lifetime high-water mark since cgroup creation.
+  Its value having reached the ~488 MB limit records that usage once
+  approached the limit; the composition (anon vs file cache vs
+  kernel) at the moment the peak was set was not captured and cannot
+  be reconstructed from later snapshots. The historical peak's exact
+  cause is therefore **unproven**.
+- `memory.events.max` counts how often usage was about to exceed
+  `memory.max`. An observed value of 1950 proves repeated
+  approach-to-limit pressure episodes; it does not count successful
+  reclamations, identify what was reclaimed, or prove page cache was
+  the cause. Zero `oom`/`oom_kill` counters are encouraging (no OOM
+  events recorded) but do not establish the pressure source either.
+
+Admission decisions use cache-adjusted figures (`working_set` =
 anon + active_file + shmem + resident kernel; headroom =
-limit − working_set) rather than raw current. The after-cycle log
-reports `peak_delta_since_last_cycle` and `working_set` so a new
-high-water mark can be attributed to its cycle; the offline 512 MiB
-CI workflow runs unit tests only (no Chromium, live I/O, or tool
-subprocesses) and does not model production cache fill.
+limit − working_set) rather than raw current; that guard behavior is
+unchanged. For attribution going forward, measurements are labelled
+by kind: the worker captures a startup baseline and reports
+per-cycle `memory.events` deltas (`max`/`high`/`oom`/`oom_kill`/
+`oom_group_kill`) plus cumulative counters, and heavy stages
+(browser/Chromium, nuclei, validation, …) run under
+`serialized_memory_stage`/`exclusive_memory_stage`, which snapshot
+current/stat/working-set before and after and sample peaks during
+the stage. A zero `peak_delta` once the lifetime peak is saturated
+means only "no new high-water mark", not "no pressure" — recurring
+pressure shows in the events deltas. Stage snapshots establish
+correlation around a stage, not proof that the stage set the peak.
+The offline 512 MiB CI workflow runs unit tests only (no Chromium,
+live I/O, or tool subprocesses) and does not model production
+workload pressure.
 
 ## Verification
 

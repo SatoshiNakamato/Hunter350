@@ -14,6 +14,10 @@ from urllib.error import URLError
 from urllib.request import Request
 
 from hunter350.safe_http import (
+    _HTTP_DIAG_MAX_KEYS,
+    _HTTP_DIAG_MAX_OVERFLOW_KEYS,
+    _HTTP_DIAG_OVERFLOW,
+    _HTTP_DIAG_STATE,
     _emit_http_diagnostic,
     _PinnedHTTPSConnection,
     _reset_http_diagnostic_aggregator,
@@ -431,11 +435,80 @@ class HttpDiagnosticAggregationTests(unittest.TestCase):
         # The original key is still inside its window.
         self.assertEqual(self._emit(self._fields(), now=103.0), [])
 
-    def test_aggregator_key_cap_preserves_emission(self):
+    def test_aggregator_key_cap_is_bounded_and_overflow_aggregates(self):
+        # 300 unique hosts (same operation/status): the first 256 keys
+        # emit individually; the rest share one coarse overflow bucket
+        # keyed by (event, phase, status, exception), so total first-
+        # window emission is bounded instead of one line per request.
         emitted = 0
         for index in range(300):
             emitted += len(self._emit(self._fields(host=f"h{index}.example.com"), now=100.0))
-        self.assertEqual(emitted, 300)
+        self.assertEqual(emitted, _HTTP_DIAG_MAX_KEYS + 1)
+        self.assertLessEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+        self.assertLessEqual(len(_HTTP_DIAG_OVERFLOW), _HTTP_DIAG_MAX_OVERFLOW_KEYS + 1)
+
+    def test_repeats_after_cap_reached_are_aggregated_not_logged(self):
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        # An unseen key after the cap emits once (overflow bucket)...
+        first = self._emit(self._fields(host="late.example.com"), now=101.0)
+        self.assertEqual(len(first), 1)
+        self.assertTrue(first[0].get("overflow"))
+        self.assertEqual(first[0]["host"], "late.example.com")
+        # ...and its repeats are counted, not logged.
+        for now in (102.0, 103.0, 104.0):
+            self.assertEqual(self._emit(self._fields(host="late.example.com"), now=now), [])
+        self.assertEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+
+    def test_overflow_window_rollover_summarizes_without_host(self):
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        self._emit(self._fields(host="late.example.com"), now=101.0)
+        self._emit(self._fields(host="late.example.com"), now=102.0)
+        self._emit(self._fields(host="late.example.com"), now=103.0)
+        # Keep the full-key table unexpired (steady churn) so the late
+        # key cannot be promoted; its bucket window must roll over.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=161.0)
+        rollover = self._emit(self._fields(host="late.example.com"), now=162.0)
+        summaries = [row for row in rollover if row["event"].endswith("_summary")]
+        self.assertEqual(len(summaries), 1)
+        self.assertTrue(summaries[0].get("overflow"))
+        self.assertEqual(summaries[0]["count"], 3)
+        self.assertNotIn("host", summaries[0])
+        self.assertNotIn("path_class", summaries[0])
+        self.assertEqual(summaries[0]["http_status"], 404)
+        self.assertEqual(summaries[0]["phase"], "discovery_observe")
+
+    def test_expired_entries_purged_and_summarized_under_pressure(self):
+        # Fill the table at t=100, repeat one key so it has a count.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        self._emit(self._fields(host="fill0.example.com"), now=101.0)
+        self._emit(self._fields(host="fill0.example.com"), now=102.0)
+        # At t=200 every window is expired; a new key purges them (the
+        # counted one summarizes) instead of overflowing.
+        lines = self._emit(self._fields(host="fresh.example.com"), now=200.0)
+        events = [row["event"] for row in lines]
+        self.assertIn("http_error_response", events)
+        summaries = [row for row in lines if row["event"].endswith("_summary")]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["host"], "fill0.example.com")
+        self.assertEqual(summaries[0]["count"], 3)
+        self.assertEqual(len(_HTTP_DIAG_STATE), 1)
+        self.assertEqual(len(_HTTP_DIAG_OVERFLOW), 0)
+
+    def test_overflow_path_never_leaks_secrets(self):
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        rendered = ""
+        for now in (101.0, 102.0, 103.0):
+            lines = self._emit(self._fields(host="late.example.com"), now=now)
+            rendered += json.dumps(lines)
+        lines = self._emit(self._fields(host="late.example.com"), now=200.0)
+        rendered += json.dumps(lines)
+        for secret in ("never-log-token", "creds", "secret-path"):
+            self.assertNotIn(secret, rendered)
 
 
 if __name__ == "__main__":

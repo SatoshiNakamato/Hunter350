@@ -627,7 +627,7 @@ def _memory_stage(name: str, *, exclusive: bool):
                                 )
                             for key in (
                                 "file_cache_mb", "inactive_file_mb", "active_file_mb",
-                                "shmem_mb", "slab_reclaimable_mb",
+                                "shmem_mb", "slab_reclaimable_mb", "working_set_mb",
                             ):
                                 value = snapshot.get(key)
                                 if isinstance(value, int):
@@ -698,6 +698,8 @@ def _memory_stage(name: str, *, exclusive: bool):
                         f"peak_shmem={peak.get('shmem_mb')}MB; "
                         f"peak_slab_reclaimable={peak.get('slab_reclaimable_mb')}MB; "
                         f"peak_anon={peak.get('anon_mb')}MB; "
+                        f"peak_working_set={peak.get('working_set_mb')}MB; "
+                        f"working_set_after={after.get('working_set_mb')}MB; "
                         f"limit={after.get('limit_mb')}MB; "
                         f"available={after.get('available_mb')}MB; "
                         f"peak_process_rss_top={peak_processes}; "

@@ -590,8 +590,10 @@ class ResearchMemory:
     def _sync_knowledge_snapshot(self) -> None:
         """Publish a parity-verified encrypted snapshot of the knowledge DB.
 
-        Best-effort dual-write, coalesced to the same cadence as the
-        research snapshot: staging streams a consistent SQLite backup
+        Best-effort periodic encrypted snapshot backup (not
+        per-mutation row-level replication: direct KnowledgeStore
+        writes outside this save path do not trigger it), coalesced
+        to the same cadence as the research snapshot: staging streams a consistent SQLite backup
         (backup API) as encrypted chunks and verifies integrity plus
         per-table row counts by read-back before success is reported.
         The local SQLite index remains authoritative; any failure

@@ -432,6 +432,41 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(_peak_delta_mb("unknown", 488), None)
         self.assertEqual(_peak_delta_mb(300, None), None)
 
+    def test_memory_event_deltas_cover_baseline_saturation_and_resets(self):
+        from hunter350.worker import _memory_event_deltas, _peak_delta_mb
+
+        zero = {"max": 0, "high": 0, "oom": 0, "oom_kill": 0, "oom_group_kill": 0}
+        # First cycle: startup baseline (zeroes) brackets cycle 1.
+        after_cycle1 = {"max": 12, "high": 3, "oom": 0, "oom_kill": 0,
+                        "oom_group_kill": 0}
+        self.assertEqual(
+            _memory_event_deltas(zero, after_cycle1),
+            {"max": 12, "high": 3, "oom": 0, "oom_kill": 0, "oom_group_kill": 0})
+        # Lifetime peak already saturated at the limit: peak delta is 0
+        # even though pressure recurs — events.max delta carries it.
+        self.assertEqual(_peak_delta_mb(488, 488), 0)
+        after_cycle2 = {"max": 40, "high": 9, "oom": 0, "oom_kill": 0,
+                        "oom_group_kill": 0}
+        self.assertEqual(_memory_event_deltas(after_cycle1, after_cycle2)["max"], 28)
+        # No baseline at all: unknown, never silently zero.
+        self.assertEqual(
+            _memory_event_deltas(None, after_cycle1),
+            {key: None for key in
+             ("max", "high", "oom", "oom_kill", "oom_group_kill")})
+        # Missing counters in the current sample stay unknown per-key.
+        partial = _memory_event_deltas(zero, {"max": 5})
+        self.assertEqual(partial["max"], 5)
+        self.assertIsNone(partial["oom_kill"])
+        # Counter reset/restart inside the window: counts since reset.
+        restarted = {"max": 2, "high": 0, "oom": 0, "oom_kill": 0,
+                     "oom_group_kill": 0}
+        self.assertEqual(_memory_event_deltas(after_cycle2, restarted)["max"], 2)
+        # Non-integer / bool samples are unknown, not coerced.
+        weird = _memory_event_deltas({"max": True, "high": "3"}, after_cycle1)
+        self.assertIsNone(weird["max"])
+        self.assertIsNone(weird["high"])
+        self.assertEqual(_memory_event_deltas("junk", after_cycle1)["max"], None)
+
     def test_worker_releases_unused_process_memory_after_each_cycle(self):
         with (
             tempfile.TemporaryDirectory() as directory,
