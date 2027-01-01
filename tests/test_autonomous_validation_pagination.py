@@ -243,9 +243,10 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 self.program, self.scan, max_checks=2, delay=0,
             )
         # The sample GET endpoints have no query parameters, GraphQL path, or
-        # auth hints, so only the CORS preflight actually executes. Adapters
-        # owned by other passes (SSRF chain) must never be claimed here.
-        self.assertEqual(result["adapters"], ["cors_preflight"])
+        # auth hints, so only the CORS preflight and the once-per-host
+        # sensitive-path probe actually execute. Adapters owned by other
+        # passes (SSRF chain) must never be claimed here.
+        self.assertEqual(result["adapters"], ["cors_preflight", "sensitive_path_exposure"])
 
     def test_missing_or_nonlist_methods_get_explicit_unknown_skip_disposition(self):
         # declared_methods absent/None/non-list is also "method unknown": the
@@ -905,6 +906,10 @@ class LiveValidationPaginationTests(unittest.TestCase):
             {"status": 302, "headers": {
                 "Location": "https://hunter350.invalid/reset"
             }, "body": "", "has_set_cookie": False},
+            # Sensitive-path probes (once per host) see inert 404s.
+            {"status": 404, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 404, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 404, "headers": {}, "body": "", "has_set_cookie": False},
         ]
         patches = list(self._patches())
         patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
@@ -936,6 +941,10 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "Cache-Control": "public, max-age=60", "Age": "2",
                 "X-Cache": "HIT",
             }, "body": "", "has_set_cookie": False},
+            # Sensitive-path probes (once per host) see inert 404s.
+            {"status": 404, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 404, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 404, "headers": {}, "body": "", "has_set_cookie": False},
         ]
         patches = list(self._patches())
         patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)

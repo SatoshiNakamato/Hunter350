@@ -61,7 +61,7 @@ AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor",
 LIVE_CHECK_ADAPTERS = (
     "cors_preflight", "reflected_input_canary", "sql_syntax_error_canary",
     "template_expression_canary", "open_redirect_canary", "graphql_read_only",
-    "owned_synthetic_authorization",
+    "sensitive_path_exposure", "owned_synthetic_authorization",
 )
 
 
@@ -342,6 +342,60 @@ def _retry_after_seconds(response: dict, default: int = 60) -> int:
             except (TypeError, ValueError, OverflowError):
                 pass
     return max(1, min(int(default), 86400))
+
+
+_SENSITIVE_PATHS = ("/.git/config", "/.git/HEAD", "/.env")
+_ENV_SECRET_KEY_RE = None
+
+
+def _sensitive_path_urls(url: str) -> list[str]:
+    """Root-relative probe URLs for the endpoint's host (bounded, GET-only)."""
+    parsed = urlsplit(str(url or ""))
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return []
+    port = f":{parsed.port}" if parsed.port not in (None, 443) else ""
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return [f"https://{host}{port}{path}" for path in _SENSITIVE_PATHS]
+
+
+def _sensitive_path_signal(path: str, status, content_type: str, body: str) -> tuple[bool, str]:
+    """Decide exposure from status/content-type/body markers (body transient).
+
+    Requires a 200, a non-HTML content type (SPA fallbacks must never
+    count), and a path-specific structural marker. The body itself is
+    never retained by callers — only status/size/hash/marker booleans.
+    """
+    try:
+        status_code = int(status)
+    except (TypeError, ValueError):
+        return False, ""
+    if status_code != 200:
+        return False, ""
+    if "text/html" in str(content_type or "").lower():
+        return False, ""
+    text = str(body or "")
+    if path == "/.git/config":
+        if "[core]" in text and "repositoryformatversion" in text:
+            return True, "git_config_structure"
+        return False, ""
+    if path == "/.git/HEAD":
+        stripped = text.strip()
+        if stripped.startswith("ref: refs/") or (len(stripped) == 40 and all(
+                ch in "0123456789abcdef" for ch in stripped.lower())):
+            return True, "git_head_ref"
+        return False, ""
+    if path == "/.env":
+        global _ENV_SECRET_KEY_RE
+        if _ENV_SECRET_KEY_RE is None:
+            _ENV_SECRET_KEY_RE = re.compile(
+                r"(?im)^[A-Za-z0-9_.\-]*?(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE)[A-Za-z0-9_.\-]*\s*=\s*\S+"
+            )
+        if _ENV_SECRET_KEY_RE.search(text[:65536]):
+            return True, "env_secret_assignment"
+        return False, ""
+    return False, ""
 
 
 def _endpoint_inventory_entry_valid(endpoint: object) -> bool:
@@ -1281,6 +1335,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     rate_limited = False
     retry_after_seconds = 0
     request_budget_hit = False
+    sensitive_path_hosts: set[str] = set()
     def budget_available() -> bool:
         nonlocal request_budget_hit
         if requests >= request_limit:
@@ -1931,6 +1986,50 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "status": "SKIPPED_NO_OWNED_FIXTURE",
                     "proof_status": "NOT_PROVEN",
                 })
+
+        # 6. Sensitive-path exposure probe (once per host per pass). GET-only,
+        # bounded path list; bodies are inspected transiently for structural
+        # markers and never retained (status/size/hash/booleans only). A
+        # signal is a lead for the evidence gate, never a proven finding.
+        endpoint_host = (urlsplit(url).hostname or "").lower()
+        if (
+            can_get and endpoint_host and endpoint_host not in sensitive_path_hosts
+            and active_allowed and permitted(endpoint)
+        ):
+            sensitive_path_hosts.add(endpoint_host)
+            adapters_run.add("sensitive_path_exposure")
+            for probe_url in _sensitive_path_urls(url):
+                if not budget_available():
+                    break
+                observed = paced_request(probe_url)
+                requests += 1
+                retry_after_seconds = _retry_after_seconds(observed)
+                if retry_after_seconds:
+                    rate_limited = True
+                    results.append({"url": probe_url, "check": "RATE_LIMIT_GUARD",
+                                    "status": "RATE_LIMITED_STOP",
+                                    "http_status": observed.get("status"),
+                                    "retry_after_seconds": retry_after_seconds})
+                    break
+                body = observed.pop("body", "") if isinstance(observed, dict) else ""
+                probe_headers = observed.get("headers") or {}
+                content_type = str(probe_headers.get("Content-Type") or "")
+                probe_path = urlsplit(probe_url).path
+                signal, marker = _sensitive_path_signal(
+                    probe_path, observed.get("status"), content_type, body)
+                results.append({
+                    "url": probe_url, "scope_reference": endpoint["scope_reference"],
+                    "check": "SENSITIVE_PATH_EXPOSURE", "path": probe_path,
+                    "http_status": observed.get("status"),
+                    "content_type": content_type[:120],
+                    "body_bytes": len(body.encode("utf-8", errors="ignore")),
+                    "body_sha256": hashlib.sha256(body.encode()).hexdigest() if body else "",
+                    "signal_marker": marker,
+                    "status": "EXPOSURE_SIGNAL" if signal else "NOT_OBSERVED",
+                    "proof_status": "NOT_PROVEN", "redirects_followed": False,
+                })
+            if rate_limited:
+                break
 
         # If the request budget was reached while this endpoint was being
         # processed, leave its cursor in place so the next worker cycle retries it

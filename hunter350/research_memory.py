@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import functools
 import gc
 import hashlib
 import json
@@ -14,6 +15,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +32,16 @@ DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 MAX_RESEARCH_STATE_BYTES = 8 * 1024 * 1024
 MAX_RECOVERABLE_RESEARCH_STATE_BYTES = 256 * 1024 * 1024
+def _state_locked(fn):
+    """Serialize state mutation + save so concurrent recorders cannot lose
+    updates or interleave whole-state snapshots (RLock: record -> save)."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._state_lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 MAX_NESTED_COLLECTION_ITEMS = 500
 STATE_COLLECTION_LIMITS = {
     "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
@@ -357,6 +369,7 @@ def _prune_stale_research_temp_files(
 
 class ResearchMemory:
     def __init__(self, path: str | None = None):
+        self._state_lock = threading.RLock()
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
@@ -798,6 +811,7 @@ class ResearchMemory:
             "ready": ready,
         }
 
+    @_state_locked
     def save(self, *, sync_remote: bool = True):
         """Durably replace bounded state while retaining the previous valid snapshot."""
         _compact_state_collections(self.state)
@@ -2096,6 +2110,7 @@ class ResearchMemory:
             ),
         )
 
+    @_state_locked
     def record_validated_chain_findings(self, handle: str, findings: list[dict]) -> int:
         """Persist gate-validated findings as cross-cycle chain components.
 
@@ -2152,6 +2167,7 @@ class ResearchMemory:
             self.save()
         return recorded
 
+    @_state_locked
     def validated_chain_findings(self, handle: str) -> list[dict]:
         """Return persisted gate-validated chain components for one program."""
         root = self.state.setdefault("chain_findings", {}).get(str(handle or ""), {})
@@ -2162,6 +2178,7 @@ class ResearchMemory:
             key=lambda row: str(row.get("id") or ""),
         )
 
+    @_state_locked
     def record_chain_edges(self, handle: str, edges: list[dict]) -> int:
         """Persist assessor-proven dependency edges for cross-cycle chaining.
 
@@ -2209,6 +2226,7 @@ class ResearchMemory:
             self.save()
         return recorded
 
+    @_state_locked
     def chain_edges_for(self, handle: str) -> list[dict]:
         """Return persisted proven dependency edges for one program."""
         root = self.state.setdefault("chain_edges", {}).get(str(handle or ""), {})
@@ -2222,6 +2240,7 @@ class ResearchMemory:
             ),
         )
 
+    @_state_locked
     def delivered_chain_signatures(self, handle: str) -> set[str]:
         """Chain signatures already included in a delivered operator email."""
         root = self.state.setdefault("chain_deliveries", {}).get(str(handle or ""), {})
@@ -2229,6 +2248,7 @@ class ResearchMemory:
             return set()
         return {str(key) for key in root}
 
+    @_state_locked
     def record_delivered_chain_signatures(self, handle: str, signatures: list[str]) -> int:
         """Remember delivered chain signatures so cycles cannot re-report them."""
         program = str(handle or "").strip()[:120]

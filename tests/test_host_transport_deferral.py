@@ -97,8 +97,9 @@ class HostTransportDeferralTests(unittest.TestCase):
         # the consecutive-failure threshold instead of one attempt per
         # check per endpoint (12 attempts without the breaker).
         self.assertEqual(calls["refusing"], 3)
-        # The healthy host is unaffected and fully checked this pass.
-        self.assertEqual(calls["healthy"], 6)
+        # The healthy host is unaffected and fully checked this pass, plus
+        # the once-per-host sensitive-path probe (3 bounded GETs).
+        self.assertEqual(calls["healthy"], 9)
         results = outcome["results"]
         deferred = [row for row in results
                     if row.get("check") == "HOST_TRANSPORT_DEFERRED"]
@@ -125,8 +126,11 @@ class HostTransportDeferralTests(unittest.TestCase):
               "declared_methods": ["GET"], "query_parameter_names": [],
               "class_hints": []} for i in range(2)]
         )
+        # Script covers per-endpoint checks (2 each) plus the once-per-host
+        # sensitive-path probe (3): successes keep consecutive failures < 3.
         script = iter([_failure(), _failure(), _success(),
-                       _failure(), _failure(), _success()])
+                       _failure(), _failure(), _success(),
+                       _success(), _success(), _success(), _success()])
         calls = {"count": 0}
 
         def request_side_effect(_url, **_kwargs):
@@ -137,7 +141,7 @@ class HostTransportDeferralTests(unittest.TestCase):
             return {"status": 204}
 
         outcome = self._run(scan, request_side_effect, cors_side_effect)
-        self.assertEqual(calls["count"], 4)
+        self.assertEqual(calls["count"], 7)  # 2 endpoint checks x2 + 3 sensitive-path probes
         deferred = [row for row in outcome["results"]
                     if row.get("check") == "HOST_TRANSPORT_DEFERRED"]
         self.assertEqual(deferred, [])
