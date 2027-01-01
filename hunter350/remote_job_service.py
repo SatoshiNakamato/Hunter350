@@ -97,7 +97,12 @@ def _persisted_epoch(value: object) -> float:
     coordinator's persisted-number rule)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:
+        # Oversized JSON integers are unrepresentable as float;
+        # malformed here, so they read as 0 (see coordinator rule).
+        return 0.0
     return result if math.isfinite(result) else 0.0
 
 

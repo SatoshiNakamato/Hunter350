@@ -188,6 +188,23 @@ class RemoteJobServiceTests(unittest.TestCase):
         self.assertEqual(run_ref, "request-777")
         self.assertEqual(epoch, 0)
 
+    def test_adoption_tolerates_oversized_dispatched_epoch(self):
+        # float(10**400) raises OverflowError; an oversized persisted
+        # dispatched_epoch must read as 0, never crash the cycle.
+        manifest = _manifest()
+        remote_job_service.record_nuclei_dispatch(
+            self.coordinator, manifest, "request-888")
+        for bad in (10 ** 400, -(10 ** 400)):
+            with self.subTest(sign="positive" if bad > 0 else "negative"):
+                document, revision = self.store.read_document("remote-jobs")
+                document["jobs"][0]["dispatched_epoch"] = bad
+                self.store.write_document(
+                    "remote-jobs", document, expected_sha=revision)
+                run_ref, epoch = remote_job_service.adopt_dispatched_nuclei(
+                    self.coordinator, manifest)
+                self.assertEqual(run_ref, "request-888")
+                self.assertEqual(epoch, 0)
+
     def test_result_record_stores_and_commits_once(self):
         manifest = _manifest()
         remote_job_service.record_nuclei_dispatch(

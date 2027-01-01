@@ -565,5 +565,99 @@ class HttpDiagnosticAggregationTests(unittest.TestCase):
         self.assertIsNone(summaries[0].get("exception_type"))
 
 
+    def _fill_diagnostic_tables(self):
+        # Saturate full keys (256) and coarse overflow buckets (16) so
+        # further distinct identities must use catch-all buckets.
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=100.0)
+        for status in range(400, 400 + _HTTP_DIAG_MAX_OVERFLOW_KEYS):
+            self._emit(self._fields(host="late.example.com",
+                                    http_status=status), now=101.0)
+
+    def _emit_event(self, event, fields, now):
+        from contextlib import redirect_stdout
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _emit_http_diagnostic(event, fields, now=now)
+        return [json.loads(line)
+                for line in buffer.getvalue().splitlines() if line.strip()]
+
+    def test_unique_operation_and_event_labels_stay_bounded(self):
+        # Unknown operation/event labels normalize into bounded
+        # "__other__" catch-all categories: flooding hundreds of
+        # unique labels cannot grow aggregator state without limit,
+        # while known labels keep their own separation.
+        from hunter350.safe_http import _DIAG_KNOWN_EVENTS, _DIAG_KNOWN_PHASES
+
+        self._fill_diagnostic_tables()
+        transport = {"phase": "discovery_observe", "error_class": "timeout",
+                     "exception_type": "TimeoutError",
+                     "host": "late.example.com", "path_class": "missing",
+                     "path_depth": 1}
+        for index in range(300):
+            self._emit_event("transport_failure",
+                             dict(transport, phase=f"op-{index}"), now=102.0)
+        for index in range(50):
+            self._emit_event(f"event-{index}",
+                             self._fields(host="late.example.com",
+                                          http_status=499), now=102.0)
+        catch_all_bound = ((len(_DIAG_KNOWN_EVENTS) + 1)
+                           * (len(_DIAG_KNOWN_PHASES) + 2))
+        self.assertLessEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+        self.assertLessEqual(
+            len(_HTTP_DIAG_OVERFLOW),
+            _HTTP_DIAG_MAX_OVERFLOW_KEYS + catch_all_bound)
+        # Known phase keeps its own counter, separate from "__other__".
+        self.assertEqual(
+            len(self._emit_event("transport_failure", transport, now=103.0)), 1)
+        self.assertEqual(
+            self._emit_event("transport_failure", transport, now=104.0), [])
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=199.0)
+        rollover = self._emit_event("transport_failure", transport, now=200.0)
+        summaries = [row for row in rollover
+                     if row["event"] == "transport_failure_summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["phase"], "discovery_observe")
+        self.assertEqual(summaries[0]["count"], 2)
+
+    def test_opener_operation_labels_normalized_at_boundary(self):
+        # safe_https_opener accepts arbitrary operation strings; the
+        # director maps unknown labels to "__other__" so the emitted
+        # phase (and therefore aggregator state) stays bounded.
+        from contextlib import redirect_stdout
+
+        from hunter350.safe_http import (
+            _DIAG_KNOWN_EVENTS,
+            _DIAG_KNOWN_PHASES,
+            _DiagnosticOpenerDirector,
+        )
+
+        self._fill_diagnostic_tables()
+
+        def fail(*_a, **_k):
+            raise URLError(socket.gaierror(socket.EAI_NONAME, "x.example"))
+
+        for index in range(40):
+            opener = _DiagnosticOpenerDirector(operation=f"unique-op-{index}")
+            self.assertEqual(opener._operation, "__other__")
+            opener._open = fail
+            buffer = io.StringIO()
+            with redirect_stdout(buffer), self.assertRaises(URLError):
+                opener.open("https://late.example.com/path")
+        catch_all_bound = ((len(_DIAG_KNOWN_EVENTS) + 1)
+                           * (len(_DIAG_KNOWN_PHASES) + 2))
+        self.assertLessEqual(
+            len(_HTTP_DIAG_OVERFLOW),
+            _HTTP_DIAG_MAX_OVERFLOW_KEYS + catch_all_bound)
+        self.assertEqual(
+            _DiagnosticOpenerDirector(
+                operation="discovery_observe")._operation,
+            "discovery_observe")
+        self.assertEqual(_DiagnosticOpenerDirector()._operation,
+                         "http_request")
+
+
 if __name__ == "__main__":
     unittest.main()

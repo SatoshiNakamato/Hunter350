@@ -384,9 +384,33 @@ _HTTP_DIAG_MAX_KEYS = 256
 # worker ever sees, and repeats of unseen keys can never degrade into
 # one log line per request.
 _HTTP_DIAG_MAX_OVERFLOW_KEYS = 16
+# Event and phase identities key aggregator state directly, and
+# safe_https_opener accepts an arbitrary operation string, so unknown
+# labels are normalized into one bounded "__other__" category.
+# Catch-all buckets therefore number at most
+# (known events + 1) x (known phases + 2: "__other__" and missing),
+# keeping total state genuinely finite (<= 256 + 16 + 21 entries)
+# no matter what labels callers pass.
+_DIAG_KNOWN_EVENTS = frozenset({"http_error_response", "transport_failure"})
+_DIAG_KNOWN_PHASES = frozenset({
+    "http_request", "discovery_cors", "discovery_observe",
+    "fixture_fetch", "validation_fetch",
+})
+_DIAG_OTHER_LABEL = "__other__"
 _HTTP_DIAG_LOCK = threading.Lock()
 _HTTP_DIAG_STATE: dict[tuple, dict] = {}
 _HTTP_DIAG_OVERFLOW: dict[tuple, dict] = {}
+
+
+def _diag_event_key(event: object) -> str:
+    return event if event in _DIAG_KNOWN_EVENTS else _DIAG_OTHER_LABEL
+
+
+def _diag_phase_key(phase: object) -> str:
+    label = str(phase or "")
+    if label in _DIAG_KNOWN_PHASES:
+        return label
+    return _DIAG_OTHER_LABEL if label else ""
 
 
 def _reset_http_diagnostic_aggregator() -> None:
@@ -439,17 +463,20 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
     from .log_context import emit
 
     current = time.monotonic() if now is None else float(now)
+    event_key = _diag_event_key(event)
+    phase_key = _diag_phase_key(fields.get("phase"))
+    identity_phase = phase_key or fields.get("phase")
     status_key = fields.get("http_status", fields.get("error_class", ""))
     key = (
-        event,
-        str(fields.get("phase") or ""),
+        event_key,
+        phase_key,
         str(fields.get("host") or ""),
         str(fields.get("path_class") or ""),
         str(status_key),
         str(fields.get("exception_type") or ""),
     )
     identity = {
-        "phase": fields.get("phase"),
+        "phase": identity_phase,
         "host": fields.get("host"),
         "path_class": fields.get("path_class"),
         "exception_type": fields.get("exception_type"),
@@ -459,12 +486,12 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
     elif "error_class" in fields:
         identity["error_class"] = fields["error_class"]
     overflow_key = (
-        event,
-        str(fields.get("phase") or ""),
+        event_key,
+        phase_key,
         str(status_key),
         str(fields.get("exception_type") or ""),
     )
-    summaries: list[dict[str, object]] = []
+    summaries: list[tuple[str, dict[str, object]]] = []
     emit_now = True
     emitted_fields = fields
     with _HTTP_DIAG_LOCK:
@@ -472,7 +499,7 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
         if entry is not None:
             summary, emit_now = _diag_touch(entry, identity, fields, current)
             if summary is not None:
-                summaries.append(summary)
+                summaries.append((event_key, summary))
         else:
             if len(_HTTP_DIAG_STATE) >= _HTTP_DIAG_MAX_KEYS:
                 # Reclaim expired full keys before resorting to overflow;
@@ -482,8 +509,8 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
                                   >= _HTTP_DIAG_WINDOW_SECONDS]:
                     stale = _HTTP_DIAG_STATE.pop(stale_key)
                     if stale["count"] > 1:
-                        summaries.append(_diag_summary_fields(
-                            stale["identity"], stale["count"]))
+                        summaries.append((stale_key[0], _diag_summary_fields(
+                            stale["identity"], stale["count"])))
             if len(_HTTP_DIAG_STATE) < _HTTP_DIAG_MAX_KEYS:
                 _HTTP_DIAG_STATE[key] = {
                     "window_start": current, "count": 1, "identity": identity}
@@ -497,9 +524,9 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
                     # counter; the summary identity drops the
                     # status/exception classification entirely rather
                     # than borrowing the rolling call's.
-                    overflow_key = (event, str(fields.get("phase") or ""))
+                    overflow_key = (event_key, phase_key)
                     bucket_identity = {
-                        "phase": fields.get("phase"),
+                        "phase": identity_phase,
                         "exception_type": None, "host": None,
                         "path_class": None, "overflow": True}
                     bucket = _HTTP_DIAG_OVERFLOW.get(overflow_key)
@@ -512,11 +539,11 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
                     summary, emit_now = _diag_touch(
                         bucket, bucket_identity, fields, current)
                     if summary is not None:
-                        summaries.append(summary)
+                        summaries.append((event_key, summary))
                     if emit_now:
                         emitted_fields = {**fields, "overflow": True}
-    for pending in summaries:
-        emit(event + "_summary", **pending)
+    for summary_event, pending in summaries:
+        emit(summary_event + "_summary", **pending)
     if emit_now:
         emit(event, **emitted_fields)
 
@@ -526,8 +553,10 @@ class _DiagnosticOpenerDirector(OpenerDirector):
                  operation: str = "http_request"):
         super().__init__()
         self._emit_http_errors = emit_http_errors
-        self._operation = operation if isinstance(operation, str) and operation \
-            else "http_request"
+        # Unknown operation labels map to the bounded "__other__"
+        # category (see _diag_phase_key); missing/invalid labels keep
+        # the historical default.
+        self._operation = _diag_phase_key(operation) or "http_request"
 
     def open(self, fullurl, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
         try:

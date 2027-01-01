@@ -393,6 +393,36 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
             row["job_id"], "owner-a", 3, now=999.5)
         self.assertAlmostEqual(renewed["lease_until"], 999.5 + 900)
 
+    def test_oversized_integer_epochs_read_as_expired(self):
+        # JSON integers are arbitrary precision and float(10**400)
+        # raises OverflowError. Oversized persisted epochs must read
+        # as expired (0.0): never crash, never preserve or extend a
+        # lease indefinitely.
+        huge = 10 ** 400
+        for bad in (huge, -huge):
+            with self.subTest(sign="positive" if bad > 0 else "negative"):
+                row = self._crafted_row(6, "LEASED", 100.0)
+                row["lease_until"] = bad
+                self._craft_queue([row])
+                with self.assertRaises(LeaseConflict):
+                    self.coordinator.renew_lease(
+                        row["job_id"], "owner-a", 3, now=1000.0)
+                expired = self.coordinator.expire_stale(now=1000.0)
+                self.assertEqual([r["state"] for r in expired], ["PENDING"])
+        # A huge dispatch deadline must not preserve DISPATCHED forever.
+        row = self._crafted_row(7, "DISPATCHED", 100.0)
+        row["deadline_epoch"] = huge
+        self._craft_queue([row])
+        expired = self.coordinator.expire_stale(now=1000.0)
+        self.assertEqual([r["state"] for r in expired], ["PENDING"])
+        # A huge not_before reads as 0 (eligible), never far-future.
+        row = self._crafted_row(8, "PENDING", 100.0)
+        row["not_before_epoch"] = huge
+        self._craft_queue([row])
+        claimed = self.coordinator.claim_job(
+            row["job_id"], "owner-a", now=1000.0)
+        self.assertEqual(claimed["state"], "LEASED")
+
     def test_compact_keeps_recent_terminal_and_all_active(self):
         rows = [self._crafted_row(i, "COMMITTED", 100.0 * (i + 1)) for i in range(5)]
         rows.append(self._crafted_row(5, "FAILED_FINAL", 250.0))

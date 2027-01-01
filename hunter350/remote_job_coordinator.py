@@ -59,7 +59,13 @@ def _epoch_value(value: Any) -> float:
     callers with bare ValueError/TypeError from float()."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:
+        # Arbitrary-precision JSON integers (e.g. 10**400) are valid
+        # JSON numbers but unrepresentable as float; malformed here,
+        # so they read as expired rather than crashing the caller.
+        return 0.0
     return result if math.isfinite(result) else 0.0
 
 
