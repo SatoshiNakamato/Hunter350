@@ -132,22 +132,15 @@ def filter_storage_state(state, allowed_domains):
 
 
 def session_expired(storage_state, now=None) -> bool:
-    """True when every retained cookie carries a past expiry (sessions only)."""
-    cookies = (storage_state or {}).get("cookies") or []
-    if not cookies:
-        return True
-    current = time.time() if now is None else float(now)
-    dated = []
-    for cookie in cookies:
-        try:
-            expires = float(cookie.get("expires", -1))
-        except (TypeError, ValueError):
-            continue
-        if expires > 0:
-            dated.append(expires)
-    if not dated:
-        return False
-    return max(dated) <= current
+    """True when no retained cookie is live (canonical predicate in account_vault).
+
+    A non-expiring session cookie (``expires=-1``) alongside an expired
+    persistent cookie is a live session, not an expired one; only when
+    every cookie carries a past dated expiry is the session expired.
+    """
+    from .account_vault import storage_state_expired
+
+    return storage_state_expired(storage_state, now=now)
 
 
 def _cookie_path_matches(cookie_path: str, request_path: str) -> bool:

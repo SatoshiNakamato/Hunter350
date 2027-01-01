@@ -311,5 +311,102 @@ class OAuthOnlyAccountPipelineTests(unittest.TestCase):
         self.assertEqual(self.vault.get_session(HANDLE, "A"), {})
 
 
+class CookieExpiryConsistencyTests(unittest.TestCase):
+    """Regression: mixed live/expired cookies must not mark a session expired.
+
+    The canonical predicate lives in account_vault.storage_state_expired;
+    sso_enrollment.session_expired delegates to it. Both production paths
+    (vault session_status and SSO readiness) must agree on every fixture.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = str(Path(self.temp.name) / "vault.bin")
+        self.key = Fernet.generate_key().decode()
+        self.env = patch.dict(os.environ, {
+            "HUNTER350_ACCOUNT_VAULT_KEY": self.key,
+            "HUNTER350_ACCOUNT_VAULT_PATH": self.path,
+            "H350_SSO_ENROLL_FILE_A": "",
+            "H350_SSO_ENROLL_FILE_B": "",
+            "H350_SSO_IDENTITY_URL": "",
+            "H350_SSO_DOMAINS": "hcaptcha.com",
+        }, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        for name in account_access.credential_env_names(HANDLE).values():
+            os.environ.pop(name, None)
+        account_access._SSO_VERIFY_ATTEMPTS.clear()
+        self.vault = AccountVault(path=self.path, key=self.key)
+
+    def _mixed_state(self, live_value="live-value"):
+        return _state([
+            _cookie("session", live_value, expires=-1),
+            _cookie("persist", "stale-value", expires=10),
+        ])
+
+    def _predicates_agree(self, state):
+        from hunter350.account_vault import storage_state_expired
+
+        vault_result = storage_state_expired(state)
+        sso_result = sso_enrollment.session_expired(state)
+        self.assertEqual(vault_result, sso_result)
+        return vault_result
+
+    def test_live_session_cookie_plus_expired_persistent_is_not_expired(self):
+        self.assertFalse(self._predicates_agree(self._mixed_state()))
+        self.vault.put_session(HANDLE, "A", self._mixed_state())
+        self.assertFalse(self.vault.session_status(HANDLE)["A"]["expired"])
+
+    def test_only_expired_persistent_cookies_are_expired(self):
+        state = _state([_cookie("a", "1", expires=10), _cookie("b", "2", expires=20)])
+        self.assertTrue(self._predicates_agree(state))
+        self.vault.put_session(HANDLE, "A", state)
+        self.assertTrue(self.vault.session_status(HANDLE)["A"]["expired"])
+
+    def test_empty_malformed_and_unusable_collections_are_expired(self):
+        for state in (None, {}, {"cookies": []}, {"cookies": "junk"},
+                      {"cookies": ["not-a-dict", 42]}, [], "junk"):
+            self.assertTrue(self._predicates_agree(state), repr(state))
+        # Unparseable expiry behaves like a session cookie (live), matching
+        # outbound header selection; identity verification still decides.
+        self.assertFalse(self._predicates_agree(
+            _state([_cookie("session", "v", expires="never")])))
+
+    def test_expired_cookies_excluded_from_outgoing_header(self):
+        header = sso_enrollment.select_cookie_header(
+            self._mixed_state(), "https://dashboard.hcaptcha.com/settings")
+        self.assertIn("session=live-value", header)
+        self.assertNotIn("stale-value", header)
+
+    def test_verification_remains_mandatory_for_nonexpiring_session(self):
+        self.vault.put_session(HANDLE, "A", self._mixed_state("live-a"))
+        self.vault.put_session(HANDLE, "B", self._mixed_state("live-b"))
+        # Not expired, but unverified: readiness must still fail closed.
+        self.assertFalse(account_access.sso_sessions_ready(HANDLE))
+        calls: list[int] = []
+        fetcher = _identity_fetcher({}, calls)
+        with patch.object(sso_enrollment, "fetch_identity", side_effect=fetcher):
+            self.assertFalse(account_access.ensure_sso_sessions_verified(HANDLE))
+        self.assertEqual(calls, [1, 1])  # both slots actually server-checked
+        self.assertFalse(account_access.sso_sessions_ready(HANDLE))
+
+    def test_mixed_verified_sessions_reach_pipeline_without_network(self):
+        for label, identity, live in (("A", "alpha@example.test", "live-a"),
+                                      ("B", "bravo@example.test", "live-b")):
+            self.vault.put_session(HANDLE, label, self._mixed_state(live),
+                                   identity_fingerprint=identity_fingerprint(identity),
+                                   validity="VERIFIED", verified_epoch=time.time())
+        self.assertTrue(account_access.sso_sessions_ready(HANDLE))
+        with patch.object(sso_enrollment, "fetch_identity",
+                          side_effect=AssertionError("network must not be called")):
+            self.assertTrue(account_access.ensure_sso_sessions_verified(HANDLE))
+        header_a, header_b = account_access.load_program_session_cookies(
+            HANDLE, "https://dashboard.hcaptcha.com/settings")
+        self.assertEqual(header_a, "session=live-a")
+        self.assertEqual(header_b, "session=live-b")
+        self.assertNotIn("stale-value", header_a + header_b)
+
+
 if __name__ == "__main__":
     unittest.main()
