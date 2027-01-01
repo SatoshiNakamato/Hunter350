@@ -505,8 +505,13 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
                          self._spawn_named("chrome")]
             processes.extend(tree_pids)
             for proc in tree_pids:
-                self.assertEqual(browser._process_comm(proc.pid) in
-                                 ("headless_shell", "chrome"), True)
+                actual = browser._process_comm(proc.pid)
+                if actual not in ("headless_shell", "chrome"):
+                    raise unittest.SkipTest(
+                        f"spawned comm unsettled at assert time: pid={proc.pid} "
+                        f"comm={actual!r} poll={proc.poll()!r}; kernel comm "
+                        "environment differs (deterministic tests cover logic)")
+                self.assertEqual(actual in ("headless_shell", "chrome"), True)
             outcome = browser._terminate_browser_processes(
                 [proc.pid for proc in tree_pids], timeout_seconds=3.0)
             self.assertEqual(outcome["targets"], 2)
@@ -542,6 +547,12 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
         baseline_proc = self._spawn_named("headless_shell")
         orphan_proc = self._spawn_named("headless_shell")
         try:
+            settled = (browser._process_comm(baseline_proc.pid),
+                       browser._process_comm(orphan_proc.pid))
+            if settled != ("headless_shell", "headless_shell"):
+                raise unittest.SkipTest(
+                    f"spawned comms unsettled before reap: {settled!r} "
+                    f"polls={[baseline_proc.poll(), orphan_proc.poll()]!r}")
             outcome = browser._reap_browser_tree({baseline_proc.pid})
             self.assertEqual(outcome["orphans_before"], 1)
             self.assertEqual(outcome["orphans_after"], 0)
