@@ -432,7 +432,7 @@ def _cleanup_browser_temp_dir() -> None:
 
 
 def _browser_process_counts() -> dict[str, int]:
-    """Count browser-related processes without reading command lines or arguments."""
+    """Count live browser-related processes (zombies excluded), comm only."""
     counts = {"headless_shell": 0, "chrome": 0, "node": 0}
     try:
         entries = os.scandir("/proc")
@@ -442,13 +442,11 @@ def _browser_process_counts() -> dict[str, int]:
         for entry in entries:
             if not entry.name.isdigit():
                 continue
-            try:
-                with open(f"/proc/{entry.name}/comm", encoding="utf-8") as handle:
-                    name = handle.read().strip()
-            except OSError:
+            parsed = _proc_stat(int(entry.name))
+            if parsed is None or parsed[1] == "Z":
                 continue
-            if name in counts:
-                counts[name] += 1
+            if parsed[0] in counts:
+                counts[parsed[0]] += 1
     return counts
 
 
@@ -588,6 +586,12 @@ def _descendant_identities(
         if state != "Z":
             generations[pid] = (pid, starttime, comm)
             children.setdefault(ppid, []).append(pid)
+    # If the root pid was recycled between the liveness check and this
+    # snapshot, the map's children of that pid belong to the new generation,
+    # not to this session: attribute nothing rather than the wrong tree.
+    snapshot_root = generations.get(root_identity[0])
+    if snapshot_root is not None and snapshot_root != root_identity:
+        return {}
     owned: dict[int, _ProcessIdentity] = {root_identity[0]: root_identity}
     stack = [root_identity[0]]
     while stack:
@@ -639,8 +643,23 @@ def _terminate_owned_processes(
             "remaining_pids": sorted(survivors)}
 
 
+def _chromium_identities() -> dict[int, _ProcessIdentity]:
+    """Live Chromium processes by identity (detector/reporting use only).
+
+    Used for the pre-launch orphan detector and for reap's final
+    unattributed-survivor report. Never sufficient on its own to signal a
+    process: signalling requires driver ancestry plus identity match.
+    """
+    found: dict[int, _ProcessIdentity] = {}
+    for pid, (_ppid, starttime, comm, state) in _proc_ppid_map().items():
+        if state != "Z" and comm in ("headless_shell", "chrome"):
+            found[pid] = (pid, starttime, comm)
+    return found
+
+
 def _reap_browser_tree(
     driver_identities, baseline_children: dict[int, _ProcessIdentity] | None = None,
+    baseline_chromium: dict[int, _ProcessIdentity] | None = None,
     *, timeout_seconds: float = 2.0,
 ) -> dict:
     """Terminate only this launch's browser tree and verify nothing survives.
@@ -653,7 +672,11 @@ def _reap_browser_tree(
     shutdown remain discoverable by ancestry; the captured identity set is
     then terminated root-last and re-verified. Processes that existed before
     the launch, belong to other tasks, or reuse a captured pid are never
-    signalled. ``orphans_after`` is re-measured by identity, not assumed.
+    signalled. ``orphans_after`` is re-measured by identity, not assumed;
+    when ``baseline_chromium`` (captured pre-launch) is supplied, Chromium
+    processes that appeared during the session without proven ancestry are
+    also counted as survivors (reported, never signalled) so success is
+    never claimed while an owned process may remain.
     """
     drivers = list(driver_identities or [])
     if not drivers and baseline_children is not None:
@@ -677,10 +700,11 @@ def _reap_browser_tree(
             break
         seen.update(fresh)
         terminated += _terminate_owned_processes(fresh, timeout_seconds=timeout_seconds)["terminated"]
-    # Phase 2: the drivers themselves.
-    for pid, identity in snapshot_owned().items():
-        if pid in driver_pids:
-            seen.setdefault(pid, identity)
+    # Phase 2: capture EVERYTHING owned in a fresh snapshot (including
+    # descendants born during Phase 1 termination, after the last Phase-1
+    # round), then terminate the drivers themselves. Captured descendants
+    # that outlive their driver are finished by identity in Phase 3.
+    seen.update(snapshot_owned())
     roots = {pid: seen[pid] for pid in driver_pids if pid in seen}
     if roots:
         terminated += _terminate_owned_processes(roots, timeout_seconds=timeout_seconds)["terminated"]
@@ -693,6 +717,16 @@ def _reap_browser_tree(
     survivors = {pid: identity for pid, identity in seen.items()
                  if _identity_alive(identity)}
     survivors.update(snapshot_owned())
+    if baseline_chromium is not None:
+        # Reporting-only sweep: a Chromium process that appeared during
+        # this session but was never captured by ancestry (e.g. born after
+        # the final snapshot under a dying/reparented tree) may be owned,
+        # so cleanup must not claim success while it lives. It is reported,
+        # never signalled, because ownership cannot be proven by identity
+        # ancestry after reparenting.
+        for pid, identity in _chromium_identities().items():
+            if baseline_chromium.get(pid) != identity and seen.get(pid) != identity:
+                survivors.setdefault(pid, identity)
     return {"orphans_before": len(seen),
             "targets": len(seen),
             "terminated": terminated,
@@ -1461,6 +1495,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     # `node` child) at launch and cleanup. Ownership is never inferred
     # from system-wide process names.
     browser_baseline_children = _direct_child_identities(os.getpid())
+    browser_baseline_chromium = _chromium_identities()
     browser_driver_identities: list[_ProcessIdentity] = []
     browser_cleanup: dict = {}
     result: dict | None = None
@@ -2020,7 +2055,8 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         # ancestry-and-identity (never by system-wide process name).
         try:
             browser_cleanup = _reap_browser_tree(
-                browser_driver_identities, browser_baseline_children)
+                browser_driver_identities, browser_baseline_children,
+                browser_baseline_chromium)
         except Exception as exc:  # noqa: BLE001 - cleanup failure is reported, never raised
             browser_cleanup = {"orphans_before": -1, "orphans_after": -1,
                                "error_type": type(exc).__name__}

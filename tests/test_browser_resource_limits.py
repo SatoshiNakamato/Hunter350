@@ -586,7 +586,8 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
         with p1, p2, p3:
             drivers = browser._discover_driver_identities(baseline)
             outcome = browser._reap_browser_tree(
-                drivers, baseline, timeout_seconds=0.2)
+                drivers, baseline, {402: (402, 4021, "headless_shell")},
+                timeout_seconds=0.2)
         self.assertEqual({pid for pid, _sig in world.signalled},
                          {301, 302, 303, 304})
         self.assertEqual(outcome["orphans_before"], 4)
@@ -601,7 +602,8 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
         p1, p2, p3 = self._patched_world(world)
         with p1, p2, p3:
             outcome = browser._reap_browser_tree(
-                [(301, 3011, "node")], {}, timeout_seconds=0.2)
+                [(301, 3011, "node")], {}, {402: (402, 4021, "headless_shell")},
+                timeout_seconds=0.2)
         self.assertEqual(outcome["orphans_after"], 1)
         self.assertEqual(outcome["remaining_pids"], [303])
         self.assertNotIn(301, world.rows)
@@ -617,10 +619,41 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
         p1, p2, p3 = self._patched_world(world)
         with p1, p2, p3:
             outcome = browser._reap_browser_tree(
-                [(301, 3011, "node")], {}, timeout_seconds=0.2)
+                [(301, 3011, "node")], {}, {402: (402, 4021, "headless_shell")},
+                timeout_seconds=0.2)
         self.assertIn(305, {pid for pid, _sig in world.signalled})
         self.assertEqual(outcome["orphans_before"], 5)
         self.assertEqual(outcome["orphans_after"], 0)
+
+    def test_cleanup_never_claims_success_with_late_descendant(self):
+        # Regression (final review of PR #384): a descendant born after the
+        # last Phase-1 snapshot -- here an endless shutdown-born chain --
+        # must be terminated if captured by the Phase-2 snapshot, and any
+        # remainder born after that must be REPORTED via the baseline sweep,
+        # never silently claimed as cleaned up.
+        world = self._FakeProcWorld({
+            301: [os.getpid(), 3011, "node", "S"],
+            302: [301, 3021, "headless_shell", "S"],
+        })
+
+        def spawn_next(pid, _sig):
+            nxt = {302: 305, 305: 306, 306: 307, 307: 308}.get(pid)
+            if nxt is not None:
+                world.rows[nxt] = [301, nxt * 10 + 1, "chrome", "S"]
+
+        world.on_kill = spawn_next
+        p1, p2, p3 = self._patched_world(world)
+        with p1, p2, p3:
+            outcome = browser._reap_browser_tree(
+                [(301, 3011, "node")], {}, {}, timeout_seconds=0.2)
+        signalled = {pid for pid, _sig in world.signalled}
+        self.assertEqual(signalled, {301, 302, 305, 306, 307})
+        self.assertEqual(outcome["orphans_after"], 1)
+        self.assertEqual(outcome["remaining_pids"], [308])
+        # 308 was born after the final ownership snapshot: reported as a
+        # possible survivor, but never signalled without proven ancestry.
+        self.assertNotIn(308, signalled)
+        self.assertIn(308, world.rows)
 
     @unittest.skipUnless(
         Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
@@ -686,6 +719,7 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
                     f"(returncode={preexisting.poll()!r}); deterministic tests "
                     "cover the ownership logic in CI")
             baseline = browser._direct_child_identities(os.getpid())
+            baseline_chromium = browser._chromium_identities()
             # A live direct child missing from the baseline snapshot would be
             # a genuine ownership defect, not an environment quirk: fail.
             self.assertIn(preexisting.pid, baseline)
@@ -704,7 +738,8 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
             self.assertNotIn(preexisting.pid, driver_ids)
             self.assertNotIn(grandchild_pid, driver_ids)
 
-            outcome = browser._reap_browser_tree(drivers, baseline, timeout_seconds=3.0)
+            outcome = browser._reap_browser_tree(
+                drivers, baseline, baseline_chromium, timeout_seconds=3.0)
             self.assertEqual(outcome["orphans_after"], 0)
             self.assertIsNone(browser._process_identity(driver.pid))
             # Pre-existing direct child and unrelated grandchild survive.
