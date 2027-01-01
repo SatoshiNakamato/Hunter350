@@ -1232,3 +1232,48 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JsTemplateInventoryMatchingTests(unittest.TestCase):
+    """JS-discovered ``${...}`` template segments (already persisted in
+    production inventory) must match concrete fixture URLs exactly like
+    canonical ``{...}`` OpenAPI templates, so the scheduled
+    OWNED_SYNTHETIC_AUTHORIZATION path can execute against SPA routes."""
+
+    def test_inventory_matcher_accepts_js_template_literal_segments(self):
+        from hunter350.autonomous_validation import _matches_inventory_endpoint
+
+        self.assertTrue(_matches_inventory_endpoint(
+            "https://example.com/api/sites/abc-123",
+            "https://example.com/api/sites/${siteId}"))
+        self.assertTrue(_matches_inventory_endpoint(
+            "https://example.com/api/sites/abc-123",
+            "https://example.com/api/sites/{siteId}"))
+        self.assertFalse(_matches_inventory_endpoint(
+            "https://example.com/api/accounts/abc-123",
+            "https://example.com/api/sites/${siteId}"))
+        self.assertFalse(_matches_inventory_endpoint(
+            "https://example.com/api/sites/abc-123",
+            "https://example.com/api/sites/${siteId}/extra"))
+
+    def test_owned_auth_fixture_executes_against_js_template_inventory(self):
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+
+        program = {"handle": "sample-program", "name": "sample", "url": "https://example.com"}
+        endpoint = {
+            "url": "https://example.com/api/sites/${siteId}",
+            "scope_reference": "scope-a",
+            "class_hints": ["graphql_or_api"],
+        }
+        env = {
+            "H350_SYNTHETIC_RESOURCE_ID": "b-owned-resource-1",
+            "H350_SYNTHETIC_MARKER": "marker-12345",
+            "H350_AUTH_TARGET_TEMPLATE": "https://example.com/api/sites/{{resource_id_b}}",
+            "H350_ACCOUNT_A_TOKEN": "global-account-a-token",
+            "H350_ACCOUNT_B_TOKEN": "global-account-b-token",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.validation.run_validation_plan_data") as execute:
+            result = _run_owned_auth_fixture(program, endpoint)
+        self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
+        execute.assert_called_once()
