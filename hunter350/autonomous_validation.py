@@ -353,7 +353,11 @@ def _sensitive_path_urls(url: str) -> list[str]:
     parsed = urlsplit(str(url or ""))
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         return []
-    port = f":{parsed.port}" if parsed.port not in (None, 443) else ""
+    try:
+        explicit_port = parsed.port
+    except ValueError:
+        return []
+    port = f":{explicit_port}" if explicit_port not in (None, 443) else ""
     host = parsed.hostname
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"

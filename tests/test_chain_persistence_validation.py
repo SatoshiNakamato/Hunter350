@@ -224,3 +224,15 @@ class SensitivePathIntegrationTests(unittest.TestCase):
         self.assertNotIn(secret_value, repr(result))
         self.assertNotIn("body", env_rows[0])
         self.assertIn("sensitive_path_exposure", result["adapters"])
+
+
+class SensitivePathUrlRobustnessTests(unittest.TestCase):
+    def test_invalid_port_never_raises(self):
+        from hunter350.autonomous_validation import _sensitive_path_urls
+
+        self.assertEqual(_sensitive_path_urls("https://example.com:99999/login"), [])
+        self.assertEqual(_sensitive_path_urls("https://example.com:notaport/login"), [])
+        self.assertEqual(_sensitive_path_urls("http://example.com/login"), [])
+        self.assertEqual(
+            _sensitive_path_urls("https://[2001:db8::1]:8443/login")[0],
+            "https://[2001:db8::1]:8443/.git/config")
