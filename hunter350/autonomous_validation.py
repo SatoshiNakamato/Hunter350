@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import wraps
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
@@ -28,7 +29,11 @@ from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
-from .safe_http import safe_https_opener, user_agent_for_url
+from .safe_http import (
+    resolve_public_https_target,
+    safe_https_opener,
+    user_agent_for_url,
+)
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
@@ -252,6 +257,67 @@ def _canary_query_url(url: str, param: str, value: str, param_names: list) -> st
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
 
 
+def _validated_callback_destination(template: str, token: str) -> tuple[str, str, str]:
+    """Validate a researcher-owned callback template before it is sent anywhere.
+
+    Returns ``(destination, host, status)`` where ``destination``/``host`` are
+    empty unless ``status`` is ``VALIDATED_PUBLIC_HTTPS``. Validation reuses
+    :func:`resolve_public_https_target`, so the hostname must resolve only to
+    public addresses on the default HTTPS port with no userinfo, backslashes,
+    or control characters; loopback/private/link-local/reserved and mixed
+    answer sets are rejected. HTTPS-only, no fragment, and no credentials are
+    additionally required here. Rejected destinations are never sent: callers
+    fall back to the inert ``.invalid`` canary. The token itself is never
+    returned to evidence/log sinks by this helper beyond the in-memory
+    destination string the caller embeds in the single bounded request.
+    """
+    if "{{token}}" not in template:
+        return "", "", "NOT_CONFIGURED"
+    candidate = template.replace("{{token}}", token)
+    try:
+        parsed = urlsplit(candidate)
+        resolved_host, _pinned_ip, resolved_port = resolve_public_https_target(candidate)
+        port = parsed.port
+    except (TypeError, ValueError, URLError):
+        return "", "", "REJECTED_UNSAFE_DESTINATION"
+    if (parsed.scheme.lower() != "https" or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or "@" in parsed.netloc or port not in (None, 443)
+            or resolved_port != 443 or parsed.fragment or "#" in candidate
+            or parsed.hostname.lower().rstrip(".") != resolved_host):
+        return "", "", "REJECTED_UNSAFE_DESTINATION"
+    return candidate, resolved_host, "VALIDATED_PUBLIC_HTTPS"
+
+
+def _strict_redirect_location(location: str, base_url: str,
+                              permitted_host: str) -> tuple[bool, object]:
+    """Strictly validate a redirect ``Location`` against one permitted origin.
+
+    Returns ``(valid, resolved)``. ``valid`` requires HTTPS, the exact
+    permitted host, no userinfo, only the default HTTPS port, no fragment,
+    and no backslash/control characters in the raw value. Malformed values
+    (including unparseable ports) are invalid rather than raising. The
+    caller additionally requires a 3xx status and, for the owned-callback
+    signal, the unique token in the validated location.
+    """
+    if (not location or "\\" in location or "#" in location
+            or any(ord(char) <= 32 or ord(char) == 127 for char in location)):
+        return False, None
+    try:
+        resolved = urlsplit(urljoin(base_url, location))
+        port = resolved.port
+    except (TypeError, ValueError):
+        return False, None
+    valid = bool(
+        resolved.scheme.lower() == "https" and resolved.hostname
+        and resolved.hostname.lower().rstrip(".") == permitted_host
+        and resolved.username is None and resolved.password is None
+        and "@" not in resolved.netloc and port in (None, 443)
+        and not resolved.fragment
+    )
+    return valid, resolved
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -296,7 +362,16 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
     except HTTPError as exc:
         with exc:
             status, response_headers = exc.code, exc.headers
-            payload = exc.read(MAX_BODY + 1)
+            try:
+                payload = exc.read(MAX_BODY + 1)
+            except (HTTPException, OSError):
+                # A malformed/truncated error body must not lose the
+                # already-received status and headers (e.g. Location).
+                payload = b""
+    except HTTPException as exc:
+        # Malformed HTTP responses (bad status line, incomplete reads)
+        # are transport failures, not fatal to the whole validation pass.
+        return {"status": None, "error": type(exc).__name__, "body_bytes": 0}
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": None, "error": type(exc).__name__, "body_bytes": 0}
     if len(payload) > MAX_BODY:
@@ -1884,19 +1959,25 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 break
             callback_template = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
             callback_token = secrets.token_urlsafe(18)
-            callback_destination = ""
-            callback_host = ""
-            if "{{token}}" in callback_template:
-                candidate_destination = callback_template.replace("{{token}}", callback_token)
-                parsed_callback = urlsplit(candidate_destination)
-                if (parsed_callback.scheme == "https" and parsed_callback.hostname
-                        and not parsed_callback.username and not parsed_callback.password
-                        and parsed_callback.port in (None, 443) and not parsed_callback.fragment):
-                    callback_destination = candidate_destination
-                    callback_host = parsed_callback.hostname.lower().rstrip(".")
-            destination = callback_destination or safe_payload_marker(
+            # The callback destination is resolved and validated (public
+            # HTTPS only, via safe_http) before it is embedded in the single
+            # bounded request. Unsafe templates are never sent: the inert
+            # .invalid canary is used instead. Hunter350 itself never
+            # connects to the callback destination and never follows the
+            # redirect, so no second, unpinned resolution of the callback
+            # occurs on this path; the outbound target request goes through
+            # paced_request/_request/safe_https_opener, which pins the
+            # target connection to its validated IP.
+            (callback_destination, callback_host,
+             callback_validation_status) = _validated_callback_destination(
+                callback_template, callback_token)
+            fallback_destination = safe_payload_marker(
                 "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
             )
+            permitted_host = callback_host or (
+                urlsplit(fallback_destination).hostname or "hunter350.invalid"
+            ).lower().rstrip(".")
+            destination = callback_destination or fallback_destination
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                    urlencode({param: destination}), ""))
@@ -1911,19 +1992,35 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                 "retry_after_seconds": retry_after_seconds})
                 break
             location = str((observed.get("headers") or {}).get("Location") or "")
-            resolved_location = urlsplit(urljoin(url, location)) if location else None
-            external = bool(
-                resolved_location and resolved_location.hostname
-                and resolved_location.hostname.lower().rstrip(".")
-                    in ({callback_host} if callback_host else {urlsplit(safe_payload_marker(
-                    "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
-                )).hostname or "hunter350.invalid"})
+            try:
+                status_code = int(observed.get("status"))
+            except (TypeError, ValueError):
+                status_code = None
+            # A redirect observation counts only for a 3xx response whose
+            # Location strictly matches the one permitted origin (the
+            # validated callback host, or the inert .invalid fallback).
+            # Userinfo, non-default ports, fragments, malformed values, and
+            # unrelated hosts are rejected. The redirect is never followed,
+            # so loops/excessive redirects cannot amplify requests.
+            location_valid, _resolved_location = (
+                _strict_redirect_location(location, url, permitted_host)
+                if location else (False, None)
             )
+            external = bool(location_valid and status_code is not None
+                            and 300 <= status_code < 400)
             owned_destination = bool(
-                callback_destination and external
-                and callback_token in location
-                and resolved_location and resolved_location.scheme == "https"
+                callback_destination and external and callback_token in location
             )
+            if status_code is None:
+                location_validation_status = "INCONCLUSIVE_NETWORK_FAILURE"
+            elif not location:
+                location_validation_status = "NOT_OBSERVED"
+            elif owned_destination:
+                location_validation_status = "VALIDATED_OWNED_CALLBACK"
+            elif external:
+                location_validation_status = "VALIDATED_EXTERNAL_DESTINATION"
+            else:
+                location_validation_status = "REJECTED_UNSAFE_DESTINATION"
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
@@ -1934,6 +2031,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "status": ("REDIRECT_SIGNAL_OWNED_CALLBACK" if owned_destination
                            else ("REDIRECT_SIGNAL" if external else "NOT_OBSERVED")),
                 "proof_status": "NOT_PROVEN", "redirects_followed": False,
+                "callback_validation_status": callback_validation_status,
+                "callback_host": permitted_host,
+                "location_validation_status": location_validation_status,
                 "callback_token_sha256": (
                     hashlib.sha256(callback_token.encode()).hexdigest()
                     if owned_destination else ""
