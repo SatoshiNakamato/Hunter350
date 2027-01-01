@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 from hunter350 import browser
@@ -63,7 +66,7 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=healthy):
             self.assertTrue(browser._browser_memory_admission()["admitted"])
 
-        # One MB below the required headroom (capped at 320) must reject.
+        # Below the required 384 MB peak-plus-reserve headroom must reject.
         borderline = {
             **healthy,
             "effective_available_mb": 319,
@@ -85,14 +88,14 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertFalse(result["admitted"])
         self.assertIn("HEADROOM", result["reason"])
 
-    def test_cache_heavy_post_scan_sample_admits_browser(self):
-        # Production pattern (deployment 748b2d5): after surface
-        # discovery, raw headroom is 133 MB because inactive page cache
-        # is charged to memory.current, while the working set is ~145 MB
-        # (headroom above it ~343 MB). Chromium's growth forces kernel
-        # reclaim of that cache, and the runtime watchdog aborts pages
-        # on real working-set/PSI pressure -- so admission must measure
-        # headroom above the working set, not raw cgroup usage.
+    def test_cache_heavy_post_scan_sample_defers_under_peak_allowance(self):
+        # Cycle 000009 (deployed 4d10006) supersedes the deployment-748b2d5
+        # reasoning: with 408 MB headroom the browser tree still grew
+        # >=402 MB in 5.5s, hit the 488 MB limit (memory.events.max +838),
+        # and graceful cleanup failed. Headroom above the working set is
+        # still the right measure (raw includes reclaimable cache), but the
+        # required headroom must budget the observed peak plus a reserve:
+        # 343 MB here admitted under the old 317 MB rule and must now defer.
         cached = {
             "limit_mb": 488,
             "current_mb": 355,
@@ -107,7 +110,11 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         }
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
-        self.assertTrue(result["admitted"], result)
+        self.assertFalse(result["admitted"], result)
+        self.assertIn("HEADROOM", result["reason"])
+        self.assertEqual(result["required_headroom_mb"], 384)
+        # Working set 120 + 15 + 0 + (10 - 5 slab) = 140; headroom 348.
+        self.assertEqual(result["headroom_mb"], 488 - 140)
 
     def test_working_set_heavy_sample_rejects_browser(self):
         # Opposite composition: the working set itself leaves almost no
@@ -129,12 +136,13 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertFalse(result["admitted"], result)
         self.assertIn("HEADROOM", result["reason"])
 
-    def test_reclaimable_slab_inside_kernel_does_not_block_browser(self):
+    def test_reclaimable_slab_is_excluded_from_working_set(self):
         # kernel=85 MB is mostly reclaimable slab (80 MB), which the kernel
         # shrinks on demand like inactive file cache. Resident kernel is
-        # only 5 MB: working set 140 MB, headroom 348 MB >= 317 MB required.
-        # Counting the whole kernel counter (220 MB / 268 MB headroom) would
-        # wrongly reject Chromium.
+        # only 5 MB: working set 140 MB, headroom 348 MB. Cycle 000009
+        # raised the required headroom to the 384 MB peak-plus-reserve
+        # budget, so this sample now defers on headroom -- but the slab
+        # accounting itself must still report working set 140 MB, not 220 MB.
         slab_heavy = {
             "limit_mb": 488,
             "current_mb": 400,
@@ -149,13 +157,14 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         }
         with patch("hunter350.resource_guard.memory_snapshot", return_value=slab_heavy):
             result = browser._browser_memory_admission()
-        self.assertTrue(result["admitted"], result)
+        self.assertFalse(result["admitted"], result)
         self.assertEqual(result["working_set_mb"], 140)
+        self.assertEqual(result["headroom_mb"], 348)
 
     def test_unreclaimable_kernel_dominates_admission_despite_slab_counter(self):
         # Opposite composition: only 5 MB of the 85 MB kernel counter is
         # reclaimable slab, so the resident kernel charge stays 80 MB and
-        # headroom (488 - 215 = 273 MB) remains below the required 317 MB.
+        # headroom (488 - 215 = 273 MB) remains below the required 384 MB.
         kernel_heavy = {
             "limit_mb": 488,
             "current_mb": 400,
@@ -173,9 +182,11 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertFalse(result["admitted"], result)
         self.assertEqual(result["working_set_mb"], 215)
 
-    def test_reclaimable_cache_does_not_permanently_starve_browser(self):
+    def test_reclaimable_cache_measured_against_peak_allowance(self):
         # Mirrors the production pattern: raw headroom is reduced by page
-        # cache, while conservative effective headroom remains sufficient.
+        # cache. Cycle 000009 showed the browser tree can grow >=402 MB, so
+        # neither the 355 MB effective fallback nor a 378 MB working-set
+        # headroom meets the 384 MB peak-plus-reserve requirement.
         cached = {
             "limit_mb": 488,
             "available_mb": 207,
@@ -183,18 +194,19 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         }
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
-        self.assertTrue(result["admitted"], result)
-        self.assertEqual(result["required_headroom_mb"], 317)
+        self.assertFalse(result["admitted"], result)
+        self.assertEqual(result["required_headroom_mb"], 384)
 
-        # Raw headroom alone no longer gates: with a measured working set
-        # of 110 MB the headroom is 378 MB even though raw is only 207 MB.
+        # Raw headroom alone still does not gate: the measured working set
+        # is 110 MB (headroom 378 MB) even though raw availability is 207 MB.
         cached["memory_stat_mb"] = {
             "anon": 90, "active_file": 12, "inactive_file": 175,
             "file": 187, "shmem": 0, "kernel": 10, "slab_reclaimable": 2,
         }
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
-        self.assertTrue(result["admitted"], result)
+        self.assertFalse(result["admitted"], result)
+        self.assertIn("HEADROOM", result["reason"])
         # Resident kernel is 10 - 2 (reclaimable slab inside kernel) = 8 MB.
         self.assertEqual(result["headroom_mb"], 488 - (90 + 12 + 0 + 8))
         self.assertEqual(result["working_set_mb"], 110)
@@ -268,8 +280,8 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
 
     def test_watchdog_excludes_reclaimable_slab_from_working_set(self):
         # kernel=90 MB of which 85 MB is reclaimable slab: resident kernel
-        # is 5 MB, so the working set is 275 MB -- below the 328 MB limit
-        # (488 - 160). Counting the whole kernel counter (360 MB) would
+        # is 5 MB, so the working set is 275 MB -- below the watchdog limit
+        # (488 - 128 reserve = 360). Counting the whole kernel counter (360 MB) would
         # abort healthy pages over memory the kernel can shrink on demand.
         cached = {
             "current_mb": 400, "limit_mb": 488, "available_mb": 88,
@@ -293,7 +305,7 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
 
     def test_watchdog_aborts_when_kernel_is_unreclaimable_slab(self):
         # Same envelope but the 90 MB kernel counter is unreclaimable:
-        # working set 360 MB exceeds the 328 MB limit and must abort.
+        # working set 360 MB reaches the 360 MB watchdog limit and must abort.
         pressured = {
             "current_mb": 400, "limit_mb": 488, "available_mb": 88,
             "effective_current_mb": 200, "effective_available_mb": 288,
@@ -445,6 +457,120 @@ class Browser512MBProcessRegressionTests(unittest.TestCase):
                     result.get("browser_process_counts_after"),
                     {"headless_shell": 0, "chrome": 0, "node": 0},
                 )
+
+
+def _sleep_binary() -> str:
+    import shutil as _shutil
+
+    return _shutil.which("sleep") or "/bin/sleep"
+
+
+class BrowserExclusivityAndCleanupTests(unittest.TestCase):
+    """Strict exclusivity and reliable tree cleanup after cycle 000009."""
+
+    def test_admission_defers_when_browser_processes_already_exist(self):
+        # An orphaned tree from a previously failed cleanup must block any
+        # new launch: the in-process ticket cannot see surviving processes.
+        healthy = {
+            "limit_mb": 488,
+            "available_mb": 443,
+            "effective_available_mb": 420,
+            "memory_stat_mb": {
+                "anon": 60, "active_file": 10, "inactive_file": 60,
+                "file": 70, "shmem": 0, "kernel": 10, "slab_reclaimable": 2,
+            },
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=healthy), \
+             patch("hunter350.browser._browser_process_counts",
+                   return_value={"headless_shell": 2, "chrome": 0, "node": 1}):
+            result = browser._browser_memory_admission()
+        self.assertFalse(result["admitted"], result)
+        self.assertIn("EXISTING_BROWSER_PROCESSES", result["reason"])
+
+    def test_launch_options_cap_js_heap_and_code_cache(self):
+        with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/bin"}):
+            args = browser._chromium_launch_options(resolver_rules="")["args"]
+        self.assertIn("--js-flags=--max-old-space-size=128", args)
+        self.assertIn("--v8-cache-options=none", args)
+        self.assertIn("--renderer-process-limit=1", args)
+
+    @unittest.skipUnless(
+        Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
+        "needs /proc and a sleep binary to impersonate browser processes",
+    )
+    def test_terminate_browser_processes_kills_tree_and_verifies(self):
+        processes = []
+        try:
+            tree_pids = [self._spawn_named("headless_shell"),
+                         self._spawn_named("chrome")]
+            processes.extend(tree_pids)
+            for proc in tree_pids:
+                self.assertEqual(browser._process_comm(proc.pid) in
+                                 ("headless_shell", "chrome"), True)
+            outcome = browser._terminate_browser_processes(
+                [proc.pid for proc in tree_pids], timeout_seconds=3.0)
+            self.assertEqual(outcome["targets"], 2)
+            self.assertEqual(outcome["remaining"], 0)
+            for proc in tree_pids:
+                self.assertIsNone(browser._process_comm(proc.pid))
+        finally:
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+    @unittest.skipUnless(
+        Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
+        "needs /proc and a sleep binary to impersonate browser processes",
+    )
+    def test_terminate_refuses_non_browser_process(self):
+        proc = self._spawn_named("sleepy")
+        try:
+            outcome = browser._terminate_browser_processes([proc.pid], timeout_seconds=0.5)
+            self.assertEqual(outcome["targets"], 0)
+            self.assertIsNone(proc.poll())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    @unittest.skipUnless(
+        Path("/proc").is_dir() and Path(_sleep_binary()).is_file(),
+        "needs /proc and a sleep binary to impersonate browser processes",
+    )
+    def test_reap_browser_tree_kills_only_new_processes(self):
+        baseline_proc = self._spawn_named("headless_shell")
+        orphan_proc = self._spawn_named("headless_shell")
+        try:
+            outcome = browser._reap_browser_tree({baseline_proc.pid})
+            self.assertEqual(outcome["orphans_before"], 1)
+            self.assertEqual(outcome["orphans_after"], 0)
+            self.assertIsNone(browser._process_comm(orphan_proc.pid))
+            # Pre-existing processes are never touched by the reap.
+            self.assertIsNone(baseline_proc.poll())
+            self.assertEqual(browser._process_comm(baseline_proc.pid), "headless_shell")
+        finally:
+            for proc in (baseline_proc, orphan_proc):
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+    _spawned: ClassVar[list] = []
+
+    def _spawn_named(self, name):
+        directory = tempfile.mkdtemp(prefix="hunter350-fake-browser-")
+        target = Path(directory) / name
+        shutil.copy(_sleep_binary(), target)
+        target.chmod(0o755)
+        proc = subprocess.Popen([str(target), "30"])
+        self._spawned.append(proc)
+        # Popen returns before exec settles the comm name; poll briefly.
+        import time as _time
+
+        deadline = _time.monotonic() + 2.0
+        while _time.monotonic() < deadline and browser._process_comm(proc.pid) != name:
+            _time.sleep(0.02)
+        return proc
 
 
 if __name__ == "__main__":

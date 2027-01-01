@@ -144,7 +144,12 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
     """Production entry point: isolated Chromium under the exclusive stage."""
     from playwright.sync_api import sync_playwright
 
-    from .browser import _browser_service_slot, _launch_chromium
+    from .browser import (
+        _browser_service_slot,
+        _browser_tree_pids,
+        _launch_chromium,
+        _reap_browser_tree,
+    )
     from .resource_guard import exclusive_memory_stage
 
     @exclusive_memory_stage("browser_registration")
@@ -163,6 +168,7 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
         # than opening a DNS-rebinding window on a scope-approved host.
         return RegistrationResult("REGISTRATION_BLOCKED", "browser_form",
                                   detail="DNS_PINNING_UNAVAILABLE")
+    tree_baseline = _browser_tree_pids()
     try:
         with _browser_service_slot(), sync_playwright() as playwright:
             browser = _launch_chromium(
@@ -177,3 +183,8 @@ def provision_browser_registration(*, form_url: str, email: str, username: str,
         return RegistrationResult(
             "REGISTRATION_BLOCKED", "browser_form",
             detail=f"BROWSER_UNAVAILABLE:{type(exc).__name__}")
+    finally:
+        # Graceful close can fail under the same memory pressure that makes
+        # cleanup necessary; terminate and verify this run's tree by pid.
+        with contextlib.suppress(Exception):
+            _reap_browser_tree(tree_baseline)

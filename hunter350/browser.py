@@ -77,6 +77,34 @@ def _browser_memory_abort_threshold_mb() -> int:
     return max(160, min(configured, 256))
 
 
+# Cycle 000009 (deployed 4d10006) production evidence: idle cgroup memory was
+# 86 MB with 408 MB headroom, which passed the old required-headroom rule
+# (317 MB = 65% of the 488 MB limit). Within 5.5 seconds the Chromium tree
+# (headless_shell processes plus the Playwright Node driver) grew by at
+# least 402 MB, reached the 488 MB limit (memory.events.max +838), and the
+# graceful Playwright close then failed under the same pressure, orphaning
+# the tree. Admission must therefore budget the observed peak explicitly:
+# a browser-tree growth allowance plus a safety reserve that remains below
+# the cgroup limit at all times. The launch options cap the JS heap and
+# disable the V8 code cache so page-driven growth stays inside the
+# allowance; the watchdog aborts at limit-minus-reserve, and cleanup kills
+# the remaining tree by pid instead of trusting graceful close alone.
+_BROWSER_PEAK_ALLOWANCE_MB = 256
+_BROWSER_SAFETY_RESERVE_MB = 128
+
+
+def _browser_required_headroom_mb() -> int:
+    """Headroom above the idle working set required before Chromium starts."""
+    return _BROWSER_PEAK_ALLOWANCE_MB + _BROWSER_SAFETY_RESERVE_MB
+
+
+def _browser_working_set_limit_mb(limit: object) -> int:
+    """Working-set ceiling at which the watchdog aborts browser work."""
+    if isinstance(limit, int) and limit > 0:
+        return max(192, min(int(limit) - _BROWSER_SAFETY_RESERVE_MB, 512))
+    return 320
+
+
 class _BrowserMemoryPressure(RuntimeError):
     """Internal control-flow signal when the cgroup memory budget is reached."""
 
@@ -145,11 +173,11 @@ def _browser_memory_pressure(memory_state: dict):
         from .resource_guard import working_set_mb as _snapshot_working_set_mb
         working_set = _snapshot_working_set_mb({"memory_stat_mb": stats})
         memory_state["working_set_mb"] = working_set
-        limit = memory_state.get("limit_mb")
-        working_set_limit = (
-            max(192, min(352, int(limit) - 160))
-            if isinstance(limit, int) and limit > 0 else 320
-        )
+        # Abort at limit-minus-reserve: admission already required the idle
+        # working set to leave peak-allowance-plus-reserve headroom, so this
+        # ceiling grants the browser its allowance and trips before the
+        # cgroup limit (where graceful teardown itself starves) is reached.
+        working_set_limit = _browser_working_set_limit_mb(memory_state.get("limit_mb"))
         psi = memory_state.get("memory_pressure")
         psi = psi if isinstance(psi, dict) else {}
         full_avg10 = psi.get("full_avg10")
@@ -424,6 +452,111 @@ def _browser_process_counts() -> dict[str, int]:
     return counts
 
 
+# Process names (from /proc/<pid>/comm only; command lines are never read)
+# that make up a Playwright browser tree: Chromium processes plus the Node
+# driver that launches and controls them.
+_BROWSER_TREE_PROCESS_NAMES = ("headless_shell", "chrome", "node")
+
+
+def _process_comm(pid: int) -> str | None:
+    """Return a process's comm name, or None when dead/zombie/missing.
+
+    A zombie still has a readable comm until its parent reaps it, but it no
+    longer holds memory or executes, so it counts as gone for cleanup
+    verification. Only /proc/<pid>/stat state and comm are read.
+    """
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8") as handle:
+            stat = handle.read()
+    except (OSError, ValueError):
+        return None
+    try:
+        end = stat.rindex(") ")
+        comm = stat[stat.index("(") + 1:end].strip()
+        state = stat[end + 2:].split()[0]
+    except (ValueError, IndexError):
+        return None
+    if state == "Z" or not comm:
+        return None
+    return comm
+
+
+def _browser_tree_pids() -> set[int]:
+    """Snapshot pids of every browser-tree process (Chromium + Node driver)."""
+    pids: set[int] = set()
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return pids
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if _process_comm(pid) in _BROWSER_TREE_PROCESS_NAMES:
+                pids.add(pid)
+    return pids
+
+
+def _terminate_browser_processes(pids, *, timeout_seconds: float = 2.0) -> dict:
+    """SIGTERM then SIGKILL verified browser-tree pids; never signal others.
+
+    Every pid's comm is re-verified immediately before signalling (and on
+    every poll afterwards), so a recycled pid belonging to an unrelated
+    process is never killed. Returns target/termination counts; a pid is
+    only reported terminated when it no longer exists as a live process.
+    """
+    targets = []
+    for pid in sorted({int(pid) for pid in pids}):
+        if pid <= 0 or pid == os.getpid():
+            continue
+        if _process_comm(pid) in _BROWSER_TREE_PROCESS_NAMES:
+            targets.append(pid)
+
+    def remaining() -> list[int]:
+        return [pid for pid in targets
+                if _process_comm(pid) in _BROWSER_TREE_PROCESS_NAMES]
+
+    for sig, budget in ((signal.SIGTERM, timeout_seconds),
+                        (signal.SIGKILL, max(0.5, timeout_seconds / 2))):
+        alive = remaining()
+        if not alive:
+            break
+        for pid in alive:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                continue
+        deadline = time.monotonic() + max(0.05, budget)
+        while time.monotonic() < deadline and remaining():
+            time.sleep(0.05)
+    survivors = remaining()
+    return {"targets": len(targets), "terminated": len(targets) - len(survivors),
+            "remaining": len(survivors), "remaining_pids": survivors}
+
+
+def _reap_browser_tree(baseline_pids) -> dict:
+    """Kill every browser-tree process created after ``baseline_pids``.
+
+    Graceful Playwright close is attempted first by callers; when it fails
+    under memory pressure (cycle 000009), this pid-verified termination is
+    the fallback that keeps orphaned Chromium/Node processes from holding
+    cgroup memory into the next cycle. ``orphans_after`` is re-measured,
+    not assumed.
+    """
+    baseline = set(baseline_pids or set())
+    new_pids = _browser_tree_pids() - baseline
+    outcome = {"targets": 0, "terminated": 0, "remaining": 0}
+    if new_pids:
+        outcome = _terminate_browser_processes(new_pids)
+    after = _browser_tree_pids() - baseline
+    return {"orphans_before": len(new_pids),
+            "targets": outcome["targets"],
+            "terminated": outcome["terminated"],
+            "orphans_after": len(after),
+            "remaining_pids": sorted(after)}
+
+
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
     allowed = {
@@ -464,6 +597,11 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
         "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
         "--no-first-run", "--no-default-browser-check",
         "--disk-cache-size=16777216", "--media-cache-size=8388608",
+        # Bound page-driven growth inside the admission peak allowance:
+        # cap each renderer's JS heap and stop retaining serialized code
+        # cache for heavy single-page applications.
+        "--js-flags=--max-old-space-size=128",
+        "--v8-cache-options=none",
     ]
     if resolver_rules:
         args.append(f"--host-resolver-rules={resolver_rules}")
@@ -1175,6 +1313,12 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
+    # Snapshot pre-existing browser-tree pids so cleanup can distinguish
+    # this run's tree (Playwright driver included) from anything that was
+    # already running -- and only ever terminate the former.
+    browser_tree_baseline = _browser_tree_pids()
+    browser_cleanup: dict = {}
+    result: dict | None = None
     watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
     try:
         with sync_playwright() as playwright:
@@ -1689,7 +1833,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
             context.close()
             browser.close()
     except _BrowserMemoryPressure:
-        return {
+        result = {
             "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
             "abort_reason": browser_memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
             "cgroup_current_mb": browser_memory_state.get("current_mb"),
@@ -1700,7 +1844,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
             "candidate_pages": len(eligible_pages), "processed_pages": processed_pages,
         }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
+        result = {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
@@ -1722,7 +1866,26 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                 browser.close()
         except Exception as exc:  # noqa: BLE001 - cleanup cannot replace the primary result
             _LOG.warning("Browser process cleanup failed: error_type=%s", type(exc).__name__)
+        # Graceful close depends on the Playwright driver, which is itself
+        # starved exactly when memory aborts happen (cycle 000009: both
+        # closes failed and the tree was orphaned). Always finish by
+        # terminating and verifying this run's process tree by pid.
+        try:
+            browser_cleanup = _reap_browser_tree(browser_tree_baseline)
+        except Exception as exc:  # noqa: BLE001 - cleanup failure is reported, never raised
+            browser_cleanup = {"orphans_before": -1, "orphans_after": -1,
+                               "error_type": type(exc).__name__}
+        if browser_cleanup.get("orphans_after") not in (0, None):
+            _LOG.warning(
+                "Browser tree cleanup incomplete: orphans_after=%s remaining_pids=%s",
+                browser_cleanup.get("orphans_after"),
+                browser_cleanup.get("remaining_pids"),
+            )
+        if isinstance(result, dict):
+            result["browser_cleanup"] = browser_cleanup
         _cleanup_browser_temp_dir()
+    if result is not None:
+        return result
     next_offset = offset + processed_pages
     cycle_complete = next_offset >= len(eligible_pages)
     if cycle_complete:
@@ -1749,6 +1912,7 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         ),
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
         "pages": page_results,
+        "browser_cleanup": browser_cleanup,
         "proof_adapters": ["isolated_browser_dom_canary"],
         "xss_proof_packages": sum(
             1 for row in page_results
@@ -1771,8 +1935,10 @@ def _browser_memory_admission() -> dict:
     limit-minus-current, which permanently deferred the browser after
     I/O-heavy surface discovery populated reclaimable cache on the
     512-MiB worker (observed: raw headroom 133 MB, working-set headroom
-    ~343 MB). The required headroom value is unchanged; unknown cgroup
-    metrics fail closed.
+    ~343 MB). The required headroom is the peak allowance plus the safety
+    reserve (see _browser_required_headroom_mb); cycle 000009 showed the
+    old 65%-of-limit value admitted a launch spike larger than itself.
+    Unknown cgroup metrics fail closed, as does any surviving browser tree.
     """
     try:
         from .resource_guard import (
@@ -1788,10 +1954,26 @@ def _browser_memory_admission() -> dict:
     limit = snapshot.get("limit_mb")
     if not isinstance(limit, int):
         return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
-    required = min(320, max(192, int(limit * 0.65)))
+    # Cycle 000009: the previous 65%-of-limit rule (317 MB at 488 MB) admitted
+    # Chromium into a >=402 MB launch spike with no reserve left. Require
+    # headroom for the budgeted browser-tree peak GUARANTEE plus the safety
+    # reserve, so a capped-tree launch cannot reach the cgroup limit.
+    required = _browser_required_headroom_mb()
     headroom = memory_headroom_mb(snapshot)
     if not isinstance(headroom, int):
         return {"admitted": False, "reason": "CGROUP_MEMORY_HEADROOM_UNKNOWN"}
+    # Strict exclusivity across process lifetimes, not just threads: any
+    # surviving Chromium tree (e.g. orphaned by a failed graceful close)
+    # blocks a new launch until it is gone, however much headroom remains.
+    counts = _browser_process_counts()
+    existing_browser = counts.get("headless_shell", 0) + counts.get("chrome", 0)
+    if existing_browser:
+        return {"admitted": False,
+                "reason": f"EXISTING_BROWSER_PROCESSES:{existing_browser}",
+                "headroom_mb": headroom,
+                "working_set_mb": working_set_mb(snapshot),
+                "required_headroom_mb": required,
+                "existing_browser_processes": existing_browser}
     if headroom < required:
         return {"admitted": False,
                 "reason": f"HEADROOM_{headroom}MB_BELOW_{required}MB",
