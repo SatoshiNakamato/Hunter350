@@ -279,6 +279,99 @@ class BrowserPaginationTests(unittest.TestCase):
             "BROWSER_DNS_UNRESOLVED_RETRY_NEXT_PASS",
         )
 
+    def test_navigation_failure_advances_queue_without_claiming_coverage(self):
+        # A seed whose navigation times out is recorded as
+        # BROWSER_NAVIGATION_FAILED but must not pin the resumable queue at
+        # that seed forever: the cursor advances past it for this pass (the
+        # same precedent as DNS-deferred seeds) and it is retried when the
+        # cycle wraps. Coverage stays incomplete because nothing rendered.
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
+                   "research_eligible": True}
+
+        def observation(url):
+            return {"url": url, "scope_reference": "scope-a",
+                    "surface_manifest": {"endpoints": []}}
+
+        asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+
+        class FakePage:
+            def set_default_timeout(self, timeout):
+                pass
+
+            def route(self, pattern, handler):
+                pass
+
+            def on(self, event, handler):
+                pass
+
+            def goto(self, url, wait_until=None, timeout=None):
+                raise TimeoutError("page.goto: Timeout 15000ms exceeded")
+
+            def close(self):
+                pass
+
+        class FakeContext:
+            def add_init_script(self, script):
+                pass
+
+            def new_page(self):
+                return FakePage()
+
+            def close(self):
+                pass
+
+        class FakeBrowser:
+            def new_context(self, **options):
+                return FakeContext()
+
+            def close(self):
+                pass
+
+        class FakePlaywrightCM:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *exc):
+                return False
+
+        playwright_package = ModuleType("playwright")
+        playwright_api = ModuleType("playwright.sync_api")
+        playwright_api.sync_playwright = FakePlaywrightCM
+        playwright_package.sync_api = playwright_api
+        with (
+            patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]),
+            patch("hunter350.browser.scope_asset_from_api", return_value=asset),
+            patch("hunter350.browser.url_is_in_scope", return_value=True),
+            patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True),
+            patch("hunter350.browser._browser_memory_admission", return_value={"admitted": True}),
+            patch("hunter350.browser._browser_pinned_hosts",
+                  return_value=({"example.com": "93.184.216.34"}, [])),
+            patch("hunter350.browser._launch_chromium", return_value=FakeBrowser()),
+            patch("hunter350.browser._start_browser_memory_watchdog", return_value=(None, None)),
+            patch.dict("sys.modules", {
+                "playwright": playwright_package,
+                "playwright.sync_api": playwright_api,
+            }),
+        ):
+            result = _run_browser_recon_locked(program, {
+                "observations": [
+                    observation("https://example.com/"),
+                    observation("https://example.com/next"),
+                ],
+            }, start_offset=0)
+
+        self.assertEqual(result["pages"][0]["status"], "BROWSER_NAVIGATION_FAILED")
+        self.assertEqual(result["pages_rendered"], 0)
+        self.assertEqual(result["processed_pages"], 1)
+        self.assertEqual(result["next_offset"], 1)
+        self.assertEqual(result["status"], "NO_PAGES_RENDERED")
+        self.assertFalse(result["coverage_complete"])
+
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}

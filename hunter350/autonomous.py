@@ -583,6 +583,20 @@ def _provisioning_readiness_line(handle: str, memory) -> str:
     )
 
 
+def _ai_phase_key(coverage: dict) -> str:
+    """Key resumable AI cursors by scope identity only, not by scope page.
+
+    The scope page (page_start) advances independently of the AI sub-queue
+    (see _scope_page_can_advance). Embedding page_start in the AI phase
+    fragmented its cursor on every page advance, restarting endpoint
+    pagination from zero so AI coverage could never complete and the
+    pending task stayed PARTIAL_ANALYSIS_PENDING despite successful
+    provider requests. Genuine inventory changes still reset safely via
+    the cursor digest comparison in analyze_surface.
+    """
+    return str((coverage or {}).get("scope_digest") or "unknown")[:20]
+
+
 def _scope_page_can_advance(coverage: dict) -> bool:
     """Advance scope pagination once this asset page is scanned.
 
@@ -1699,10 +1713,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
         research_inventory["public_poc_patterns"] = public_poc_patterns(limit=30)
-        ai_phase_key = (
-            str(coverage.get("scope_digest") or "unknown")[:20]
-            + "_" + str(int(coverage.get("page_start", 0) or 0))
-        )
+        ai_phase_key = _ai_phase_key(coverage)
         ai_result = _run_resumable_ai_analysis(
             memory, selected, research_inventory,
             phase="ai_triage_" + ai_phase_key,

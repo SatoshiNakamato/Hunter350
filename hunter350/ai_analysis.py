@@ -261,7 +261,17 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
         current["file_upload"] = current.get("file_upload") is True or row.get("file_upload") is True
         if current.get("source") != row.get("source"):
             current["source"] = "merged_inventory"
-    return list(merged.values())
+    # Deterministic order: pagination slices this list by offset, but
+    # discovery/merge order can vary between cycles. A pure reorder must
+    # not change which endpoints a page contains or reset the cursor.
+    return sorted(
+        merged.values(),
+        key=lambda row: (
+            row["url"],
+            row["scope_reference"],
+            tuple(sorted(row.get("_original_urls") or [])),
+        ),
+    )
 
 
 def _environment_rows(scan_result: dict) -> list[dict]:
@@ -1235,12 +1245,18 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             except Exception as exc:  # noqa: BLE001 - research failure must not block core triage
                 public_patterns = [{"status": "RESEARCH_UNAVAILABLE",
                                     "error_type": type(exc).__name__}]
-    digest_material = {
-        "endpoints": all_endpoints,
-        "public_poc_patterns": public_patterns,
-    }
+    # The cursor digest identifies the paginated endpoint inventory only.
+    # Public PoC patterns are refreshable prompt context (tips refreshes
+    # rewrite them independently of the target) and _original_urls are
+    # private per-process bindings whose merge order varies; including
+    # either reset endpoint pagination to zero on unrelated churn, so
+    # coverage could never complete despite successful provider calls.
+    digest_endpoints = [
+        {key: value for key, value in row.items() if key != "_original_urls"}
+        for row in all_endpoints
+    ]
     inventory_digest = hashlib.sha256(json.dumps(
-        digest_material, sort_keys=True, separators=(",", ":")
+        digest_endpoints, sort_keys=True, separators=(",", ":")
     ).encode()).hexdigest()
     total_endpoints = len(all_endpoints)
     offset = max(0, int(start_offset or 0))
