@@ -608,14 +608,16 @@ class AccountVault:
                 fingerprints[label] = row.get("sso_fingerprint", "")
                 if identity_fp:
                     identity_fingerprints[label] = identity_fp
+            epoch_value = float(verified_epoch) if isinstance(
+                verified_epoch, (int, float)) and not isinstance(verified_epoch, bool) else 0.0
             status[label] = {
                 "present": present,
                 "expired": expired,
                 "cookie_count": cookie_count,
                 "validity": validity if present else "ABSENT",
                 "identity_verified": bool(present and identity_fp and validity == "VERIFIED"),
-                "verified_epoch": float(verified_epoch) if isinstance(
-                    verified_epoch, (int, float)) else 0.0,
+                "verified_epoch": epoch_value,
+                "age_seconds": max(0, int(_time.time() - epoch_value)) if epoch_value > 0 else None,
             }
         status["distinct"] = bool(
             fingerprints.get("A") and fingerprints.get("B")

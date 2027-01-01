@@ -810,19 +810,23 @@ def print_sso_status(program_handle: str) -> int:
 
     status = account_credentials_status(program_handle)
     validity = {}
+    ages = {}
     try:
         from .account_vault import AccountVault
 
         vault_status = AccountVault().session_status(program_handle)
         validity = {label: vault_status[label]["validity"] for label in ("A", "B")}
+        ages = {label: vault_status[label].get("age_seconds") for label in ("A", "B")}
     except Exception:  # noqa: BLE001 - status remains value-free without vault access
         validity = {}
+        ages = {}
     print({
         "program": program_handle,
         "vault_path": vault_path_display(),
         "sso_sessions_ready": status["sso_sessions_ready"],
         "sso_sessions_present": status.get("sso_sessions_present", False),
         "validity": validity,
+        "verification_age_seconds": ages,
         "two_account_credentials_ready": status["program_scoped_two_account_credentials_ready"],
         "distinct_accounts": status["distinct_accounts"],
     })

@@ -794,3 +794,73 @@ class VerifyPathCrossoverTests(unittest.TestCase):
             with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_KEY": key,
                                          "HUNTER350_ACCOUNT_VAULT_PATH": path}, clear=False):
                 self.assertFalse(account_access.sso_sessions_ready("hcaptcha"))
+
+
+# ---------------------------------------------------------------------------
+# Throughput/integrity: priority-preserving compaction, same-cycle chain
+# delivery ordering, verification-age surfacing.
+# ---------------------------------------------------------------------------
+class SessionStatusAgeTests(unittest.TestCase):
+    def test_status_surfaces_verification_age(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(path=str(Path(directory) / "v.bin"),
+                                 key=Fernet.generate_key().decode())
+            vault.put_session("hcaptcha", "A", _state([_cookie("s", "v", domain=".hcaptcha.com")]),
+                              identity_fingerprint=identity_fingerprint("a@example.test"),
+                              validity="VERIFIED", verified_epoch=time.time() - 120)
+            status = vault.session_status("hcaptcha")
+            self.assertIsNotNone(status["A"]["age_seconds"])
+            self.assertGreaterEqual(status["A"]["age_seconds"], 119)
+
+
+def _chain_finding(fid, severity, target="https://app.example.test/x"):
+    return {
+        "id": fid, "program": "hcaptcha", "target": target,
+        "root_cause": "some-class", "severity": severity,
+        "scope_confirmed": True, "policy_allows_test": True, "reproducible": True,
+        "actual_security_failure": True, "demonstrated_impact": True,
+        "researcher_controlled_data": True,
+        "evidence_artifact": "evidence", "impact_statement": "impact",
+        "reproduction_steps": "steps",
+    }
+
+
+class CompactionPriorityTests(unittest.TestCase):
+    def test_oldest_critical_survives_over_newer_informational(self):
+        from hunter350.research_memory import ResearchMemory
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(path=str(Path(directory) / "research.json"))
+            memory.record_validated_chain_findings(
+                "hcaptcha", [_chain_finding("critical-1", "critical")])
+            bulk = [_chain_finding(f"info-{i}", "informational",
+                                   target=f"https://app.example.test/x{i}") for i in range(520)]
+            memory.record_validated_chain_findings("hcaptcha", bulk)
+            memory.save()  # compaction runs on save
+            ids = {row["id"] for row in memory.validated_chain_findings("hcaptcha")}
+            self.assertIn("critical-1", ids)
+            self.assertLessEqual(len(ids), 500)
+
+    def test_revalidation_refreshes_position_and_seen_count(self):
+        from hunter350.research_memory import ResearchMemory
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(path=str(Path(directory) / "research.json"))
+            memory.record_validated_chain_findings(
+                "hcaptcha", [_chain_finding("keep-me", "low")])
+            memory.record_validated_chain_findings(
+                "hcaptcha", [_chain_finding("keep-me", "low")])
+            rows = memory.validated_chain_findings("hcaptcha")
+            self.assertEqual(rows[-1]["id"], "keep-me")
+            self.assertEqual(rows[-1]["seen_count"], 2)
+
+
+class SameCycleChainOrderingTests(unittest.TestCase):
+    def test_edges_persisted_before_evidence_processing(self):
+        source = Path(__file__).resolve().parent.parent.joinpath(
+            "hunter350", "autonomous.py").read_text(encoding="utf-8")
+        assess_at = source.index("assess_chain_edges(selected, chain_plans")
+        persist_at = source.index("memory.record_chain_edges(handle, chain_edge_assessment")
+        evidence_at = source.index("process_live_evidence_results(combined_live_results")
+        self.assertLess(assess_at, persist_at)
+        self.assertLess(persist_at, evidence_at)

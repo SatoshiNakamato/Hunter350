@@ -104,8 +104,46 @@ _RUN_DETAIL_DROP_KEYS = {
 }
 
 
+_CHAIN_SEVERITY_RANK = {
+    "informational": 0, "unrated": 0, "low": 1, "medium": 2, "high": 3, "critical": 4,
+}
+
+
+def _chain_eviction_priority(row) -> tuple:
+    """Lower tuple = evict first. Severity dominates, then revalidation count,
+    then recency — a repeatedly confirmed critical finding must never be
+    silently dropped in favour of newer low-value rows."""
+    if not isinstance(row, dict):
+        return (0, 0, "")
+    severity = str(row.get("severity") or row.get("combined_severity") or "unrated").lower()
+    try:
+        seen_count = int(row.get("seen_count") or 0)
+    except (TypeError, ValueError):
+        seen_count = 0
+    return (
+        _CHAIN_SEVERITY_RANK.get(severity, 0),
+        seen_count,
+        str(row.get("last_seen") or row.get("first_seen") or ""),
+    )
+
+
+def _trim_chain_collection(state: dict, key: str, per_program_limit: int) -> None:
+    """Priority-aware bound for validated chain data (never silent FIFO drops)."""
+    collection = state.get(key)
+    if not isinstance(collection, dict):
+        return
+    for rows in collection.values():
+        if not isinstance(rows, dict) or len(rows) <= per_program_limit:
+            continue
+        ranked = sorted(rows.items(), key=lambda item: _chain_eviction_priority(item[1]))
+        for evict_key, _row in ranked[: len(rows) - per_program_limit]:
+            rows.pop(evict_key, None)
+
+
 def _compact_state_collections(state: dict) -> None:
     """Bound persisted collections in place, retaining newest insertion-ordered entries."""
+    _trim_chain_collection(state, "chain_findings", 500)
+    _trim_chain_collection(state, "chain_edges", 500)
     def trim(value, limit: int, depth: int = 0) -> None:
         if depth > 6:
             return
@@ -2105,6 +2143,9 @@ class ResearchMemory:
                 "last_seen": now,
                 "seen_count": (int(existing.get("seen_count", 0)) + 1) if isinstance(existing, dict) else 1,
             }
+            # Re-validation refreshes insertion position so recency-aware
+            # bounding never treats a just-confirmed finding as stale.
+            root.pop(finding_id, None)
             root[finding_id] = row
             recorded += 1
         if recorded:
@@ -2151,7 +2192,7 @@ class ResearchMemory:
                 f"{program.lower()}\n{from_endpoint}\n{from_class}\n{to_endpoint}\n{to_class}".encode()
             ).hexdigest()
             existing = root.get(key)
-            root[key] = {
+            row = {
                 "from_endpoint": from_endpoint[:1000], "from_class": from_class[:80],
                 "to_endpoint": to_endpoint[:1000], "to_class": to_class[:80],
                 "dependency": str(edge.get("dependency") or "")[:1200],
@@ -2161,6 +2202,8 @@ class ResearchMemory:
                 "first_seen": existing.get("first_seen", now) if isinstance(existing, dict) else now,
                 "last_seen": now,
             }
+            root.pop(key, None)  # refresh recency position on re-proof
+            root[key] = row
             recorded += 1
         if recorded:
             self.save()
