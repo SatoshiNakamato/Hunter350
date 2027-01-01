@@ -680,9 +680,24 @@ class BrowserExclusivityAndCleanupTests(unittest.TestCase):
             if browser._process_comm(grandchild_pid) != "node":
                 raise unittest.SkipTest("grandchild comm did not settle to node")
 
+            if preexisting.poll() is not None:
+                raise unittest.SkipTest(
+                    f"pre-existing node copy exited early in this environment "
+                    f"(returncode={preexisting.poll()!r}); deterministic tests "
+                    "cover the ownership logic in CI")
             baseline = browser._direct_child_identities(os.getpid())
+            # A live direct child missing from the baseline snapshot would be
+            # a genuine ownership defect, not an environment quirk: fail.
             self.assertIn(preexisting.pid, baseline)
             driver = self._spawn_named("node")
+            if driver.poll() is not None or browser._process_comm(driver.pid) != "node":
+                raise unittest.SkipTest(
+                    f"driver node copy unsettled in this environment "
+                    f"(poll={driver.poll()!r}, comm={browser._process_comm(driver.pid)!r})")
+            if (middleman.poll() is not None
+                    or browser._process_comm(grandchild_pid) != "node"):
+                raise unittest.SkipTest(
+                    "unrelated grandchild unsettled before reap in this environment")
             drivers = browser._discover_driver_identities(baseline)
             driver_ids = {identity[0] for identity in drivers}
             self.assertIn(driver.pid, driver_ids)
