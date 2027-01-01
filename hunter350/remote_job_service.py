@@ -140,10 +140,14 @@ def record_nuclei_result(coordinator: RemoteJobCoordinator | None,
         if len(result_bytes) > 512 * 1024:
             _soft_failure("result record", ValueError("result exceeds object bound"))
             return
-        object_id = coordinator.store.put_object(result_bytes)
-        coordinator.finish(
-            manifest.job_id, OWNER, int(row.get("fencing_token", 0)),
-            result_object_id=object_id)
+        # Upload-to-reference is one critical section: hold the
+        # publication gate from the result upload until the
+        # fence-protected finish() commit references it.
+        with coordinator.store.publication_gate("writer") as gate_lease:
+            object_id = coordinator.store.put_object(result_bytes)
+            coordinator.finish(
+                manifest.job_id, OWNER, int(row.get("fencing_token", 0)),
+                result_object_id=object_id, _gate_lease=gate_lease)
     except (JobQueueError, LeaseConflict,) as exc:
         _soft_failure("result record", exc)
     except Exception as exc:  # noqa: BLE001 - mirror layer must never break the flow

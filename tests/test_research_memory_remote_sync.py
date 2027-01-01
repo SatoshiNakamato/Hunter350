@@ -36,9 +36,16 @@ class FakeStateStore:
     def get_object(self, object_id):
         return self.objects[object_id]
 
-    def save(self, payload):
+    def save(self, payload, **_kwargs):
         self.manifest = payload
         return object()
+
+    def publication_gate(self, _kind):
+        # Test double for the store publication gate: single-process
+        # fake, no contention to serialize against.
+        import contextlib
+
+        return contextlib.nullcontext({"owner": "fake", "kind": _kind})
 
     def load(self):
         return (self.manifest, object()) if self.manifest is not None else None

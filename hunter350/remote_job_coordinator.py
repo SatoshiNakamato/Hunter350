@@ -79,11 +79,13 @@ class RemoteJobCoordinator:
             raise JobQueueError("Remote job queue manifest is malformed.")
         return document, revision
 
-    def _commit(self, document: dict[str, Any], revision: str | None) -> str:
+    def _commit(self, document: dict[str, Any], revision: str | None,
+                gate_lease: dict | None = None) -> str:
         document["sequence"] = int(document.get("sequence", 0)) + 1
         try:
             return self._store.write_document(
-                QUEUE_DOCUMENT, document, expected_sha=revision)
+                QUEUE_DOCUMENT, document, expected_sha=revision,
+                _gate_lease=gate_lease)
         except StateConflictError:
             raise
         except StateRepositoryError as exc:
@@ -123,38 +125,43 @@ class RemoteJobCoordinator:
                 return {"status": "DUPLICATE", "job": copy.deepcopy(existing)}
             if len(rows) >= MAX_QUEUE_ITEMS:
                 raise JobQueueError("Remote job queue is full.")
-            try:
-                object_id = self._store.put_object(manifest.to_bytes())
-            except StateRepositoryError as exc:
-                raise JobQueueError(
-                    "Job manifest object could not be stored.") from exc
-            row = {
-                "job_id": manifest.job_id,
-                "idempotency_key": manifest.idempotency_key,
-                "manifest_object_id": object_id,
-                "adapter": manifest.adapter,
-                "program_handle": manifest.program_handle,
-                "state": "PENDING",
-                "attempt": manifest.attempt,
-                "claim_attempts": 0,
-                "created_epoch": time.time(),
-                "not_before_epoch": 0,
-                "lease_owner": "",
-                "lease_until": 0,
-                "fencing_token": 0,
-                "dispatched_epoch": 0,
-                "finished_epoch": 0,
-                "deadline_epoch": 0,
-                "run_ref": "",
-                "result_object_id": "",
-                "timeout_seconds": manifest.timeout_seconds,
-            }
-            rows.append(row)
-            try:
-                self._commit(current, revision)
-                return {"status": "ENQUEUED", "job": copy.deepcopy(row)}
-            except StateConflictError:
-                continue
+            # Upload-to-reference is one critical section: hold the
+            # publication gate from the manifest upload until the
+            # queue commit that references it, so GC can never delete
+            # the fresh manifest object mid-enqueue.
+            with self._store.publication_gate("writer") as gate_lease:
+                try:
+                    object_id = self._store.put_object(manifest.to_bytes())
+                except StateRepositoryError as exc:
+                    raise JobQueueError(
+                        "Job manifest object could not be stored.") from exc
+                row = {
+                    "job_id": manifest.job_id,
+                    "idempotency_key": manifest.idempotency_key,
+                    "manifest_object_id": object_id,
+                    "adapter": manifest.adapter,
+                    "program_handle": manifest.program_handle,
+                    "state": "PENDING",
+                    "attempt": manifest.attempt,
+                    "claim_attempts": 0,
+                    "created_epoch": time.time(),
+                    "not_before_epoch": 0,
+                    "lease_owner": "",
+                    "lease_until": 0,
+                    "fencing_token": 0,
+                    "dispatched_epoch": 0,
+                    "finished_epoch": 0,
+                    "deadline_epoch": 0,
+                    "run_ref": "",
+                    "result_object_id": "",
+                    "timeout_seconds": manifest.timeout_seconds,
+                }
+                rows.append(row)
+                try:
+                    self._commit(current, revision, gate_lease=gate_lease)
+                    return {"status": "ENQUEUED", "job": copy.deepcopy(row)}
+                except StateConflictError:
+                    continue
         raise JobQueueError("Queue manifest changed repeatedly; enqueue deferred.")
 
     def get_job(self, job_id: str) -> dict | None:
@@ -304,7 +311,8 @@ class RemoteJobCoordinator:
         raise JobQueueError("Queue manifest changed repeatedly; dispatch deferred.")
 
     def finish(self, job_id: str, owner: str, fencing_token: int, *,
-               result_object_id: str, now: float | None = None) -> dict:
+               result_object_id: str, now: float | None = None,
+               _gate_lease: dict | None = None) -> dict:
         """Commit a verified result reference exactly once under the fence."""
         if (not isinstance(result_object_id, str) or len(result_object_id) != 64
                 or any(c not in "0123456789abcdef" for c in result_object_id)):
@@ -325,7 +333,7 @@ class RemoteJobCoordinator:
             row["lease_owner"] = ""
             row["lease_until"] = 0
             try:
-                self._commit(current, revision)
+                self._commit(current, revision, gate_lease=_gate_lease)
                 return copy.deepcopy(row)
             except StateConflictError:
                 continue

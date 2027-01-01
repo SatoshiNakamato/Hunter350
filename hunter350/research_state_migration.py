@@ -187,38 +187,45 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str] | None = No
         staged = _stable_sources(Path(research_path) if research_path else None,
                                  Path(knowledge_path) if knowledge_path else None,
                                  temp)
-        entries = [_stage_file(active_store, path, label) for path, label in staged]
-    snapshot_digest = _snapshot_digest(entries)
-    for _attempt in range(_MAX_CAS_RETRIES):
-        try:
-            current, revision = active_store.read_document(manifest_document)
-        except StateRepositoryError as exc:
-            raise StateMigrationError(
-                "Migration manifest could not be read.") from exc
-        latest = (current or {}).get("latest") if isinstance(current, dict) else None
-        if latest and latest.get("snapshot_digest") == snapshot_digest:
-            return {"status": "ALREADY_STAGED", "snapshot_digest": snapshot_digest,
-                    "manifest_revision": revision,
-                    "objects": sum(len(item["chunks"]) for item in entries)}
-        sequence = int((current or {}).get("sequence", 0)) + 1
-        history = list((current or {}).get("history", [])) \
-            if isinstance(current, dict) else []
-        latest = {"sequence": sequence, "snapshot_digest": snapshot_digest,
-                  "created_epoch": time.time(), "sources": entries}
-        updated = {"schema_version": 1, "sequence": sequence, "latest": latest,
-                   "history": ([*history, latest])[-8:]}
-        try:
-            new_revision = active_store.write_document(
-                manifest_document, updated, expected_sha=revision)
-        except StateConflictError:
-            continue
-        except StateRepositoryError as exc:
-            raise StateMigrationError(
-                "Migration manifest could not be written.") from exc
-        break
-    else:
-        raise StateMigrationError(
-            "Migration manifest changed repeatedly; staging deferred.")
+        # Upload-to-reference is one critical section: hold the
+        # publication gate from the first chunk upload until the
+        # manifest commit that references every chunk, so destructive
+        # GC can never list a fresh chunk as an orphan mid-staging.
+        with active_store.publication_gate("writer") as gate_lease:
+            entries = [_stage_file(active_store, path, label)
+                       for path, label in staged]
+            snapshot_digest = _snapshot_digest(entries)
+            for _attempt in range(_MAX_CAS_RETRIES):
+                try:
+                    current, revision = active_store.read_document(manifest_document)
+                except StateRepositoryError as exc:
+                    raise StateMigrationError(
+                        "Migration manifest could not be read.") from exc
+                latest = (current or {}).get("latest") if isinstance(current, dict) else None
+                if latest and latest.get("snapshot_digest") == snapshot_digest:
+                    return {"status": "ALREADY_STAGED", "snapshot_digest": snapshot_digest,
+                            "manifest_revision": revision,
+                            "objects": sum(len(item["chunks"]) for item in entries)}
+                sequence = int((current or {}).get("sequence", 0)) + 1
+                history = list((current or {}).get("history", [])) \
+                    if isinstance(current, dict) else []
+                latest = {"sequence": sequence, "snapshot_digest": snapshot_digest,
+                          "created_epoch": time.time(), "sources": entries}
+                updated = {"schema_version": 1, "sequence": sequence, "latest": latest,
+                           "history": ([*history, latest])[-8:]}
+                try:
+                    new_revision = active_store.write_document(
+                        manifest_document, updated, expected_sha=revision,
+                        _gate_lease=gate_lease)
+                except StateConflictError:
+                    continue
+                except StateRepositoryError as exc:
+                    raise StateMigrationError(
+                        "Migration manifest could not be written.") from exc
+                break
+            else:
+                raise StateMigrationError(
+                    "Migration manifest changed repeatedly; staging deferred.")
     parity = verify_staged_snapshot(store=active_store,
                                     manifest_document=manifest_document)
     if parity["status"] != "VERIFIED" \

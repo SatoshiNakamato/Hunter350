@@ -367,11 +367,11 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
         original = self.store.write_document
         calls = {"count": 0}
 
-        def flaky_write(name, document, *, expected_sha=None):
+        def flaky_write(name, document, *, expected_sha=None, **kwargs):
             calls["count"] += 1
             if calls["count"] == 1:
                 raise StateConflictError("simulated concurrent compaction")
-            return original(name, document, expected_sha=expected_sha)
+            return original(name, document, expected_sha=expected_sha, **kwargs)
 
         self.store.write_document = flaky_write
         try:

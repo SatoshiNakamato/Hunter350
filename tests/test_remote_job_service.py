@@ -1,5 +1,6 @@
 """Coordinator mirror integration: adoption, recording, fail-soft behavior."""
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -36,6 +37,110 @@ class RemoteJobServiceTests(unittest.TestCase):
             transport=self.fake,
         )
         self.coordinator = RemoteJobCoordinator(self.store)
+
+    def _gc_interleave_hook(self, on_first_object_put):
+        fake = self.fake
+        state = {"done": False}
+
+        def interleaving(method, url, headers, body):
+            result = fake(method, url, headers, body)
+            if not state["done"] and method == "PUT" \
+                    and "/contents/state/objects/" in url:
+                state["done"] = True
+                on_first_object_put(url)
+            return result
+
+        return interleaving
+
+    def test_gc_cannot_delete_manifest_object_before_enqueue_commit(self):
+        # Interleave GC between the manifest-object upload and the
+        # queue commit inside record_nuclei_dispatch. The manifest
+        # object must survive and remain readable through the queue.
+        from hunter350.research_state_migration import collect_unreferenced_objects
+        from hunter350.state_repository import StateRepositoryError
+
+        manifest = _manifest()
+        gc_errors = []
+
+        def attempt_gc(_url):
+            try:
+                collect_unreferenced_objects(self.store, dry_run=False)
+            except StateRepositoryError as exc:
+                gc_errors.append(exc)
+
+        self.store._transport = self._gc_interleave_hook(attempt_gc)
+        try:
+            remote_job_service.record_nuclei_dispatch(
+                self.coordinator, manifest, "request-777")
+        finally:
+            self.store._transport = self.fake
+        self.assertEqual(len(gc_errors), 1)
+        row = self.coordinator.find_by_idempotency_key(manifest.idempotency_key)
+        self.assertEqual(row["state"], "DISPATCHED")
+        loaded = self.coordinator.manifest_for_row(row)
+        self.assertEqual(loaded.job_id, manifest.job_id)
+
+    def test_gc_cannot_delete_result_object_before_finish_commit(self):
+        # Interleave GC between the result-object upload and the
+        # fence-protected finish() commit. The committed reference
+        # must never point at a deleted object.
+        from hunter350.research_state_migration import collect_unreferenced_objects
+        from hunter350.state_repository import StateRepositoryError
+
+        manifest = _manifest()
+        remote_job_service.record_nuclei_dispatch(
+            self.coordinator, manifest, "request-888")
+        gc_errors = []
+
+        def attempt_gc(_url):
+            try:
+                collect_unreferenced_objects(self.store, dry_run=False)
+            except StateRepositoryError as exc:
+                gc_errors.append(exc)
+
+        package = {"status": "COMPLETED", "findings": [{"id": 1}]}
+        self.store._transport = self._gc_interleave_hook(attempt_gc)
+        try:
+            remote_job_service.record_nuclei_result(
+                self.coordinator, manifest, package)
+        finally:
+            self.store._transport = self.fake
+        self.assertEqual(len(gc_errors), 1)
+        row = self.coordinator.find_by_idempotency_key(manifest.idempotency_key)
+        self.assertEqual(row["state"], "COMMITTED")
+        payload = self.store.get_object(row["result_object_id"])
+        self.assertEqual(json.loads(payload.decode("utf-8")), package)
+
+    def test_failed_enqueue_releases_gate_and_orphan_is_collectable(self):
+        # Writer failure after upload: the gate must be free again
+        # immediately, and the unreferenced upload must be collectable
+        # by a later GC (no leaked lock, no premature deletion).
+        from hunter350.remote_job_coordinator import JobQueueError
+        from hunter350.research_state_migration import collect_unreferenced_objects
+
+        manifest = _manifest()
+        fake = self.fake
+        uploaded = []
+
+        def failing_queue_put(method, url, headers, body):
+            if method == "PUT" and "/contents/state/objects/" in url:
+                uploaded.append(url.split("/contents/state/objects/", 1)[1]
+                                .split(".fernet")[0].split("?")[0])
+            if method == "PUT" and "/contents/state/docs/remote-jobs" in url:
+                return 409, b"{}"
+            return fake(method, url, headers, body)
+
+        self.store._transport = failing_queue_put
+        try:
+            with self.assertRaises(JobQueueError):
+                self.coordinator.enqueue(manifest)
+        finally:
+            self.store._transport = fake
+        lease = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease)
+        self.assertTrue(uploaded)
+        report = collect_unreferenced_objects(self.store, dry_run=False)
+        self.assertIn(uploaded[0], report["deleted"])
 
     def test_manifest_is_deterministic_across_retries(self):
         first, second = _manifest(), _manifest(attempt=1)

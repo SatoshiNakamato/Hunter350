@@ -38,10 +38,14 @@ _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # can never both believe they own it: whichever loses defers with
 # StateConflictError. A read-then-publish check would NOT close the
 # race (the writer can pause between check and commit while GC
-# acquires); holding the gate across the commit does. ``put_object``
-# stays outside the gate: an unreferenced immutable upload creates no
-# live reference, and a writer blocked at commit time re-uploads
-# idempotently on retry.
+# acquires); holding the gate across the commit does. Object upload
+# and reference publication are ONE critical section: writers acquire
+# the gate BEFORE uploading and hold it across the manifest/document
+# commit that references the object — gating only the commit would
+# leave an upload-to-reference window where GC could list the fresh
+# upload as an orphan and delete it. Callers already holding a lease
+# pass it to ``write_document(_gate_lease=...)`` / ``save(...)``;
+# ownership is re-validated at publication, never re-acquired.
 #
 # Expiry is NOT ownership transfer. An expired gate whose owner may
 # still be alive (paused process) must never be stolen automatically —
@@ -465,6 +469,19 @@ class GitHubEncryptedStateStore:
         finally:
             self._release_gate(lease)
 
+    @contextlib.contextmanager
+    def publication_gate(self, kind: str):
+        """Public gate lease for multi-step upload-then-publish writers.
+
+        Hold across ALL object uploads and the reference commit;
+        pass the yielded lease to ``write_document(_gate_lease=...)``
+        / ``save(_gate_lease=...)`` so nested publication validates
+        ownership instead of re-acquiring.
+        """
+        ttl = _GATE_GC_TTL_SECONDS if kind == "gc" else _GATE_WRITER_TTL_SECONDS
+        with self._publication_gate(kind, ttl) as lease:
+            yield lease
+
     def recover_expired_publication_gate(self) -> bool:
         """Operator recovery for a crashed holder's expired gate.
 
@@ -557,7 +574,7 @@ class GitHubEncryptedStateStore:
                 "kept": sorted(set(listed) & referenced),
             }
 
-    def save(self, snapshot: bytes) -> SnapshotInfo:
+    def save(self, snapshot: bytes, *, _gate_lease: dict | None = None) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest.
 
         Manifest compare-and-swap conflicts (a concurrent writer advanced
@@ -569,13 +586,14 @@ class GitHubEncryptedStateStore:
             raise ValueError("Snapshot must be non-empty bytes.")
         for attempt in range(3):
             try:
-                return self._save_attempt(snapshot)
+                return self._save_attempt(snapshot, _gate_lease=_gate_lease)
             except StateConflictError:
                 if attempt == 2:
                     raise
         raise StateRepositoryError("State manifest changed repeatedly during save.")
 
-    def _save_attempt(self, snapshot: bytes) -> SnapshotInfo:
+    def _save_attempt(self, snapshot: bytes,
+                      _gate_lease: dict | None = None) -> SnapshotInfo:
         if len(snapshot) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds the configured size limit.")
         self._ensure_private_repository()
@@ -596,7 +614,6 @@ class GitHubEncryptedStateStore:
             raise ValueError("Encrypted snapshot exceeds the GitHub Contents API read limit.")
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
-        self._publish_immutable_object(object_path, ciphertext, digest)
         manifest = {
             "schema_version": 1,
             "generation": generation + 1,
@@ -613,12 +630,18 @@ class GitHubEncryptedStateStore:
         }
         if previous_sha:
             payload["sha"] = previous_sha
-        # Publishing the manifest is what makes the new object
-        # referenced; hold the publication gate across the advance so
-        # GC cannot list/delete in between (the object upload above
-        # stays outside the gate: unreferenced until this commit).
-        with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
+        # Object upload AND manifest advance are one critical section:
+        # the gate is held from before the upload until after the
+        # reference-committing PUT, so GC can never observe (and
+        # delete) the fresh object in the upload-to-reference gap.
+        if _gate_lease is not None:
+            self._assert_gate_owned(_gate_lease)
+            self._publish_immutable_object(object_path, ciphertext, digest)
             self._request("PUT", self._manifest_path, payload)
+        else:
+            with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
+                self._publish_immutable_object(object_path, ciphertext, digest)
+                self._request("PUT", self._manifest_path, payload)
         return SnapshotInfo(digest, digest, len(snapshot), generation + 1)
 
     def load(self):
@@ -665,7 +688,8 @@ class GitHubEncryptedStateStore:
         return self._decrypt_document(stored[0]), stored[1]
 
     def write_document(self, name: str, document: dict, *,
-                       expected_sha: str | None = None) -> str:
+                       expected_sha: str | None = None,
+                       _gate_lease: dict | None = None) -> str:
         """Create or compare-and-swap one encrypted JSON document.
 
         With ``expected_sha=None`` the document must not already exist.
@@ -688,6 +712,11 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Encrypted state document exceeds its size limit.")
         self._ensure_private_repository()
         if name == _GATE_DOCUMENT:
+            return self._put_document(path, name, document, expected_sha)
+        if _gate_lease is not None:
+            # Caller holds the gate across upload+commit: validate
+            # ownership, never recursively acquire.
+            self._assert_gate_owned(_gate_lease)
             return self._put_document(path, name, document, expected_sha)
         # Hold the publication gate across the whole commit (PUT +
         # authenticated read-back): GC acquires the same gate

@@ -81,23 +81,28 @@ def save_remote_snapshot(store, raw: bytes):
     compressed = envelope[len(_MAGIC):]
     if len(compressed) > MAX_COMPRESSED_BYTES:
         raise RemoteSnapshotError("Compressed research snapshot exceeds the remote byte limit.")
-    chunks = [
-        store.put_object(compressed[offset:offset + CHUNK_BYTES])
-        for offset in range(0, len(compressed), CHUNK_BYTES)
-    ]
-    if not chunks or len(chunks) > MAX_CHUNKS + 1:
-        raise RemoteSnapshotError("Compressed research snapshot exceeds the chunk-count limit.")
-    descriptor = {
-        "schema_version": 1,
-        "raw_bytes": len(raw),
-        "compressed_bytes": len(compressed),
-        "compressed_sha256": hashlib.sha256(compressed).hexdigest(),
-        "chunks": chunks,
-    }
-    manifest_payload = _CHUNK_MAGIC + json.dumps(
-        descriptor, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    info = store.save(manifest_payload)
+    # Upload-to-reference is one critical section: hold the
+    # publication gate from the first chunk upload until the manifest
+    # save that references every chunk, so GC cannot delete a fresh
+    # chunk as an orphan mid-sync.
+    with store.publication_gate("writer") as gate_lease:
+        chunks = [
+            store.put_object(compressed[offset:offset + CHUNK_BYTES])
+            for offset in range(0, len(compressed), CHUNK_BYTES)
+        ]
+        if not chunks or len(chunks) > MAX_CHUNKS + 1:
+            raise RemoteSnapshotError("Compressed research snapshot exceeds the chunk-count limit.")
+        descriptor = {
+            "schema_version": 1,
+            "raw_bytes": len(raw),
+            "compressed_bytes": len(compressed),
+            "compressed_sha256": hashlib.sha256(compressed).hexdigest(),
+            "chunks": chunks,
+        }
+        manifest_payload = _CHUNK_MAGIC + json.dumps(
+            descriptor, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        info = store.save(manifest_payload, _gate_lease=gate_lease)
     # A successful Contents API write is not proof that the committed object can
     # be read back, decrypted, decompressed, and reconstructed byte-for-byte.
     # Verify the committed manifest and every encrypted chunk before reporting

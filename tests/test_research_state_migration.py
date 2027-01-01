@@ -51,6 +51,38 @@ class ResearchStateMigrationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_gc_cannot_delete_chunks_between_upload_and_manifest(self):
+        # Interleave destructive GC after the second chunk upload,
+        # before the manifest commit. Staging must retain the gate so
+        # GC defers; every referenced chunk survives and parity holds.
+        fake = self.fake
+        gc_errors = []
+        state = {"puts": 0, "done": False}
+
+        def interleaving(method, url, headers, body):
+            result = fake(method, url, headers, body)
+            if method == "PUT" and "/contents/state/objects/" in url:
+                state["puts"] += 1
+                if state["puts"] == 2 and not state["done"]:
+                    state["done"] = True
+                    try:
+                        collect_unreferenced_objects(self.store, dry_run=False)
+                    except StateRepositoryError as exc:
+                        gc_errors.append(exc)
+            return result
+
+        self.store._transport = interleaving
+        try:
+            staged = stage_local_state_snapshot(
+                self.research, self.knowledge, store=self.store)
+        finally:
+            self.store._transport = fake
+        self.assertTrue(state["done"])
+        self.assertEqual(len(gc_errors), 1)
+        self.assertEqual(staged["status"], "STAGED")
+        parity = verify_staged_snapshot(store=self.store)
+        self.assertEqual(parity["status"], "VERIFIED")
+
     def test_stage_then_restore_into_fresh_directory(self):
         staged = stage_local_state_snapshot(
             self.research, self.knowledge, store=self.store)
@@ -174,11 +206,11 @@ class ResearchStateMigrationTests(unittest.TestCase):
         original_write = self.store.write_document
         state = {"injected": False}
 
-        def flaky_write(name, document, *, expected_sha=None):
+        def flaky_write(name, document, *, expected_sha=None, **kwargs):
             if name == MANIFEST_DOCUMENT and not state["injected"]:
                 state["injected"] = True
                 raise StateRepositoryError("injected commit failure")
-            return original_write(name, document, expected_sha=expected_sha)
+            return original_write(name, document, expected_sha=expected_sha, **kwargs)
 
         self.store.write_document = flaky_write
         try:

@@ -498,6 +498,39 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             repository="owner/private-state", token="test-token",
             encryption_key=self._key, transport=self.fake)
 
+    def test_gc_cannot_delete_snapshot_object_before_manifest(self):
+        # Pause the snapshot save right after its object upload, run
+        # GC, then let the manifest publish. The object must survive
+        # and the committed snapshot must load.
+        first = self.store.save(b"first-state")
+        fake = self.fake
+        rival = self._writer_store()
+        gc_errors = []
+        state = {"done": False}
+
+        def interleaving(method, url, headers, body):
+            result = fake(method, url, headers, body)
+            if not state["done"] and method == "PUT" \
+                    and "/contents/state/objects/" in url:
+                state["done"] = True
+                try:
+                    rival.garbage_collect({first.object_id}, dry_run=False)
+                except StateRepositoryError as exc:
+                    gc_errors.append(exc)
+            return result
+
+        self.store._transport = interleaving
+        try:
+            info = self.store.save(b"second-state")
+        finally:
+            self.store._transport = fake
+        self.assertTrue(state["done"])
+        self.assertEqual(len(gc_errors), 1)
+        restored, loaded = self.store.load()
+        self.assertEqual((restored, loaded.generation),
+                         (b"second-state", first.generation + 1))
+        self.assertIn(info.object_id, self.store.list_objects())
+
     def test_writer_first_gc_defers_until_writer_commits_and_releases(self):
         # Case A: the writer holds the gate mid-publication (paused
         # before commit). GC must fail/defer, not list or delete; after
@@ -601,6 +634,35 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             "remote-jobs", {"schema_version": 1, "sequence": 1, "jobs": []})
         report = self.store.garbage_collect({info.object_id}, dry_run=False)
         self.assertEqual(report["deleted"], [orphan])
+
+    def test_recovered_gate_blocks_stale_lease_holder_from_publishing(self):
+        # A live writer holding a lease whose gate expired and was
+        # recovered by the operator must fail closed at publication:
+        # ownership is re-validated and the reference commit refused,
+        # so recovery can never resurrect a dangling live reference.
+        with self.store.publication_gate("writer") as lease:
+            object_id = self.store.put_object(b"stale-writer-object")
+            # Simulate crash + expiry: force-expire our own gate, then
+            # operator recovery while we still believe we hold it.
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 0},
+                expected_sha=revision)
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            with self.assertRaisesRegex(StateRepositoryError,
+                                         "ownership lost"):
+                self.store.write_document(
+                    "remote-jobs",
+                    {"schema_version": 1, "sequence": 1,
+                     "jobs": [{"manifest_object_id": object_id}]},
+                    _gate_lease=lease)
+            document, _rev = self.store.read_document("remote-jobs")
+            self.assertIsNone(document)
+        # The uploaded object is a harmless orphan, still collectable.
+        report = self.store.garbage_collect(set(), dry_run=False)
+        self.assertIn(object_id, report["deleted"])
 
     def test_stale_collector_aborts_before_deleting_newly_referenced(self):
         # GC loses ownership mid-collection (operator recovery after
