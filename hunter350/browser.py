@@ -459,15 +459,29 @@ def open_enrollment_session(start_url: str, confirm) -> dict:
             page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
             confirm(
                 "Sign in manually in the browser window (Google SSO / MFA is "
-                "yours to complete), then press Enter here to capture the "
-                "authenticated session: "
+                "yours to complete). Open your account menu so your account "
+                "email is visible on the dashboard, then press Enter here "
+                "to capture the authenticated session: "
             )
             context_identities: list[str] = []
             try:
-                visible_text = page.locator("body").inner_text(timeout=3000)[:200000]
-                context_identities = list(dict.fromkeys(
-                    re.findall(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", visible_text)
-                ))[:10]
+                from .sso_enrollment import extract_context_identities
+
+                texts = []
+                try:
+                    texts.append(page.locator("body").inner_text(timeout=3000))
+                except Exception:  # noqa: BLE001 - harvest is best-effort per source
+                    pass
+                try:
+                    stored = page.evaluate(
+                        "() => [Object.values(localStorage), "
+                        "Object.values(sessionStorage)].flat().join(' ')"
+                    )
+                    if isinstance(stored, str):
+                        texts.append(stored)
+                except Exception:  # noqa: BLE001 - harvest is best-effort per source
+                    pass
+                context_identities = extract_context_identities(texts)
             except Exception:  # noqa: BLE001 - context extraction is best-effort; verification decides
                 context_identities = []
             return {

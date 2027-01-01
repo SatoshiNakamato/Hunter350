@@ -218,27 +218,89 @@ def identity_fingerprint(identity) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def extract_identity(payload) -> str:
-    """Find the account identity in an authenticated JSON payload."""
+_IDENTITY_CONTAINER_KEYS = frozenset({"user", "account", "data", "profile", "me"})
+
+
+def _find_email_identity(payload, depth: int = 0) -> str:
+    """Email-shaped identities are self-identifying at any nesting depth."""
+    if depth > 6:
+        return ""
     if isinstance(payload, dict):
         for key in _IDENTITY_EMAIL_KEYS:
             value = payload.get(key)
             if isinstance(value, str) and "@" in value and normalize_identity(value):
                 return normalize_identity(value)
-        for key in _IDENTITY_ID_KEYS:
-            value = payload.get(key)
-            if isinstance(value, str) and normalize_identity(value):
-                return normalize_identity(value)
         for value in payload.values():
-            found = extract_identity(value)
+            found = _find_email_identity(value, depth + 1)
             if found:
                 return found
     elif isinstance(payload, list):
         for item in payload:
-            found = extract_identity(item)
+            found = _find_email_identity(item, depth + 1)
             if found:
                 return found
     return ""
+
+
+def _find_id_identity(payload, depth: int = 0, parent_key: str = "") -> str:
+    """Bare id fields count only at account level — never inside arbitrary
+    payloads (an error response's ``id`` must not verify a session)."""
+    if isinstance(payload, dict):
+        if depth == 0 or parent_key in _IDENTITY_CONTAINER_KEYS:
+            for key in _IDENTITY_ID_KEYS:
+                value = payload.get(key)
+                if isinstance(value, str) and normalize_identity(value):
+                    return normalize_identity(value)
+        if depth < 2:
+            for key, value in payload.items():
+                found = _find_id_identity(value, depth + 1, str(key).lower())
+                if found:
+                    return found
+    elif isinstance(payload, list) and depth == 0:
+        for item in payload:
+            found = _find_id_identity(item, depth, parent_key)
+            if found:
+                return found
+    return ""
+
+
+def extract_identity(payload) -> str:
+    """Find the account identity in an authenticated JSON payload.
+
+    Emails are accepted at any depth (they are self-identifying); bare id
+    fields are accepted only at the top level or directly inside an
+    account container (``user``/``account``/``data``/``profile``/``me``).
+    A bare HTTP 200 — or an error payload — is never identity proof.
+    """
+    return _find_email_identity(payload) or _find_id_identity(payload)
+
+
+_CONTEXT_EMAIL_RE = None
+
+
+def extract_context_identities(texts) -> list[str]:
+    """Harvest email-shaped identities from authenticated browser-context texts.
+
+    Used on headed-enrollment page text and storage values. Returns a
+    de-duplicated, order-preserved list (bounded); callers must still
+    resolve ambiguity via ``resolve_context_identity``.
+    """
+    global _CONTEXT_EMAIL_RE
+    if _CONTEXT_EMAIL_RE is None:
+        import re
+
+        _CONTEXT_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+    found: list[str] = []
+    for text in texts or []:
+        if not isinstance(text, str):
+            continue
+        for match in _CONTEXT_EMAIL_RE.findall(text[:200000]):
+            normalized = normalize_identity(match)
+            if normalized and normalized not in found:
+                found.append(normalized)
+                if len(found) >= 10:
+                    return found
+    return found
 
 
 def identity_urls() -> list[str]:
@@ -639,7 +701,14 @@ def run_verify_cli(program_handle: str) -> int:
         print({"program": program_handle, "status": "VERIFICATION_UNAVAILABLE",
                "error_type": type(exc).__name__})
         return 1
-    print({"program": program_handle, "validity": summary})
+    hint = ""
+    if not identity_urls() and not all(v == "VERIFIED" for v in summary.values()):
+        hint = ("No identity endpoint configured (H350_SSO_IDENTITY_URL): server-side "
+                "re-verification is unavailable until one is pinned via "
+                "--probe-sso-identity; browser-context verifications remain usable "
+                "only within their TTL and then require re-enrollment.")
+    print({"program": program_handle, "vault_path": vault_path_display(),
+           "validity": summary, "hint": hint})
     return 0 if all(v == "VERIFIED" for v in summary.values()) else 1
 
 

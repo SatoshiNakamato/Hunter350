@@ -733,3 +733,64 @@ class EnrollmentBrowserLaunchTests(unittest.TestCase):
         self.assertFalse(any(a.startswith("--host-resolver-rules") for a in options["args"]))
         options = _chromium_launch_options(resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost")
         self.assertTrue(any(a.startswith("--host-resolver-rules=") for a in options["args"]))
+
+
+# ---------------------------------------------------------------------------
+# Production-readiness corrections: strict identity extraction, richer
+# browser-context harvest, verify-path crossover, CLI diagnostics.
+# ---------------------------------------------------------------------------
+from hunter350.sso_enrollment import extract_context_identities
+
+
+class StrictIdentityExtractionTests(unittest.TestCase):
+    def test_error_payload_id_is_not_an_identity(self):
+        self.assertEqual(
+            extract_identity({"error": {"id": "err-1", "message": "nope"}}), "")
+        self.assertEqual(
+            extract_identity({"a": {"b": {"c": {"id": "deep-1"}}}}), "")
+
+    def test_account_level_ids_still_verify(self):
+        self.assertEqual(extract_identity({"account": {"id": "u-123"}}), "u-123")
+        self.assertEqual(extract_identity({"data": {"user_id": "u-9"}}), "u-9")
+        self.assertEqual(extract_identity({"user_id": "top-1"}), "top-1")
+
+    def test_200_error_payload_never_verifies(self):
+        from hunter350 import sso_enrollment
+
+        def fake_get(url, cookie_header):
+            return 200, {"content-type": "application/json"}, '{"error": {"id": "err-1"}}'
+
+        state = _state([_cookie("session", "abc", domain=".hcaptcha.com", expires=4102444800)])
+        with patch.object(sso_enrollment, "_identity_http_get", side_effect=fake_get):
+            result = fetch_identity(state, ["https://dashboard.hcaptcha.com/api/me"])
+        self.assertEqual(result["status"], "UNKNOWN")
+
+
+class ContextHarvestTests(unittest.TestCase):
+    def test_extract_context_identities_from_multiple_texts(self):
+        found = extract_context_identities([
+            "Welcome back, Person <person-a@example.test>",
+            '{"email":"person-a@example.test","theme":"dark"}',
+            "support@example.test legal@example.test",
+        ])
+        self.assertEqual(found[0], "person-a@example.test")
+        self.assertIn("support@example.test", found)
+        self.assertLessEqual(len(found), 10)
+
+
+class VerifyPathCrossoverTests(unittest.TestCase):
+    def test_same_server_identity_for_both_slots_never_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
+            for label, value in (("A", "va"), ("B", "vb")):
+                vault.put_session("hcaptcha", label, _state([
+                    _cookie("session", value, domain=".hcaptcha.com", expires=4102444800)]))
+            summary = verify_stored_sessions(
+                "hcaptcha", vault=vault,
+                fetcher=_verified_fetcher("same-person@example.test"))
+            self.assertEqual(summary, {"A": "VERIFIED", "B": "VERIFIED"})
+            with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_KEY": key,
+                                         "HUNTER350_ACCOUNT_VAULT_PATH": path}, clear=False):
+                self.assertFalse(account_access.sso_sessions_ready("hcaptcha"))
