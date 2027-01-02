@@ -99,7 +99,8 @@ def _sqlite_facts(path: Path) -> dict:
             f"Knowledge database check failed ({type(exc).__name__}).") from None
 
 
-def _stage_file(store: GitHubEncryptedStateStore, path: Path, label: str) -> dict:
+def _stage_file(store: GitHubEncryptedStateStore, path: Path, label: str,
+                _gate_lease: dict | None = None) -> dict:
     total = 0
     digest = hashlib.sha256()
     chunks = []
@@ -113,7 +114,8 @@ def _stage_file(store: GitHubEncryptedStateStore, path: Path, label: str) -> dic
                 raise StateMigrationError(f"{label} snapshot exceeds the migration byte limit.")
             digest.update(chunk)
             try:
-                object_id = store.put_object(chunk)
+                object_id = store.put_object(
+                    chunk, _gate_lease=_gate_lease)
             except StateRepositoryError as exc:
                 raise StateMigrationError(
                     f"{label} chunk could not be staged remotely.") from exc
@@ -191,8 +193,9 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str] | None = No
         # publication gate from the first chunk upload until the
         # manifest commit that references every chunk, so destructive
         # GC can never list a fresh chunk as an orphan mid-staging.
-        with active_store.publication_gate("writer") as gate_lease:
-            entries = [_stage_file(active_store, path, label)
+        with active_store.publication_gate(
+                "writer", operation="knowledge_snapshot") as gate_lease:
+            entries = [_stage_file(active_store, path, label, gate_lease)
                        for path, label in staged]
             snapshot_digest = _snapshot_digest(entries)
             for _attempt in range(_MAX_CAS_RETRIES):

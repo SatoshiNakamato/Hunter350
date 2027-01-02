@@ -1,5 +1,6 @@
 """Tests for the opt-in encrypted GitHub state adapter."""
 import base64
+import hashlib
 import io
 import json
 import math
@@ -1175,6 +1176,250 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store._release_gate(lease)
         finally:
             self.fake.files.pop(path, None)
+
+    def test_writer_lease_renewed_at_checkpoint_before_expiry(self):
+        # A checkpoint (put_object under lease) inside the renewal
+        # window CAS-renews to a fresh expiry; outside the window no
+        # renewal write happens.
+        clock = [1000.0]
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            try:
+                self.assertEqual(lease["expires_epoch"], 1120.0)
+                clock[0] = 1100.0  # 20s left: inside renewal window
+                writes = self.fake.counter
+                self.store.put_object(
+                    b"chunk-in-renewal-window", _gate_lease=lease)
+                self.assertGreater(self.fake.counter, writes)
+                document, _rev = self.store.read_document(
+                    "publication-gate")
+                self.assertEqual(document["owner"], lease["owner"])
+                self.assertEqual(document["expires_epoch"], 1220.0)
+                self.assertEqual(lease["expires_epoch"], 1220.0)
+                clock[0] = 1110.0  # 110s left: no renewal needed
+                self.store.put_object(
+                    b"chunk-outside-window", _gate_lease=lease)
+                document, _rev = self.store.read_document(
+                    "publication-gate")
+                self.assertEqual(document["expires_epoch"], 1220.0)
+            finally:
+                self.store._release_gate(lease)
+
+    def test_long_primary_publication_renews_past_writer_ttl(self):
+        # Primary backup publication spanning >120s of (fake) wall
+        # clock across many chunks: every checkpoint observes a
+        # live (unexpired) lease and read-back verification passes.
+        clock = [1000.0]
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self._key, transport=self.fake)
+        entropy = b"".join(
+            hashlib.sha256(b"chunk-seed-" + str(i).encode()).digest()
+            for i in range(90000))
+        observed = []
+        real_put = store.put_object
+
+        def advancing_put(payload, _gate_lease=None):
+            clock[0] += 50.0
+            document, _rev = store.read_document("publication-gate")
+            observed.append((clock[0], document["expires_epoch"],
+                             document.get("operation")))
+            return real_put(payload, _gate_lease=_gate_lease)
+
+        store.put_object = advancing_put
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            info = save_remote_snapshot(store, entropy)
+        self.assertGreater(clock[0] - 1000.0, 120.0)
+        self.assertGreaterEqual(len(observed), 5)
+        for now, expiry, operation in observed:
+            self.assertGreater(expiry, now)
+            self.assertEqual(operation, "research_memory_backup")
+        manifest_payload, loaded = store.load()
+        restored = decode_remote_snapshot(store, manifest_payload)
+        self.assertEqual(restored, entropy)
+        self.assertEqual(loaded.generation, info.generation)
+        self.assertEqual(store.gate_release_outcome, "released")
+
+    def test_paused_holder_resumed_after_expiry_is_fenced(self):
+        # Holder A pauses past expiry; operator recovery + holder B
+        # take over. A resumed must be fenced from object uploads
+        # AND manifest publication, with zero writes from A.
+        clock = [1000.0]
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease_a = self.store._acquire_gate("writer", 120)
+            clock[0] = 1200.0  # paused beyond expiry (1120)
+            rival = self._writer_store()
+            self.assertTrue(rival.recover_expired_publication_gate())
+            lease_b = rival._acquire_gate("writer", 120)
+            try:
+                writes = self.fake.counter
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "ownership lost"):
+                    self.store.put_object(
+                        b"stale-chunk", _gate_lease=lease_a)
+                self.assertEqual(self.fake.counter, writes)
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "ownership lost"):
+                    self.store.save(b"stale-manifest",
+                                     _gate_lease=lease_a)
+                self.assertEqual(self.fake.counter, writes)
+                # A's stale release attempt must not clear B's gate.
+                self.store._release_gate(lease_a)
+                self.assertEqual(
+                    self.store.gate_release_outcome, "conflict")
+                document, _rev = self.store.read_document(
+                    "publication-gate")
+                self.assertEqual(document["owner"], lease_b["owner"])
+            finally:
+                rival._release_gate(lease_b)
+
+    def test_renewal_cas_conflict_fails_closed(self):
+        # Lease revision moved under us (owner field still names
+        # us, e.g. a competing renewal landed): the renewal CAS
+        # conflicts and the checkpoint must fail closed as
+        # ownership lost instead of publishing on a stale revision.
+        clock = [1000.0]
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            try:
+                document, revision = self.store.read_document(
+                    "publication-gate")
+                self.store.write_document(
+                    "publication-gate",
+                    {**document, "expires_epoch": 1300.0},
+                    expected_sha=revision)
+                clock[0] = 1100.0  # inside our renewal window
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "ownership lost"):
+                    self.store.put_object(
+                        b"chunk-after-conflict", _gate_lease=lease)
+                # Nothing was uploaded for the fenced chunk.
+                self.assertNotIn(
+                    "state/objects/" + hashlib.sha256(
+                        b"chunk-after-conflict").hexdigest() + ".fernet",
+                    self.fake.files)
+            finally:
+                self.store._release_gate(lease)
+
+    def test_ambiguous_renewal_outcome_adopted_from_read(self):
+        # Renewal PUT lands remotely but the response is lost
+        # (timeout). The checkpoint re-reads, verifies it still
+        # owns the gate, adopts the new revision/expiry, and the
+        # upload proceeds — without ever reporting a blind success.
+        clock = [1000.0]
+        lease = None
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            clock[0] = 1100.0  # renewal window
+            real_transport = self.fake
+            state = {"armed": True}
+
+            def flaky_transport(method, url, headers, body):
+                result = real_transport(method, url, headers, body)
+                if (state["armed"] and method == "PUT"
+                        and "publication-gate" in url):
+                    state["armed"] = False
+                    raise TimeoutError("response lost after write")
+                return result
+
+            self.store._transport = flaky_transport
+            try:
+                self.store.put_object(
+                    b"chunk-after-ambiguous-renewal",
+                    _gate_lease=lease)
+            finally:
+                self.store._transport = real_transport
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["owner"], lease["owner"])
+            self.assertEqual(document["expires_epoch"], 1220.0)
+            self.assertEqual(lease["expires_epoch"], 1220.0)
+            self.store._release_gate(lease)
+            self.assertEqual(self.store.gate_release_outcome, "released")
+
+    def test_release_timeout_then_fresh_retry_succeeds(self):
+        # First tombstone attempt times out before landing; the
+        # fresh-revision retry releases and outcome is "released"
+        # (verified remotely), never assumed.
+        lease = self.store._acquire_gate("writer", 120)
+        real_transport = self.fake
+        state = {"armed": True}
+
+        def flaky_transport(method, url, headers, body):
+            if (state["armed"] and method == "PUT"
+                    and "publication-gate" in url):
+                state["armed"] = False
+                raise TimeoutError("tombstone response lost")
+            return real_transport(method, url, headers, body)
+
+        self.store._transport = flaky_transport
+        try:
+            self.store._release_gate(lease)
+        finally:
+            self.store._transport = real_transport
+        self.assertEqual(self.store.gate_release_outcome, "released")
+        self.assertFalse(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+
+    def test_publication_exception_still_releases_gate(self):
+        # The guarded operation raising must not strand the gate:
+        # release runs in the finally path and tombstones our lease.
+        store = self.store
+        with self.assertRaisesRegex(StateRepositoryError, "injected"):
+            with store.publication_gate(
+                    "writer", operation="knowledge_snapshot"):
+                raise StateRepositoryError("injected failure")
+        self.assertEqual(store.gate_release_outcome, "released")
+        document, _rev = store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        self.assertEqual(document["operation"], "knowledge_snapshot")
+
+    def test_unresolved_release_never_claims_success(self):
+        # Both release attempts raising transport errors: the
+        # outcome must report "unresolved", never claim release.
+        state = {"fail": False}
+        fake = self.fake
+
+        def flaky(method, url, headers, body):
+            if state["fail"] and "publication-gate" in url and method == "PUT":
+                raise TimeoutError("simulated timeout")
+            return fake(method, url, headers, body)
+
+        self.store._transport = flaky
+        try:
+            with self.store.publication_gate(
+                    "writer", operation="research_memory_backup") as lease:
+                state["fail"] = True
+        finally:
+            self.store._transport = fake
+        self.assertEqual(self.store.gate_release_outcome, "unresolved")
+        self.assertTrue(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], lease["owner"])  # still ours
+
+    def test_operation_label_persisted_and_reported_by_diagnostic(self):
+        # The (additive, backward-compatible) operation field lets
+        # future incidents attribute the holding publication path;
+        # legacy documents without it report "unknown".
+        with self.store.publication_gate(
+                "writer", operation="research_memory_backup") as lease:
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["operation"],
+                             "research_memory_backup")
+            self.assertEqual(lease["operation"],
+                             "research_memory_backup")
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertEqual(diagnostic["gate_operation"],
+                             "research_memory_backup")
+            self.assertNotIn(lease["owner"], json.dumps(diagnostic))
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertEqual(diagnostic["gate_operation"],
+                         "research_memory_backup")  # tombstone retains label
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 """Staging, parity verification, restore, and rollback semantics (#266)."""
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
@@ -99,6 +101,51 @@ class ResearchStateMigrationTests(unittest.TestCase):
         conn.close()
         self.assertEqual(rows, [("alpha",), ("beta",)])
 
+    def test_knowledge_staging_renews_past_writer_ttl(self):
+        # Knowledge-snapshot staging spanning >120s (fake clock,
+        # advanced per chunk upload) must renew the writer lease at
+        # checkpoints instead of expiring mid-staging; release must
+        # be verified afterwards.
+        big = os.urandom(512 * 1024 * 3 + 1024)  # several chunks
+        payload = b'{"blob":"' + big.hex().encode() + b'"}'
+        self.research.write_bytes(payload)
+        clock = [2000.0]
+        fake = self.fake
+        observed = []
+
+        def advancing(method, url, headers, body):
+            if method == "PUT" and "/state/objects/" in url:
+                clock[0] += 50.0
+                document, _rev = self.store.read_document(
+                    "publication-gate")
+                observed.append(document["expires_epoch"])
+            return fake(method, url, headers, body)
+
+        self.store._transport = advancing
+        try:
+            with patch("hunter350.state_repository.time.time",
+                       lambda: clock[0]):
+                staged = stage_local_state_snapshot(
+                    self.research, self.knowledge, store=self.store)
+        finally:
+            self.store._transport = fake
+        self.assertEqual(staged["status"], "STAGED")
+        self.assertGreater(clock[0] - 2000.0, 120.0)
+        self.assertGreaterEqual(len(observed), 4)
+        self.assertTrue(
+            all(expiry > 2000.0 + 120.0 for expiry in observed[2:]))
+        self.assertEqual(self.store.gate_release_outcome, "released")
+
+    def test_knowledge_staging_labels_gate_operation(self):
+        # The gate document records which publication path held the
+        # lease, so future incidents attribute the holding operation
+        # (primary backup vs knowledge snapshot) after the fact.
+        stage_local_state_snapshot(
+            self.research, self.knowledge, store=self.store)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["operation"], "knowledge_snapshot")
+        self.assertEqual(document["owner"], "")  # released tombstone
+
     def test_staging_never_modifies_sources(self):
         research_before = self.research.read_bytes()
         knowledge_before_map = {
@@ -180,11 +227,11 @@ class ResearchStateMigrationTests(unittest.TestCase):
         original_put = self.store.put_object
         calls = {"count": 0}
 
-        def flaky_put(payload):
+        def flaky_put(payload, _gate_lease=None):
             calls["count"] += 1
             if calls["count"] == 2:
                 raise StateRepositoryError("injected upload failure")
-            return original_put(payload)
+            return original_put(payload, _gate_lease=_gate_lease)
 
         self.store.put_object = flaky_put
         try:

@@ -28,7 +28,7 @@ class FakeStateStore:
         self.objects = {}
         self.manifest = manifest
 
-    def put_object(self, payload):
+    def put_object(self, payload, _gate_lease=None):
         object_id = hashlib.sha256(payload).hexdigest()
         self.objects.setdefault(object_id, payload)
         return object_id
@@ -40,7 +40,7 @@ class FakeStateStore:
         self.manifest = payload
         return object()
 
-    def publication_gate(self, _kind):
+    def publication_gate(self, _kind, operation="unknown"):
         # Test double for the store publication gate: single-process
         # fake, no contention to serialize against.
         import contextlib
@@ -383,6 +383,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             output = buffer.getvalue()
             self.assertIn("gate_owner_present=True", output)
             self.assertIn("gate_kind=gc", output)
+            self.assertIn("gate_operation=unknown", output)
             self.assertIn("gate_expired=True", output)
             self.assertIn("gate_expiry_valid=True", output)
             self.assertIn("manifest_generation=1", output)
@@ -514,7 +515,7 @@ class KnowledgeSnapshotSyncTests(unittest.TestCase):
                 memory._remote_state_store = store
                 original_put = store.put_object
 
-                def broken_put(payload):
+                def broken_put(payload, _gate_lease=None):
                     raise StateRepositoryError("injected upload failure")
 
                 store.put_object = broken_put
