@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import math
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -1114,6 +1115,60 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.assertFalse(diagnostic["gate_expired"])
             with self.assertRaisesRegex(StateRepositoryError, "still active"):
                 self.store.recover_expired_publication_gate()
+        finally:
+            self.fake.files.pop(path, None)
+
+    def test_nonfinite_expiry_blocks_acquisition_without_writes(self):
+        # Acquisition paths must refuse a malformed (non-finite
+        # expiry) gate before attempting any write: writer raises
+        # the "unreadable" conflict, GC raises malformed, the fake
+        # transport write counter never moves, and the seeded
+        # document stays byte-for-byte untouched.
+        path = self.store._document_path("publication-gate")
+
+        def seed(document, sha):
+            self.fake.files[path] = (
+                self.store._fernet.encrypt(json.dumps(document).encode()),
+                sha)
+
+        try:
+            for label, bad in (("nan", float("nan")),
+                               ("posinf", float("inf")),
+                               ("neginf", float("-inf"))):
+                with self.subTest(malformed_expiry=label):
+                    seed({"owner": "seeded-owner", "kind": "writer",
+                          "expires_epoch": bad}, "blob-acq-" + label)
+                    writes = self.fake.counter
+                    with self.assertRaisesRegex(
+                            StateConflictError, "unreadable"):
+                        self.store._acquire_gate("writer", 120)
+                    self.assertEqual(self.fake.counter, writes)
+                    with self.assertRaisesRegex(
+                            StateRepositoryError, "malformed"):
+                        self.store._acquire_gate("gc", 900)
+                    self.assertEqual(self.fake.counter, writes)
+                    document, _rev = self.store.read_document(
+                        "publication-gate")
+                    self.assertEqual(document["owner"], "seeded-owner")
+                    self.assertEqual(document["kind"], "writer")
+                    if label == "nan":
+                        self.assertTrue(
+                            math.isnan(document["expires_epoch"]))
+                    else:
+                        self.assertEqual(
+                            document["expires_epoch"], bad)
+            # Valid controls unchanged: an expired-but-valid gate
+            # still blocks acquisition without writes (no stealing),
+            # and recovery + acquisition work again afterwards.
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": 0}, "blob-acq-valid-expired")
+            writes = self.fake.counter
+            with self.assertRaises(StateConflictError):
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(self.fake.counter, writes)
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            lease = self.store._acquire_gate("writer", 120)
+            self.store._release_gate(lease)
         finally:
             self.fake.files.pop(path, None)
 
