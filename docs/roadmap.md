@@ -62,40 +62,64 @@ with the blocker or safeguards.
   already fail-closed; confirmed recovery execution remains paused pending
   live verifications. Independent safe engineering may continue when it
   cannot interfere with the blocker or safeguards.
-- Closure states: `CODE-COMPLETE` yes (#392); `DEPLOYED-VERIFIED` no;
-  `OPERATIONALLY-CLOSED` no.
+- Closure states: `CODE-COMPLETE` yes (#392; gate-held verification
+  hardening #400); `DEPLOYED-VERIFIED` no; `OPERATIONALLY-CLOSED` no.
 - Field verification: `REQUIRED`.
 - Observed facts: operator-reported diagnostics show a writer gate,
   `gate_operation=unknown`, manifest generation `12458`, acquired
   `2027-01-01T22:44:02Z`, and no snapshot overwritten. Repository-verified:
   recovery is CLI-only and confirmation-gated, uses one CAS tombstone,
   then requires verified backup read-back and generation checks before
-  reporting success. No running revision/`boot_id` pair is recorded here.
+  reporting success. Operator-supplied Northflank logs for a later boot
+  (running revision `82f9c7e7a017c0125ddf177305430210808311a1`,
+  `boot_id` `b041e1d92f114028bf409ad734735eb2`, startup identity
+  `VERIFIED`) show the same expired writer gate blocking the required
+  encrypted backup, the first cycle failing in `research_memory.py`, no
+  snapshot overwritten, and no successful recovery report. That revision
+  predates the #400 merge, so it is not deployment evidence for #400.
 - Hypotheses: the previous holder died without releasing (unconfirmed).
-- Unknowns: running revision and `boot_id`; other state-credential
-  holders; volume access mode; exact-build Job selectability; health-check
-  replacement behaviour; local/remote byte equality; any live service
-  command override.
+- Unknowns: production revision/startup identity for a #400-containing
+  build; other state-credential holders; volume access mode; exact-build
+  Job selectability; health-check replacement behaviour; local/remote
+  byte equality; any live service command override.
 - Confirmed root cause (mechanism): the fail-closed anti-stealing gate
   remains owned after expiry until operator recovery. The holder-death
   cause remains unconfirmed.
 - Fix: PR #392, exact head
   `40a02fd612976358d01cafb339a3a6ce39e458bb`; merge
-  `d7eaee8ddefc45f52994ad3a0fdfe79224a793a1`.
-- Exact-head CI evidence: `offline-512mb` SUCCESS; `Identify affected
+  `d7eaee8ddefc45f52994ad3a0fdfe79224a793a1`. Additional hardening:
+  PR #400, exact head `3232935322aab7397a34e9408313a7d5b1691989`; merge
+  `8e90e4b20b0774ef8f155e3ee717d54c5f3a5989` on previous base
+  `82f9c7e7a017c0125ddf177305430210808311a1`. It holds the writer gate
+  across backup publication and read-back verification so a cooperating
+  competitor cannot interleave after the tombstone. Changed files:
+  `hunter350/gate_recovery.py`, `hunter350/research_state_sync.py`,
+  `tests/test_publication_gate_recovery.py`,
+  `docs/ENCRYPTED_STATE_REPOSITORY.md`.
+- Exact-head CI evidence (#392): `offline-512mb` SUCCESS; `Identify affected
   runtime images` SUCCESS; `Compile, fixture contracts and complete unit
   suite` SUCCESS; `Ruff, Bandit and dependency vulnerability audit`
   SUCCESS; `GitHub CodeQL whole-repository analysis` SUCCESS;
   `Production image build and isolated worker startup smoke test`
   SUCCESS; `Cached approved fixture Docker build` SKIPPED; `CodeQL`
   SUCCESS.
+- Exact-head CI evidence (#400): `offline-512mb` SUCCESS; `Identify
+  affected runtime images` SUCCESS; `Compile, fixture contracts and
+  complete unit suite` SUCCESS; `Ruff, Bandit and dependency
+  vulnerability audit` SUCCESS; `GitHub CodeQL whole-repository
+  analysis` SUCCESS; `Production image build and isolated worker startup
+  smoke test` SUCCESS; `Cached approved fixture Docker build` SKIPPED;
+  `CodeQL` SUCCESS.
 - Regression tests: `tests/test_publication_gate_recovery.py`
   (`test_cas_conflict_race_fails_closed_and_never_reports_success`,
   `test_successful_cleanup_verifies_backup_and_generation`,
+  `test_recovery_holds_gate_during_backup_verification`,
   `test_no_automatic_cleanup_on_startup_or_save`) and gate/CAS/fencing
   tests in `tests/test_state_repository.py`.
-- Applicable deployment evidence: none recorded; no running revision or
-  startup identity is claimed.
+- Applicable deployment evidence: none recorded for a #400-containing
+  build. The operator-supplied revision/`boot_id` pair above predates
+  the #400 merge and still shows the expired gate with no recovery, so
+  it is not deployment or operational evidence for #400.
 - Remaining closure requirements: supply the live exclusivity, volume,
   build, and health-check evidence; run the diagnostic and confirmed
   procedure only under operator control; record exclusivity evidence and
@@ -116,9 +140,13 @@ with the blocker or safeguards.
   Hypotheses: none outstanding. Unknowns: the live Northflank controls
   listed for PRB-001. Confirmed root cause: the earlier procedure assumed
   exclusivity instead of constructing it. Fix: corrected operator
-  procedure delivered; no code change. Regression tests: implementation
-  classifications in `tests/test_publication_gate_recovery.py`; the
-  procedure itself has no automated test. Deployment evidence: none.
+  procedure delivered, plus PR #400 code hardening (exact head and merge
+  above) that constructs the exclusivity by holding the writer gate
+  across backup publication and read-back verification. Regression
+  tests: implementation classifications plus
+  `test_recovery_holds_gate_during_backup_verification` in
+  `tests/test_publication_gate_recovery.py`; the procedure itself has no
+  automated test. Deployment evidence: none for a #400-containing build.
   Remaining: satisfy the PRB-001 live gates; closes only with PRB-001.
 
 ### PRB-002 — hCaptcha snapshot tests broke CI after program removal
@@ -229,13 +257,21 @@ with the blocker or safeguards.
   `tests/test_selective_bughunter_capabilities.py`
   (`test_sweep_redacts_numeric_scalars_under_sensitive_keys`,
   `test_sweep_redacts_nested_scalar_types_under_sensitive_keys`).
-- Applicable deployment evidence: none recorded. Because `_har_sweep`
-  is runtime-reachable, `DEPLOYED-VERIFIED` still requires evidence of
-  the expected running revision at or after merge
-  `48387b0f190d01d7f4c03f3ee7b8617871722a9f` and verified startup
-  identity; record `boot_id` when available.
-- Remaining closure requirements: separately obtain the deployment
-  evidence above before `DEPLOYED-VERIFIED`. Do not mark
+- Applicable deployment evidence: operator-supplied Northflank logs
+  (supplied by the operator; not independently retrieved by the agent)
+  show running revision
+  `82f9c7e7a017c0125ddf177305430210808311a1`, startup identity
+  `VERIFIED`, and `boot_id`
+  `b041e1d92f114028bf409ad734735eb2`. That revision includes the
+  PR #393 merge `48387b0f190d01d7f4c03f3ee7b8617871722a9f`. Because
+  `_har_sweep` is runtime-reachable, this supplies the expected-revision
+  plus verified-startup-identity evidence the entry required, so a
+  `DEPLOYED-VERIFIED` update is proposed here for operator acceptance;
+  the closure line above is unchanged pending that operator-controlled
+  decision.
+- Remaining closure requirements: operator acceptance of the supplied
+  deployment evidence above is still required before any
+  `DEPLOYED-VERIFIED` update. Do not mark
   `OPERATIONALLY-CLOSED` without demonstrated behaviour or a separate,
   explicitly justified operator-approved closure decision; N/A alone is
   not that decision and does not automatically close the problem.
