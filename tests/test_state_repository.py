@@ -1037,6 +1037,22 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             writes = self.fake.counter
             self.store.publication_gate_diagnostic()
             self.assertEqual(self.fake.counter, writes)
+            # Expired-owner state: same owner, expiry forced into the
+            # past via CAS on the current gate revision (direct gate
+            # document write — no nested acquisition).
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 0},
+                expected_sha=revision)
+            writes = self.fake.counter
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertEqual(self.fake.counter, writes)
+            self.assertTrue(diagnostic["gate_owner_present"])
+            self.assertEqual(diagnostic["gate_kind"], "writer")
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertTrue(diagnostic["gate_expired"])
         finally:
             self.store._release_gate(lease)
 
