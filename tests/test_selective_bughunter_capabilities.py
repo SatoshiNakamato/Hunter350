@@ -780,6 +780,66 @@ class HarAdversarialTests(unittest.TestCase):
         self.assertIn("keep-me-too", rendered)
         self.assertIn("synthetic-secret-2", str(har))
 
+    def test_sweep_redacts_numeric_scalars_under_sensitive_keys(self):
+        har = self._entry_har({
+            "request": {"method": "GET", "url": "https://example.com/", "headers": []},
+            "response": {"status": 200},
+            "extension": {
+                "customAuth": {"otp": 123456, "pin": 9876, "attempt": 7, "enabled": True},
+                "ordinaryNote": "keep-this",
+            },
+        })
+        cleaned = sanitize_har(har)
+        rendered = str(cleaned)
+        self.assertNotIn("123456", rendered)
+        self.assertNotIn("9876", rendered)
+        self.assertIn("keep-this", rendered)
+        # Original input is never modified.
+        self.assertIn("123456", str(har))
+        meta = cleaned["log"]["_hunter350_sanitization"]
+        self.assertEqual(meta["status"], "manual_review_required")
+        self.assertIn("sensitive_key_value_redacted", meta["review_reasons"])
+        self.assertEqual(
+            cleaned["log"]["entries"][0]["extension"]["customAuth"],
+            {"otp": "[REDACTED]", "pin": "[REDACTED]",
+             "attempt": "[REDACTED]", "enabled": "[REDACTED]"},
+        )
+
+    def test_sweep_redacts_nested_scalar_types_under_sensitive_keys(self):
+        har = self._entry_har({
+            "request": {"method": "GET", "url": "https://example.com/", "headers": []},
+            "response": {"status": 200},
+            "extension": {
+                "sessionCredential": {
+                    "attempts": [1, 2, 3],
+                    "score": 3.14159,
+                    "missing": None,
+                    "nested": {"code": 5555, "ratio": 0.75, "ok": False},
+                },
+                "ordinary": {"count": 42, "label": "keep-me"},
+            },
+        })
+        cleaned = sanitize_har(har)
+        rendered = str(cleaned)
+        for secret in ("3.14159", "5555", "0.75"):
+            self.assertNotIn(secret, rendered)
+        # Non-sensitive sibling scalars are preserved untouched.
+        self.assertEqual(
+            cleaned["log"]["entries"][0]["extension"]["ordinary"],
+            {"count": 42, "label": "keep-me"},
+        )
+        credential = cleaned["log"]["entries"][0]["extension"]["sessionCredential"]
+        self.assertEqual(credential["attempts"], ["[REDACTED]"] * 3)
+        self.assertEqual(credential["score"], "[REDACTED]")
+        self.assertEqual(credential["missing"], "[REDACTED]")
+        self.assertEqual(
+            credential["nested"],
+            {"code": "[REDACTED]", "ratio": "[REDACTED]", "ok": "[REDACTED]"},
+        )
+        # Original input is never modified.
+        self.assertIn("5555", str(har))
+        self.assertIn("3.14159", str(har))
+
     def test_sanitizer_never_claims_safety_and_preserves_input(self):
         har = self._entry_har({
             "comment": "capture token=commentsecret",

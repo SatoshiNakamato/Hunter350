@@ -459,12 +459,13 @@ def _har_sweep(value, reasons: set, key_hint: str = "", depth: int = 0,
     Structured fields (headers, cookies, parameters, URLs, bodies) are
     handled before the sweep; the sweep is the safety net for nested or
     extension structures (initiator URLs, comments, custom fields) that
-    the structured pass does not know about. A string under a
-    credential-like key (``_har_is_sensitive_name``) is replaced outright,
-    and sensitivity is inherited by nested dicts/lists below such a key,
-    so extension structures cannot smuggle secrets past the structured
-    pass. Depth is bounded so a pathological nest fails closed instead
-    of recursing without limit.
+    the structured pass does not know about. Every scalar leaf under a
+    credential-like key (``_har_is_sensitive_name``) - string, number,
+    boolean, or null - is replaced outright, and sensitivity is inherited
+    by nested dicts/lists below such a key, so extension structures
+    cannot smuggle secrets (including numeric OTP/PIN values) past the
+    structured pass. Depth is bounded so a pathological nest fails
+    closed instead of recursing without limit.
     """
     if depth > 50:
         raise ReportError("HAR structure is nested too deeply to sanitize safely.")
@@ -481,10 +482,12 @@ def _har_sweep(value, reasons: set, key_hint: str = "", depth: int = 0,
             _har_sweep(item, reasons, key_hint, depth + 1, sensitive)
             for item in value
         ]
+    # Scalar leaf (string, number, boolean, or null): a sensitive
+    # context redacts every type, not only strings.
+    if sensitive or _har_is_sensitive_name(key_hint):
+        reasons.add("sensitive_key_value_redacted")
+        return "[REDACTED]"
     if isinstance(value, str):
-        if sensitive or _har_is_sensitive_name(key_hint):
-            reasons.add("sensitive_key_value_redacted")
-            return "[REDACTED]"
         if key_hint.lower() in {"url", "redirecturl"}:
             return _har_safe_url(value, reasons)
         return _har_clean_text(value)
