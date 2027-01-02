@@ -482,6 +482,52 @@ Unknowns: exact revision and boot_id were not captured."""
                 with self.assertRaises(agent.EngineeringError):
                     agent._open_pull_requests(path)
 
+    def test_open_pull_requests_require_explicit_files_and_valid_wrapper(self):
+        valid_record = {
+            "number": 9,
+            "title": "Roadmap work",
+            "body": "",
+            "headRefName": "work",
+            "files": [],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            loaded = agent._open_pull_requests(self._write_open_prs(root, [valid_record]))
+        self.assertEqual(loaded[0]["files"], [])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "open-prs.json"
+            path.write_text(json.dumps({"pullRequests": [valid_record]}), encoding="utf-8")
+            loaded = agent._open_pull_requests(path)
+        self.assertEqual(loaded[0]["files"], [])
+        malformed_records = [
+            {"number": 9, "title": "Missing files"},
+            {**valid_record, "files": None},
+            {**valid_record, "files": "docs/roadmap.md"},
+        ]
+        for record in malformed_records:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = self._write_open_prs(root, [record])
+                with self.assertRaises(agent.EngineeringError):
+                    agent._open_pull_requests(path)
+        malformed_payloads = [
+            {},
+            {"pullRequests": None},
+            {"items": None},
+            {"pullRequests": {}},
+            {"items": "docs/roadmap.md"},
+            {"unexpected": []},
+            {"pullRequests": [], "items": []},
+        ]
+        for payload in malformed_payloads:
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = root / "open-prs.json"
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(agent.EngineeringError):
+                    agent._open_pull_requests(path)
+
     def test_proposal_validation_enforces_canonical_path_guards(self):
         current = self._current_register_text()
         unauthorized = current.replace("`DEPLOYED-VERIFIED` no", "`DEPLOYED-VERIFIED` yes")
@@ -520,6 +566,25 @@ Unknowns: exact revision and boot_id were not captured."""
                 self.assertEqual(result, 0)
                 self.assertEqual(metadata["changes"], [])
                 self.assertEqual(roadmap, current)
+
+    def test_proposal_discarded_without_writing_files_when_open_pr_data_malformed(self):
+        current = self._current_register_text()
+        malformed_open_prs = [
+            ("missing files field", [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work"}]),
+            ("null files field", [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": None}]),
+            ("malformed wrapper", {"pullRequests": None}),
+        ]
+        for label, prs in malformed_open_prs:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, current)
+                proposed = [{"path": "docs/proposal-note.md", "content": "Operator context note.\n"}]
+                result, metadata = self._run_propose_with_files(root, proposed, prs)
+                self.assertEqual(result, 0)
+                self.assertEqual(metadata["changes"], [])
+                self.assertFalse(metadata["validated"])
+                self.assertFalse((root / "docs" / "proposal-note.md").exists())
+                self.assertEqual((root / "docs" / "roadmap.md").read_text(encoding="utf-8"), current)
 
     def test_provider_defaults_to_freepi_deepseek_model(self):
         with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True), patch("hunter350.ai_analysis._configured_ai_providers",

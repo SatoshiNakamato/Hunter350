@@ -455,14 +455,19 @@ def _open_pull_requests(path: str | Path | None = None) -> list[dict]:
             f"Unreadable open-PR overlap data supplied through {OPEN_PRS_ENV_VAR}."
         ) from exc
     if isinstance(data, dict):
-        data = data.get("pullRequests") or data.get("items") or []
+        wrapper_keys = [key for key in ("pullRequests", "items") if key in data]
+        if len(wrapper_keys) != 1:
+            raise EngineeringError("Open-PR overlap data wrapper is malformed.")
+        data = data[wrapper_keys[0]]
     if not isinstance(data, list):
         raise EngineeringError("Open-PR overlap data must be a JSON list.")
     pull_requests: list[dict] = []
     for item in data:
         if not isinstance(item, dict):
             raise EngineeringError("Open-PR overlap data contains a non-object entry.")
-        raw_files = item.get("files", [])
+        if "files" not in item:
+            raise EngineeringError("Open-PR overlap data contains a record without a files list.")
+        raw_files = item["files"]
         if not isinstance(raw_files, list):
             raise EngineeringError("Open-PR overlap data contains a malformed files entry.")
         files: list[str] = []
