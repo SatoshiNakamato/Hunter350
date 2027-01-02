@@ -659,5 +659,151 @@ class HttpDiagnosticAggregationTests(unittest.TestCase):
                          "http_request")
 
 
+    def _director_emit(self, opener, target, now_buffer=None):
+        buffer = io.StringIO()
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(buffer), self.assertRaises(URLError):
+            opener.open(target)
+        return [json.loads(line)
+                for line in buffer.getvalue().splitlines() if line.strip()]
+
+    def test_director_emits_every_allow_listed_method(self):
+        from hunter350.safe_http import _DiagnosticOpenerDirector
+
+        def fail(*_a, **_k):
+            raise URLError(socket.gaierror(socket.EAI_NONAME, "x.example"))
+
+        for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE",
+                       "OPTIONS"):
+            with self.subTest(method=method):
+                _reset_http_diagnostic_aggregator()
+                opener = _DiagnosticOpenerDirector()
+                opener._open = fail
+                lines = self._director_emit(
+                    opener,
+                    Request("https://late.example.com/x", method=method))
+                self.assertEqual(len(lines), 1)
+                self.assertEqual(lines[0]["event"], "transport_failure")
+                self.assertEqual(lines[0]["method"], method)
+
+    def test_director_http_error_response_includes_method(self):
+        from urllib.error import HTTPError
+
+        from hunter350.safe_http import _DiagnosticOpenerDirector
+
+        def fail(*_a, **_k):
+            raise HTTPError(
+                "https://late.example.com/x", 403, "Forbidden", {},
+                io.BytesIO(b"{}"))
+
+        opener = _DiagnosticOpenerDirector()
+        opener._open = fail
+        buffer = io.StringIO()
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(buffer), self.assertRaises(HTTPError):
+            opener.open(Request("https://late.example.com/x", method="HEAD"))
+        lines = [json.loads(line)
+                 for line in buffer.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["event"], "http_error_response")
+        self.assertEqual(lines[0]["method"], "HEAD")
+        self.assertEqual(lines[0]["http_status"], 403)
+
+    def test_missing_unknown_and_custom_methods_map_to_other(self):
+        from hunter350.safe_http import _DiagnosticOpenerDirector
+
+        def fail(*_a, **_k):
+            raise URLError(socket.gaierror(socket.EAI_NONAME, "x.example"))
+
+        class BrokenMethod(Request):
+            def get_method(self):
+                raise RuntimeError("boom")
+
+        class NumericMethod(Request):
+            def get_method(self):
+                return 123
+
+        cases = [
+            "https://late.example.com/x",  # plain string: no representation
+            Request("https://late.example.com/x", method="FROBNICATE"),
+            NumericMethod("https://late.example.com/x"),
+        ]
+        for target in cases:
+            with self.subTest(target=type(target).__name__):
+                _reset_http_diagnostic_aggregator()
+                opener = _DiagnosticOpenerDirector()
+                opener._open = fail
+                lines = self._director_emit(opener, target)
+                self.assertEqual(lines[0]["method"], "__other__")
+                self.assertNotIn("FROBNICATE", json.dumps(lines))
+        # A get_method that raises cannot survive urllib's own audit
+        # call inside OpenerDirector.open, so that branch is verified
+        # at the helper level (defense for any representation).
+        from hunter350.safe_http import _diag_method_key, _request_method_label
+
+        self.assertEqual(
+            _request_method_label(BrokenMethod("https://late.example.com/x")),
+            "__other__")
+        self.assertEqual(_request_method_label(object()), "__other__")
+        self.assertEqual(_diag_method_key(None), "__other__")
+        self.assertEqual(_diag_method_key("custom-method"), "__other__")
+        self.assertEqual(_diag_method_key("options"), "OPTIONS")
+        # Lowercase spellings normalize onto the allow-list, never raw.
+        _reset_http_diagnostic_aggregator()
+        opener = _DiagnosticOpenerDirector()
+        opener._open = fail
+        lines = self._director_emit(
+            opener, Request("https://late.example.com/x", method="get"))
+        self.assertEqual(lines[0]["method"], "GET")
+
+    def test_method_separates_aggregation_and_summary(self):
+        get_fields = dict(self._fields(), method="GET")
+        head_fields = dict(self._fields(), method="HEAD")
+        self.assertEqual(len(self._emit(get_fields, now=100.0)), 1)
+        other = self._emit(head_fields, now=100.0)
+        self.assertEqual(len(other), 1)
+        self.assertEqual(other[0]["method"], "HEAD")
+        self.assertEqual(self._emit(get_fields, now=101.0), [])
+        rollover = self._emit(get_fields, now=200.0)
+        summaries = [row for row in rollover
+                     if row["event"] == "http_error_response_summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["method"], "GET")
+        self.assertEqual(summaries[0]["count"], 2)
+
+    def test_custom_method_flood_stays_bounded_without_raw_leak(self):
+        # Hundreds of unique raw method strings normalize into the
+        # bounded "__other__" category: state stays finite, no raw
+        # custom method ever reaches a log line, and the catch-all
+        # summary stays honestly unclassified (no method key).
+        self._fill_diagnostic_tables()
+        rendered = ""
+        transport = {"phase": "discovery_observe", "error_class": "timeout",
+                     "exception_type": "TimeoutError",
+                     "host": "late.example.com", "path_class": "missing",
+                     "path_depth": 1}
+        for index in range(300):
+            lines = self._emit_event(
+                "transport_failure",
+                dict(transport, method=f"CUSTOM-{index}"), now=102.0)
+            rendered += json.dumps(lines)
+        self.assertLessEqual(len(_HTTP_DIAG_STATE), _HTTP_DIAG_MAX_KEYS)
+        self.assertLessEqual(len(_HTTP_DIAG_OVERFLOW), 16 + 21)
+        self.assertNotIn("CUSTOM-", rendered)
+        for index in range(_HTTP_DIAG_MAX_KEYS):
+            self._emit(self._fields(host=f"fill{index}.example.com"), now=199.0)
+        rollover = self._emit_event(
+            "transport_failure", dict(transport, method="CUSTOM-999"),
+            now=200.0)
+        rendered += json.dumps(rollover)
+        summaries = [row for row in rollover
+                     if row["event"] == "transport_failure_summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertNotIn("method", summaries[0])
+        self.assertNotIn("CUSTOM-", rendered)
+
+
 if __name__ == "__main__":
     unittest.main()
