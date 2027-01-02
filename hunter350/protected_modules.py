@@ -51,6 +51,7 @@ PROTECTED_MODULES = frozenset({
     'evidence_provenance.py',
     'external_skills.py',
     'findings.py',
+    'gate_recovery.py',
     'github_state_store.py',
     'hackerone.py',
     'heavy_executor.py',
