@@ -108,6 +108,9 @@ class GitHubEncryptedStateStore:
         key = encryption_key if encryption_key is not None else os.getenv("HUNTER350_STATE_ENCRYPTION_KEY", "")
         self.branch = branch
         self._transport = transport or self._url_transport
+        # True after a best-effort gate cleanup fails twice, i.e.
+        # our own lease may remain held until expiry/recovery.
+        self.gate_release_unresolved = False
         repo_parts = self.repository.split("/")
         if (not _REPO_RE.fullmatch(self.repository) or len(repo_parts) != 2
                 or any(part in {"", ".", ".."} for part in repo_parts)
@@ -420,7 +423,7 @@ class GitHubEncryptedStateStore:
                 raise
             if document is not None and document.get("owner"):
                 held_kind = document.get("kind") or "unknown"
-                expired = float(document["expires_epoch"]) <= time.time()
+                expired = document["expires_epoch"] <= time.time()
                 if kind == "gc":
                     raise _gate_conflict(
                         "Garbage collection already in progress in this "
@@ -438,6 +441,7 @@ class GitHubEncryptedStateStore:
                     _GATE_DOCUMENT,
                     {"owner": owner, "kind": kind, "expires_epoch": expires},
                     expected_sha=revision)
+                self.gate_release_unresolved = False
                 return {"owner": owner, "kind": kind,
                         "revision": new_revision, "expires_epoch": expires}
             except StateConflictError:
@@ -451,7 +455,7 @@ class GitHubEncryptedStateStore:
                 try:
                     self._tombstone_gate_if_owned(owner, kind)
                 except Exception:  # noqa: BLE001 - best-effort cleanup only
-                    pass
+                    self._note_gate_release_unresolved(kind)
                 raise
         raise _gate_conflict(
             "Publication gate changed repeatedly; acquisition deferred.")
@@ -465,11 +469,34 @@ class GitHubEncryptedStateStore:
         """
         document, revision = self._read_gate()
         if document is None or document.get("owner") != owner:
+            self.gate_release_unresolved = False
             return
         self.write_document(
             _GATE_DOCUMENT,
             {"owner": "", "kind": kind, "expires_epoch": 0},
             expected_sha=revision)
+        self.gate_release_unresolved = False
+
+    def _note_gate_release_unresolved(self, kind) -> None:
+        """Report that our own gate lease may remain held.
+
+        Called only after best-effort cleanup has already failed, so
+        operators are not misled into believing the gate was freed.
+        The line is a fixed bounded string (allow-listed kind only,
+        never the owner id) and must never raise into publication.
+        """
+        self.gate_release_unresolved = True
+        label = kind if kind in ("writer", "gc") else "unknown"
+        try:
+            print(
+                "Publication gate release unresolved; the gate may remain "
+                f"held by this process until expiry (kind={label}). After "
+                "expiry, operator recovery (recover_expired_publication_gate) "
+                "may be required. Publication safety is unaffected.",
+                flush=True,
+            )
+        except Exception:  # noqa: BLE001 - diagnostics must never break publication
+            pass
 
     def _release_gate(self, lease: dict) -> None:
         """Tombstone the gate iff we still own it at our last revision.
@@ -486,13 +513,17 @@ class GitHubEncryptedStateStore:
                 _GATE_DOCUMENT,
                 {"owner": "", "kind": lease["kind"], "expires_epoch": 0},
                 expected_sha=lease["revision"])
+            self.gate_release_unresolved = False
             return
         except Exception:  # noqa: BLE001 - retry below; expiry/recovery is the backstop
             pass
         try:
             self._tombstone_gate_if_owned(lease["owner"], lease["kind"])
         except Exception:  # noqa: BLE001 - expiry/recovery is the backstop
-            pass
+            # Both attempts failed: our lease may remain held until
+            # expiry. Say so (bounded diagnostic + flag) instead of
+            # letting the caller believe the gate was released.
+            self._note_gate_release_unresolved(lease["kind"])
 
     def _renew_gate(self, lease: dict) -> dict:
         if lease["expires_epoch"] - time.time() >= _GATE_RENEW_BEFORE_SECONDS:
@@ -549,7 +580,7 @@ class GitHubEncryptedStateStore:
         document, revision = self._read_gate()
         if document is None or not document.get("owner"):
             return False
-        if float(document["expires_epoch"]) > time.time():
+        if document["expires_epoch"] > time.time():
             raise StateRepositoryError(
                 "Publication gate is still active; recovery refused. "
                 "Confirm the holder is inactive and retry after expiry.")
@@ -558,6 +589,7 @@ class GitHubEncryptedStateStore:
             {"owner": "", "kind": document.get("kind") or "gc",
              "expires_epoch": 0},
             expected_sha=revision)
+        self.gate_release_unresolved = False
         return True
 
     def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:

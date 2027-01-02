@@ -833,6 +833,114 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         lease = self.store._acquire_gate("writer", 120)
         self.store._release_gate(lease)
 
+    def test_release_gate_double_failure_is_reported_not_silent(self):
+        # If both release attempts fail, our own gate may stay held
+        # until expiry. That must be observable (bounded diagnostic +
+        # flag) without raising out of the release path, and a later
+        # successful release must clear the flag.
+        from contextlib import redirect_stdout
+
+        lease = self.store._acquire_gate("writer", 120)
+
+        def always_fail(name, document, **kwargs):
+            raise StateRepositoryError("transport down")
+
+        buffer = io.StringIO()
+        with patch.object(self.store, "write_document", always_fail), \
+                redirect_stdout(buffer):
+            self.store._release_gate(lease)  # must not raise
+        output = buffer.getvalue()
+        self.assertIn("release unresolved", output)
+        self.assertIn("kind=writer", output)
+        self.assertTrue(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], lease["owner"])  # honestly stranded
+        self.store._release_gate(lease)
+        self.assertFalse(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+
+    def test_acquire_cleanup_failure_is_reported(self):
+        # Acquisition PUT commits, read-back fails, and the cleanup
+        # tombstone also fails: the original error still propagates,
+        # and the possibly stranded own lease is reported.
+        from contextlib import redirect_stdout
+
+        real_put = self.store._put_document
+        calls = {"count": 0}
+
+        def flaky_put(path, name, document, expected_sha):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                real_put(path, name, document, expected_sha)
+                raise StateRepositoryError("read-back unavailable")
+            raise StateRepositoryError("cleanup unavailable")
+
+        buffer = io.StringIO()
+        with patch.object(self.store, "_put_document", flaky_put), \
+                redirect_stdout(buffer):
+            with self.assertRaisesRegex(
+                    StateRepositoryError, "read-back unavailable"):
+                self.store._acquire_gate("writer", 120)
+        self.assertIn("release unresolved", buffer.getvalue())
+        self.assertTrue(self.store.gate_release_unresolved)
+        document, revision = self.store.read_document("publication-gate")
+        self.assertNotEqual(document["owner"], "")
+        self.store.write_document(
+            "publication-gate",
+            {"owner": document["owner"], "kind": "writer",
+             "expires_epoch": 0},
+            expected_sha=revision)
+        self.assertTrue(self.store.recover_expired_publication_gate())
+        self.assertFalse(self.store.gate_release_unresolved)
+
+    def test_release_gate_survives_revision_change(self):
+        # Lease revision goes stale (gate rewritten under same owner);
+        # first tombstone CAS-conflicts, fresh-revision retry succeeds
+        # and no unresolved diagnostic is emitted.
+        from contextlib import redirect_stdout
+
+        lease = self.store._acquire_gate("writer", 120)
+        _doc, revision = self.store.read_document("publication-gate")
+        self.store.write_document(
+            "publication-gate",
+            {"owner": lease["owner"], "kind": "writer",
+             "expires_epoch": lease["expires_epoch"] + 1000},
+            expected_sha=revision)
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            self.store._release_gate(lease)
+        self.assertNotIn("unresolved", buffer.getvalue())
+        self.assertFalse(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+
+    def test_huge_expires_epoch_fails_closed_without_overflow(self):
+        # A gate document with an astronomically large expires_epoch
+        # must fail closed as "held, not expired" — never escape as
+        # OverflowError from float() conversion.
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc",
+                 "expires_epoch": 10 ** 400},
+                expected_sha=revision)
+            with self.assertRaises(StateConflictError) as caught:
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(caught.exception.gate_kind, "gc")
+            self.assertFalse(caught.exception.gate_expired)
+            with self.assertRaisesRegex(StateRepositoryError, "still active"):
+                self.store.recover_expired_publication_gate()
+        finally:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
+            self.store._release_gate(lease)
+
 
 if __name__ == "__main__":
     unittest.main()
