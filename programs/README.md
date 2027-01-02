@@ -3,7 +3,7 @@
 Add one folder per program. The worker reads only this folder; it does not
 connect to any bounty platform.
 
-Copy the program's current policy/guidelines verbatim into `policy.md`.
+Preserve the program's current policy/guidelines verbatim in `policy.md` when redistribution permits. If the full text cannot be included, record the official source URL, policy revision, checked date, and a conservative summary of every relevant permission and restriction; do not broaden authorization beyond the published policy.
 List only explicitly authorized assets in `scope.json`. Use one folder per
 program, named with lowercase letters, digits, hyphens, or underscores.
 
