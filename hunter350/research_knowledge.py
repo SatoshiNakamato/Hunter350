@@ -591,6 +591,116 @@ class KnowledgeStore:
             }
         return latest
 
+    def coverage_gaps(
+        self, program: str, expected_classes, *, channel: str = "live",
+        stale_after_days: int | None = None, now=None,
+    ) -> dict:
+        """List uncovered (endpoint, class) pairs so gaps stay visible.
+
+        Expected classes are owed a verdict on every endpoint fingerprint
+        already present in this program/channel ledger. A pair is covered
+        only by a latest status of CONFIRMED, EXECUTED, or SIGNAL_DETECTED.
+        SKIPPED, DEFERRED, FAILED, QUEUED, and VALIDATION_REQUIRED pairs
+        remain gaps and carry their recorded row status as the reason, so a
+        skipped area never silently disappears; pairs with no row at all are
+        reported as never_tested. Endpoint identity is the ledger's
+        fingerprint only - hosts, paths, and queries are never retained.
+
+        Staleness is opt-in: with ``stale_after_days`` set, a covered pair
+        whose latest test is older than the cutoff becomes a
+        stale_revalidation_required gap instead of counting as covered.
+        """
+        if channel not in CHANNELS:
+            raise ValueError("Unsupported research channel.")
+        classes = sorted({
+            str(value or "").strip().lower()
+            for value in (expected_classes or []) if str(value or "").strip()
+        })
+        if not classes:
+            raise ValueError(
+                "expected_classes must name at least one vulnerability class."
+            )
+        cutoff = None
+        if stale_after_days is not None:
+            if int(stale_after_days) < 0:
+                raise ValueError("stale_after_days must not be negative.")
+            from datetime import datetime, timedelta
+            current = now
+            if current is None:
+                current = datetime.now(UTC)
+            elif getattr(current, "tzinfo", None) is None:
+                current = current.replace(tzinfo=UTC)
+            cutoff = (current - timedelta(days=int(stale_after_days))).timestamp()
+        statuses = self.endpoint_class_test_status(program, channel=channel)
+        fingerprints = sorted({fp for fp, _cls in statuses})
+        covered_statuses = {"CONFIRMED", "EXECUTED", "SIGNAL_DETECTED"}
+        gap_states = {"SKIPPED": "skipped", "DEFERRED": "deferred", "FAILED": "failed"}
+        gaps: list[dict] = []
+        covered = 0
+        for fingerprint in fingerprints:
+            for vulnerability_class in classes:
+                row = statuses.get((fingerprint, vulnerability_class))
+                if row is None:
+                    gaps.append({
+                        "endpoint_fingerprint": fingerprint,
+                        "vulnerability_class": vulnerability_class,
+                        "state": "never_tested", "status": "NOT_ATTEMPTED",
+                        "reason": "no test recorded for this endpoint and class",
+                        "row_status": "", "technique": "", "occurred_at": "",
+                    })
+                    continue
+                if row["status"] in covered_statuses:
+                    stale = False
+                    if cutoff is not None and row["occurred_at"]:
+                        try:
+                            from datetime import datetime
+                            parsed = datetime.fromisoformat(
+                                str(row["occurred_at"]).replace("Z", "+00:00")
+                            )
+                            if parsed.tzinfo is None:
+                                parsed = parsed.replace(tzinfo=UTC)
+                            stale = parsed.timestamp() < cutoff
+                        except ValueError:
+                            stale = False
+                    if not stale:
+                        covered += 1
+                        continue
+                    gaps.append({
+                        "endpoint_fingerprint": fingerprint,
+                        "vulnerability_class": vulnerability_class,
+                        "state": "stale_revalidation_required",
+                        "status": row["status"],
+                        "reason": (
+                            f"last covered test is older than "
+                            f"{int(stale_after_days)} days"
+                        ),
+                        "row_status": row["row_status"],
+                        "technique": row["technique"],
+                        "occurred_at": row["occurred_at"],
+                    })
+                    continue
+                gaps.append({
+                    "endpoint_fingerprint": fingerprint,
+                    "vulnerability_class": vulnerability_class,
+                    "state": gap_states.get(row["status"], "never_tested"),
+                    "status": row["status"],
+                    "reason": row["row_status"] or row["status"],
+                    "row_status": row["row_status"],
+                    "technique": row["technique"],
+                    "occurred_at": row["occurred_at"],
+                })
+        gaps.sort(key=lambda g: (g["endpoint_fingerprint"], g["vulnerability_class"]))
+        return {
+            "program": _clean(program, 160),
+            "channel": channel,
+            "expected_classes": classes,
+            "endpoints": len(fingerprints),
+            "covered_pairs": covered,
+            "gap_count": len(gaps),
+            "complete": not gaps,
+            "gaps": gaps,
+        }
+
     def record_false_positive(self, vulnerability_class: str, pattern: str,
                               explanation: str, *, program: str = "",
                               provenance: str = "") -> int:

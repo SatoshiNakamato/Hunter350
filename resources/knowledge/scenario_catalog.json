@@ -447,6 +447,48 @@
         "Scope references for every component",
         "Combined dependency evidence"
       ]
+    },
+    "captcha_enforcement": {
+      "scenarios": [
+        "On a researcher-owned fixture, compare a legitimate submission carrying a valid token with submissions where the token is omitted, empty, replayed, or issued for a different action.",
+        "Check whether the token is bound to the session and action and rejected after first use."
+      ],
+      "control": "Use only a fixture you own and tokens issued to it. Never solve, bypass, or reuse tokens from real human challenges, including hCaptcha itself.",
+      "falsifier": "Submissions without a valid, single-use, action-bound token are rejected and the protected action does not complete.",
+      "evidence": [
+        "Owned fixture identifier",
+        "Legitimate control outcome",
+        "Outcome of each invalid-token submission",
+        "Token single-use and action-binding checks"
+      ]
+    },
+    "account_recovery": {
+      "scenarios": [
+        "On researcher-owned accounts, complete the legitimate recovery flow, then test whether a used, expired, or foreign-account recovery token still changes account state.",
+        "Compare recovery-token binding, expiry, and single-use enforcement without recording token values."
+      ],
+      "control": "Use only researcher-owned accounts in an approved fixture; record boundary outcomes, never recovery token values.",
+      "falsifier": "Used, expired, or other-account recovery tokens are rejected and only the account owner's legitimate flow succeeds.",
+      "evidence": [
+        "Owned accounts",
+        "Legitimate recovery control outcome",
+        "Reuse/expiry/cross-account rejection outcomes",
+        "Token single-use and account-binding checks"
+      ]
+    },
+    "rate_limiting": {
+      "scenarios": [
+        "Within a bounded, program-approved attempt budget on researcher-owned accounts, count whether a sensitive endpoint throttles, delays, or locks out repeated attempts.",
+        "Compare throttling across the sensitive endpoint and a comparable non-sensitive endpoint."
+      ],
+      "control": "Stay inside the approved attempt budget, use only researcher-owned accounts or fixtures, and stop at the budget; never credential-stuff or target real accounts.",
+      "falsifier": "Throttling, delay, or lockout engages within the bounded budget on the sensitive endpoint.",
+      "evidence": [
+        "Sensitive endpoint under test",
+        "Attempts sent within budget",
+        "Throttle/lockout observation",
+        "Owned-fixture confirmation"
+      ]
     }
   }
 }

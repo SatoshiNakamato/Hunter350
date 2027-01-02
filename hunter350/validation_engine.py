@@ -47,6 +47,9 @@ CLASS_REQUIREMENTS = {
     "http_host_header": "Use an isolated fixture and controlled URL-generation sink; no password-reset or real-user actions.",
     "cache_deception": "Use an isolated cache fixture and synthetic private resource only.",
     "ssrf_open_redirect_chain": "Use an in-scope redirector and researcher-controlled callback token only; no private-network probes.",
+    "captcha_enforcement": "Use only a fixture you own. Never solve, bypass, or reuse tokens from real human challenges (including hCaptcha itself); compare a legitimate submission with omitted/empty/replayed-token submissions on your own fixture.",
+    "account_recovery": "Use only researcher-owned accounts in an approved fixture; record token-boundary outcomes, never token values, and never touch a third-party account.",
+    "rate_limiting": "Use a bounded, program-approved attempt budget against researcher-owned accounts/fixtures only; stop at the budget and never credential-stuff or target real accounts.",
 }
 
 AUTOMATED_ADAPTERS = {
@@ -74,6 +77,9 @@ AUTOMATED_ADAPTERS = {
     "information_disclosure": "approved_class_fixture", "http_host_header": "approved_class_fixture",
     "cache_deception": "approved_class_fixture",
     "ssrf_open_redirect_chain": "owned_ssrf_open_redirect_chain",
+    "captcha_enforcement": "approved_class_fixture",
+    "account_recovery": "approved_class_fixture",
+    "rate_limiting": "approved_class_fixture",
 }
 
 

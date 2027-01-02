@@ -16,12 +16,21 @@ _SECRET_VALUE = re.compile(
     r"(?i)(authorization|cookie|set-cookie|x-api-key|password|token|secret)"
     r"(\s*[:=]\s*)([^\s,;]+)"
 )
+_SECRET_QUOTED = re.compile(
+    r"(?i)((?:\"|'|\b)(?:authorization|cookie|set-cookie|x-api-key|password|passwd|"
+    r"token|secret|access_token|refresh_token|session[_-]?token|id[_-]?token|"
+    r"api[_-]?key|client_secret)\b(?:\"|'|\s)*\s*[:=]\s*)"
+    r"([\"'])((?:\\.|(?!\2)[^\\\r\n])+)\2"
+)
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
 
 
 def safe_text(value, limit: int = 2400) -> str:
     text = redact(str(value or ""))
     text = _BEARER.sub("Bearer [REDACTED]", text)
+    text = _SECRET_QUOTED.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]{m.group(2)}", text
+    )
     text = _SECRET_VALUE.sub(r"\1\2[REDACTED]", text)
     return text[:max(1, min(int(limit), 12000))]
 

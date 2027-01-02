@@ -182,6 +182,33 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
         "fixture_id": (str,), "framing_policy_observed": (bool,),
         "sensitive_action_context_verified": (bool,), "real_action_triggered": (bool,),
     },
+    # CAPTCHA *enforcement* on a researcher-owned fixture only: a legitimate
+    # submission succeeds, then the protected action completes without a
+    # valid token (omitted, empty, replayed, or issued for another action).
+    # Solving or replaying real human challenges is forbidden evidence.
+    "captcha_enforcement": {
+        "fixture_id": (str,), "researcher_owned_fixture": (bool,),
+        "valid_token_control_passed": (bool,),
+        "action_completed_without_valid_token": (bool,),
+        "token_single_use_enforced": (bool,),
+        "token_bound_to_action_and_session": (bool,),
+        "real_human_challenge_solved": (bool,), "other_users_data_accessed": (bool,),
+    },
+    "account_recovery": {
+        "fixture_id": (str,), "researcher_owned_accounts": (bool,),
+        "recovery_control_passed": (bool,),
+        "recovery_boundary_failure_reproduced": (bool,),
+        "token_single_use_enforced": (bool,), "token_bound_to_account": (bool,),
+        "third_party_account_accessed": (bool,),
+        "recovery_token_values_collected": (bool,),
+    },
+    "rate_limiting": {
+        "fixture_id": (str,), "researcher_owned_fixture": (bool,),
+        "sensitive_endpoint_under_test": (bool,), "attempts_sent": (int,),
+        "throttle_or_lockout_observed": (bool,),
+        "unlimited_attempts_within_budget_reproduced": (bool,),
+        "real_account_targeted": (bool,), "credential_stuffing_performed": (bool,),
+    },
 }
 
 
@@ -221,6 +248,18 @@ MUST_TRUE = {
     "privilege_escalation": ("two_owned_roles", "role_boundary_violation", "synthetic_resource_only"),
     "information_disclosure": ("unauthorized_boundary",),
     "clickjacking": ("framing_policy_observed", "sensitive_action_context_verified"),
+    "captcha_enforcement": (
+        "researcher_owned_fixture", "valid_token_control_passed",
+        "action_completed_without_valid_token",
+    ),
+    "account_recovery": (
+        "researcher_owned_accounts", "recovery_control_passed",
+        "recovery_boundary_failure_reproduced",
+    ),
+    "rate_limiting": (
+        "researcher_owned_fixture", "sensitive_endpoint_under_test",
+        "unlimited_attempts_within_budget_reproduced",
+    ),
 }
 
 MUST_FALSE = {
@@ -255,6 +294,12 @@ MUST_FALSE = {
     "privilege_escalation": ("real_privilege_changed",),
     "information_disclosure": ("real_secret_collected",),
     "clickjacking": ("real_action_triggered",),
+    "captcha_enforcement": ("real_human_challenge_solved", "other_users_data_accessed"),
+    "account_recovery": ("third_party_account_accessed", "recovery_token_values_collected"),
+    "rate_limiting": (
+        "throttle_or_lockout_observed", "real_account_targeted",
+        "credential_stuffing_performed",
+    ),
 }
 
 def validate_class_proof(kind: str, proof: Any) -> dict:
@@ -282,7 +327,7 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
     if required_true or required_false:
         invalid.extend("must_be_true:" + field for field in required_true)
         invalid.extend("must_be_false:" + field for field in required_false)
-    for field in ("callback_event_count", "independent_token_matches", "target_request_count", "concurrency_level", "repetitions"):
+    for field in ("callback_event_count", "independent_token_matches", "target_request_count", "concurrency_level", "repetitions", "attempts_sent"):
         if field in proof and (type(proof[field]) is not int or proof[field] < 1):
             invalid.append(field + ":must_be_positive_integer")
     for field in ("baseline_sha256", "true_case_sha256", "false_case_sha256",

@@ -1,14 +1,24 @@
 """Evidence-first finding validation, explicit chain verification, and manual report rendering."""
 from __future__ import annotations
 
+import copy
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 SECRET_HEADER = re.compile(r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*.*$")
 BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
-TOKEN = re.compile(r"(?i)(access_token|refresh_token|api[_-]?key|password|client_secret)(\s*[=:]\s*)[^\s&,;]+")
+TOKEN = re.compile(r"(?i)(access_token|refresh_token|session[_-]?token|id[_-]?token|api[_-]?key|password|passwd|client_secret|private[_-]?key|secret[_-]?access[_-]?key|token|secret)(\s*[=:]\s*)[^\s&,;]+")
+# A quoted sensitive value runs to its closing quote, not to the first space:
+# passwords and tokens may contain spaces or punctuation, and redacting only
+# the first whitespace-delimited chunk would leak the remainder.
+SENSITIVE_QUOTED = re.compile(
+    r"(?i)((?:\"|'|\b)(?:access_token|refresh_token|session[_-]?token|id[_-]?token|"
+    r"api[_-]?key|password|passwd|client_secret|private[_-]?key|"
+    r"secret[_-]?access[_-]?key|aws[_-]?secret[_-]?access[_-]?key|token|secret)"
+    r"\b(?:\"|'|\s)*\s*[:=]\s*)([\"'])((?:\\.|(?!\2)[^\\\r\n])+)\2"
+)
 
 
 class ReportError(ValueError):
@@ -32,6 +42,9 @@ def https_url(value, field):
 def redact(text):
     text = SECRET_HEADER.sub(r"\1: [REDACTED]", text)
     text = BEARER.sub("Bearer [REDACTED]", text)
+    text = SENSITIVE_QUOTED.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]{m.group(2)}", text
+    )
     return TOKEN.sub(r"\1\2[REDACTED]", text)
 
 
@@ -186,3 +199,187 @@ def render_report(case):
 
 def build_report(path):
     return render_report(load_case(path))
+
+
+# --- HAR sanitization -------------------------------------------------------
+# A captured HAR preserves a reproducible request/response exchange, but in
+# raw form it also preserves every credential it carried. sanitize_har()
+# returns a copy safe to attach to evidence or a report: header and cookie
+# values for sensitive names are replaced, URL query and form values are
+# replaced (parameter names retained), credentials embedded in a URL netloc
+# are dropped, and free-text bodies/comments pass through redact(). Method,
+# path, status, and structure are preserved so the exchange stays checkable.
+
+HAR_SENSITIVE_NAMES = frozenset({
+    "authorization", "proxy-authorization", "cookie", "set-cookie",
+    "x-api-key", "x-auth-token", "access_token", "refresh_token",
+    "session_token", "id_token", "client_secret", "password", "passwd",
+    "token", "secret", "api_key", "apikey",
+})
+
+
+def _har_safe_url(value) -> str:
+    try:
+        parsed = urlsplit(str(value or ""))
+    except (TypeError, ValueError):
+        return "[URL REDACTED]"
+    names = []
+    for pair in parsed.query.split("&") if parsed.query else []:
+        name = redact(pair.split("=", 1)[0])[:80]
+        if name and name not in names:
+            names.append(name)
+    query = "&".join(f"{name}=[REDACTED]" for name in names[:30])
+    if not parsed.hostname:
+        return urlunsplit(("", "", parsed.path or "/", query, ""))
+    netloc = parsed.hostname
+    try:
+        if parsed.port:
+            netloc = f"{netloc}:{parsed.port}"
+    except ValueError:
+        return "[URL REDACTED]"
+    return urlunsplit((parsed.scheme, netloc, parsed.path or "/", query, ""))
+
+
+def _har_clean_headers(headers):
+    if isinstance(headers, dict):
+        return {
+            str(name): (
+                "[REDACTED]" if str(name).strip().lower() in HAR_SENSITIVE_NAMES
+                else redact(str(value))
+            )
+            for name, value in headers.items()
+        }
+    if isinstance(headers, list):
+        cleaned = []
+        for header in headers:
+            if isinstance(header, dict) and "name" in header:
+                item = dict(header)
+                if str(item.get("name") or "").strip().lower() in HAR_SENSITIVE_NAMES:
+                    item["value"] = "[REDACTED]"
+                elif isinstance(item.get("value"), str):
+                    item["value"] = redact(item["value"])
+                if isinstance(item.get("comment"), str):
+                    item["comment"] = redact(item["comment"])
+                cleaned.append(item)
+            else:
+                cleaned.append(header)
+        return cleaned
+    return headers
+
+
+def _har_clean_cookies(cookies):
+    if isinstance(cookies, list):
+        cleaned = []
+        for cookie in cookies:
+            if isinstance(cookie, dict) and "value" in cookie:
+                item = dict(cookie)
+                item["value"] = "[REDACTED]"
+                cleaned.append(item)
+            else:
+                cleaned.append(cookie)
+        return cleaned
+    return cookies
+
+
+def _har_clean_named_values(rows, *, redact_all: bool):
+    if not isinstance(rows, list):
+        return rows
+    cleaned = []
+    for row in rows:
+        if isinstance(row, dict) and "name" in row:
+            item = dict(row)
+            sensitive = str(item.get("name") or "").strip().lower() in HAR_SENSITIVE_NAMES
+            if isinstance(item.get("value"), str):
+                item["value"] = (
+                    "[REDACTED]" if (redact_all or sensitive) else redact(item["value"])
+                )
+            cleaned.append(item)
+        else:
+            cleaned.append(row)
+    return cleaned
+
+
+def sanitize_har(har) -> dict:
+    """Return a credential-free copy of a HAR document.
+
+    Raises ReportError for anything that is not a HAR-shaped object, so an
+    unsanitized capture can never pass through by accident. The input is
+    not modified.
+    """
+    if not isinstance(har, dict):
+        raise ReportError("HAR input must be an object.")
+    log = har.get("log")
+    if not isinstance(log, dict) or not isinstance(log.get("entries"), list):
+        raise ReportError("HAR input must contain a log.entries array.")
+    cleaned = copy.deepcopy(har)
+    for entry in cleaned["log"]["entries"]:
+        if not isinstance(entry, dict):
+            raise ReportError("Every HAR entry must be an object.")
+        if isinstance(entry.get("comment"), str):
+            entry["comment"] = redact(entry["comment"])
+        request = entry.get("request")
+        if isinstance(request, dict):
+            if "url" in request:
+                request["url"] = _har_safe_url(request.get("url"))
+            if "headers" in request:
+                request["headers"] = _har_clean_headers(request["headers"])
+            if "cookies" in request:
+                request["cookies"] = _har_clean_cookies(request["cookies"])
+            if "queryString" in request:
+                request["queryString"] = _har_clean_named_values(
+                    request["queryString"], redact_all=True
+                )
+            post_data = request.get("postData")
+            if isinstance(post_data, dict):
+                if isinstance(post_data.get("text"), str):
+                    post_data["text"] = redact(post_data["text"])
+                if "params" in post_data:
+                    post_data["params"] = _har_clean_named_values(
+                        post_data["params"], redact_all=False
+                    )
+                if isinstance(post_data.get("comment"), str):
+                    post_data["comment"] = redact(post_data["comment"])
+        response = entry.get("response")
+        if isinstance(response, dict):
+            if "headers" in response:
+                response["headers"] = _har_clean_headers(response["headers"])
+            if "cookies" in response:
+                response["cookies"] = _har_clean_cookies(response["cookies"])
+            if "redirectURL" in response:
+                response["redirectURL"] = _har_safe_url(response.get("redirectURL"))
+            content = response.get("content")
+            if isinstance(content, dict) and isinstance(content.get("text"), str):
+                content["text"] = redact(content["text"])
+    return cleaned
+
+
+def render_retraction_appendix(retractions) -> str:
+    """Render retained retractions: withdrawn findings are never silently dropped.
+
+    Each item must name the finding and the disproving evidence. The
+    original signal, why it looked valid, and the date default to
+    "Not recorded" when absent.
+    """
+    if not isinstance(retractions, list) or not retractions:
+        raise ReportError("At least one retraction is required.")
+    lines = [
+        "## Appendix — Retracted findings (retained for audit)",
+        "",
+        "The findings below were investigated and withdrawn. They are kept "
+        "visible, with the evidence that disproved them, rather than being "
+        "silently removed.",
+        "",
+    ]
+    for item in retractions:
+        if not isinstance(item, dict):
+            raise ReportError("Every retraction must be an object.")
+        lines += [
+            f"### Retracted: {required(item, 'name')}",
+            "",
+            f"- **Original signal:** {item.get('original_signal') or 'Not recorded'}",
+            f"- **Disproving evidence:** {required(item, 'disproving_evidence')}",
+            f"- **Why it looked valid:** {item.get('why_it_looked_valid') or 'Not recorded'}",
+            f"- **Retraction date:** {item.get('date') or 'Not recorded'}",
+            "",
+        ]
+    return "\n".join(lines)
