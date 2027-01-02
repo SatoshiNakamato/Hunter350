@@ -941,6 +941,88 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                 expected_sha=revision)
             self.store._release_gate(lease)
 
+    def test_publication_gate_diagnostic_absent_and_tombstone(self):
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertFalse(diagnostic["gate_document_present"])
+        self.assertTrue(diagnostic["gate_readable"])
+        self.assertFalse(diagnostic["gate_owner_present"])
+        self.assertEqual(diagnostic["gate_kind"], "empty")
+        self.assertFalse(diagnostic["gate_expired"])
+        self.assertFalse(diagnostic["gate_expiry_valid"])
+        self.assertFalse(diagnostic["manifest_document_present"])
+        self.assertIsNone(diagnostic["manifest_generation"])
+        lease = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease)
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertTrue(diagnostic["gate_document_present"])
+        self.assertFalse(diagnostic["gate_owner_present"])
+        self.assertEqual(diagnostic["gate_kind"], "empty")
+        self.assertFalse(diagnostic["gate_expired"])
+
+    def test_publication_gate_diagnostic_active_and_expired_holders(self):
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_document_present"])
+            self.assertTrue(diagnostic["gate_owner_present"])
+            self.assertEqual(diagnostic["gate_kind"], "gc")
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertFalse(diagnostic["gate_expired"])
+            self.assertNotIn(lease["owner"], json.dumps(diagnostic))
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertEqual(diagnostic["gate_kind"], "gc")
+            self.assertTrue(diagnostic["gate_expired"])
+        finally:
+            self.store._release_gate(lease)
+
+    def test_publication_gate_diagnostic_malformed_and_huge_expiry(self):
+        lease = self.store._acquire_gate("writer", 120)
+        try:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": 5, "expires_epoch": "soon"},
+                expected_sha=revision)
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_document_present"])
+            self.assertTrue(diagnostic["gate_readable"])
+            self.assertFalse(diagnostic["gate_owner_present"])
+            self.assertEqual(diagnostic["gate_kind"], "malformed")
+            self.assertFalse(diagnostic["gate_expiry_valid"])
+            self.assertIsNone(diagnostic["gate_expired"])
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 10 ** 400},
+                expected_sha=revision)
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertFalse(diagnostic["gate_expired"])  # never OverflowError
+        finally:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 0},
+                expected_sha=revision)
+            self.store._release_gate(lease)
+
+    def test_publication_gate_diagnostic_reports_manifest_generation(self):
+        self.store.save(b"diagnostic-state")
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertTrue(diagnostic["manifest_document_present"])
+        self.assertTrue(diagnostic["manifest_readable"])
+        self.assertEqual(diagnostic["manifest_generation"], 1)
+        self.store.save(b"diagnostic-state-two")
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertEqual(diagnostic["manifest_generation"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

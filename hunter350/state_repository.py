@@ -592,6 +592,72 @@ class GitHubEncryptedStateStore:
         self.gate_release_unresolved = False
         return True
 
+    def publication_gate_diagnostic(self) -> dict:
+        """Read-only, secret-free gate/manifest metadata for operator logs.
+
+        Decrypts in memory through the existing authenticated reads
+        and reports only booleans, the allow-listed holder kind (or
+        "empty"/"malformed"), expiry validity, and the manifest
+        generation. The owner id, ciphertext, and document contents
+        are never included, and nothing is written. This method
+        never raises: an unreadable section reports readable=False
+        so diagnostics degrade instead of masking the real failure.
+        ``gate_expired`` is None only when a present owner has a
+        malformed expiry (unknown), False when no owner is present.
+        """
+        diagnostic = {
+            "gate_document_present": False,
+            "gate_readable": False,
+            "gate_owner_present": False,
+            "gate_kind": "empty",
+            "gate_expired": False,
+            "gate_expiry_valid": False,
+            "manifest_document_present": False,
+            "manifest_readable": False,
+            "manifest_generation": None,
+        }
+        try:
+            document, _revision = self.read_document(_GATE_DOCUMENT)
+            diagnostic["gate_readable"] = True
+        except Exception:  # noqa: BLE001 - diagnostics must degrade, not fail
+            document = None
+        if document is not None:
+            diagnostic["gate_document_present"] = True
+            raw_owner = document.get("owner")
+            kind = document.get("kind")
+            expires = document.get("expires_epoch")
+            owner_ok = isinstance(raw_owner, str)
+            valid = bool(
+                owner_ok
+                and kind in ("writer", "gc", "")
+                and not isinstance(expires, bool)
+                and isinstance(expires, (int, float))
+            )
+            diagnostic["gate_expiry_valid"] = valid
+            diagnostic["gate_owner_present"] = bool(owner_ok and raw_owner)
+            if diagnostic["gate_owner_present"]:
+                diagnostic["gate_kind"] = (
+                    kind if kind in ("writer", "gc") else "malformed")
+            elif raw_owner:
+                diagnostic["gate_kind"] = "malformed"
+            if diagnostic["gate_owner_present"] and valid:
+                diagnostic["gate_expired"] = expires <= time.time()
+            elif raw_owner and not valid:
+                diagnostic["gate_expired"] = None
+        try:
+            current = self._read_file(self._manifest_path)
+            diagnostic["manifest_readable"] = True
+        except Exception:  # noqa: BLE001 - diagnostics must degrade, not fail
+            current = None
+        if current is not None:
+            diagnostic["manifest_document_present"] = True
+            try:
+                diagnostic["manifest_generation"] = self._parse_manifest(
+                    current[0])["generation"]
+            except Exception:  # noqa: BLE001 - present but unparseable
+                diagnostic["manifest_readable"] = False
+        return diagnostic
+
     def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:
         """Delete objects not in ``referenced_ids`` (dry-run by default).
 

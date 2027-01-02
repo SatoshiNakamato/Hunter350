@@ -340,6 +340,57 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                 self.assertIn(b'"local"', stream.read())
             self.assertEqual(store.save.call_count, 1)
 
+    def test_required_sync_gate_failure_logs_safe_diagnostic(self):
+        # On a gate-stage required-backup failure the worker logs
+        # publication-gate metadata (booleans/kind/generation only):
+        # never the owner id, never claiming a read-back failure,
+        # and strict mode still fails closed with local state intact.
+        import io
+        from contextlib import redirect_stdout
+
+        raw = json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": []
+        }).encode()
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="synthetic-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=FakeGitHub())
+        store.save(b"prior-state")
+        _doc, revision = store.read_document("publication-gate")
+        holder = "deadbeef" * 8
+        store.write_document(
+            "publication-gate",
+            {"owner": holder, "kind": "gc", "expires_epoch": 0},
+            expected_sha=revision)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            with open(path, "wb") as stream:
+                stream.write(raw)
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                with self.assertRaisesRegex(
+                        RuntimeError, "operator recovery required"):
+                    ResearchMemory(path)
+            output = buffer.getvalue()
+            self.assertIn("gate_owner_present=True", output)
+            self.assertIn("gate_kind=gc", output)
+            self.assertIn("gate_expired=True", output)
+            self.assertIn("gate_expiry_valid=True", output)
+            self.assertIn("manifest_generation=1", output)
+            self.assertIn("coordinator_enabled=False", output)
+            self.assertNotIn(holder, output)
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
+
 
 class KnowledgeSnapshotSyncTests(unittest.TestCase):
     """Worker save-path dual-write of the knowledge DB (#266 increment)."""

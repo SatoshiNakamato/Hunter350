@@ -599,6 +599,43 @@ class ResearchMemory:
                 detail = "remote read-back verification failed"
             else:
                 detail = "remote backup publication failed"
+            if failure_class.startswith("gate_"):
+                # Read-only gate metadata so the operator can tell an
+                # expired unrecovered gate from an active publisher
+                # without a terminal. Booleans/kind/generation only:
+                # never the owner id or any document content, and a
+                # diagnostic failure here must never mask the backup
+                # failure itself.
+                diagnostic_fn = getattr(
+                    store, "publication_gate_diagnostic", None)
+                if callable(diagnostic_fn):
+                    try:
+                        gate_diag = diagnostic_fn()
+                    except Exception:  # noqa: BLE001 - diagnostics must never mask the real failure
+                        gate_diag = None
+                    if isinstance(gate_diag, dict):
+                        def _diag_field(name):
+                            value = gate_diag.get(name)
+                            return "unknown" if value is None else str(value)
+
+                        coordinator_enabled = os.getenv(
+                            "HUNTER350_REMOTE_COORDINATOR_ENABLED", ""
+                        ).strip().lower() in {"1", "true", "yes", "on"}
+                        print(
+                            "Publication gate diagnostic: "
+                            f"gate_document_present={_diag_field('gate_document_present')}; "
+                            f"gate_readable={_diag_field('gate_readable')}; "
+                            f"gate_owner_present={_diag_field('gate_owner_present')}; "
+                            f"gate_kind={_diag_field('gate_kind')}; "
+                            f"gate_expired={_diag_field('gate_expired')}; "
+                            f"gate_expiry_valid={_diag_field('gate_expiry_valid')}; "
+                            f"manifest_document_present={_diag_field('manifest_document_present')}; "
+                            f"manifest_readable={_diag_field('manifest_readable')}; "
+                            f"manifest_generation={_diag_field('manifest_generation')}; "
+                            f"coordinator_enabled={coordinator_enabled}; "
+                            f"diagnostic_timestamp={int(time.time())}",
+                            flush=True,
+                        )
             if strict and self._remote_sync_required():
                 raise MemoryError(
                     f"Required encrypted research-memory backup failed ({detail}); "
