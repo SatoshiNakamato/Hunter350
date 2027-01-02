@@ -19,7 +19,7 @@ The official policy also includes product/service categories that are not necess
 
 ## Scanner permission and activity boundary
 
-Published policy extract (13 words): “Automated scanning tools such as Burp, Zap, Nessus, OpenVAS etc. are allowed.”
+Published policy extract (12 words): “Automated scanning tools such as Burp, Zap, Nessus, OpenVAS etc. are allowed.”
 
 The policy also says scanner-generated reports are not accepted and warns researchers to avoid denial of service. This is scanner permission, not blanket permission for browser automation, automated active validation, exploitation, account creation, or intrusive testing. Hunter350 may run scanner activity only on the explicitly enumerated network scope. Browser automation and automated active proof validation remain blocked unless Liquid Web publishes broader permission.
 
