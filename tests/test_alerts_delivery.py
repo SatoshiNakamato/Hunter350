@@ -225,7 +225,7 @@ class AccountSetupEmailTests(unittest.TestCase):
         self.assertNotIn("Owner bootstrap token secret name:", body)
         self.assertNotIn("Resource ID secret name:", body)
 
-    def test_multiple_accounts_without_written_authorization_explains_hcaptcha_blocker(self):
+    def test_multiple_accounts_without_permission_explains_prohibition_blocker(self):
         with patch("hunter350.alerts._send") as send:
             send_account_setup_request(self._request(
                 signup_permission="ACCOUNT_CREATION_PROHIBITED",
@@ -233,9 +233,9 @@ class AccountSetupEmailTests(unittest.TestCase):
                 classes=["idor"],
             ))
         body = send.call_args.args[0].get_content()
-        self.assertIn("more than one account without written authorization", body)
-        self.assertIn("two-account authorization-testing workflow is therefore blocked", body)
-        self.assertIn("does not itself grant permission to create a single researcher account", body)
+        self.assertIn("published program policy prohibits the account creation this workflow requires", body)
+        self.assertIn("does not grant permission for any other account creation", body)
+        self.assertNotIn("hCaptcha", body)
         self.assertNotIn("Owner bootstrap token secret name:", body)
         self.assertNotIn("Account A bootstrap token secret name:", body)
 

@@ -183,8 +183,8 @@ def send_account_setup_request(request: dict) -> None:
     ]
     if permission == "ACCOUNT_CREATION_PROHIBITED":
         lines.extend([
-            "IMPORTANT: Do NOT create or register additional test accounts. The published hCaptcha Terms of Service state that users must not register for more than one account without written authorization. The two-account authorization-testing workflow is therefore blocked until written authorization is documented. This clause does not itself grant permission to create a single researcher account.",
-            "No signup is needed now. Hotd0g will continue only research that is independently authorized and does not require account creation or challenge completion. The hCaptcha bounty policy says AI bots must not email hCaptcha with clarifying questions, so do not send an automated permission enquiry.",
+            "IMPORTANT: Do NOT create or register additional test accounts. The published program policy prohibits the account creation this workflow requires, so the workflow is blocked. This prohibition is recorded in the signup policy assessment above; it does not grant permission for any other account creation.",
+            "No signup is needed now. Hotd0g will continue only research that is independently authorized and does not require account creation or challenge completion. Do not send an automated permission enquiry to the program; any clarification must come from the researcher reviewing the current official rules, not from automated email.",
             "Never use bots, scripts, or AI to solve, pass, or bypass CAPTCHA challenges, MFA, or email/phone verification; respect all access denials, rate limits, and program restrictions.",
         ])
     elif permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":

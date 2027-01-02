@@ -101,14 +101,14 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
     if re.search(r"\buser[- ]agent\b", policy, re.IGNORECASE) and not request_user_agent.strip():
         raise ProgramLibraryError("Program policy requires a User-Agent, but program.json does not configure one.")
     operator_activities = manifest.get("operator_authorized_activities", [])
-    allowed_operator_activities = {"scanner", "browser_automation", "active_validation"}
-    if (not isinstance(operator_activities, list)
-            or any(not isinstance(item, str) or item not in allowed_operator_activities
-                   for item in operator_activities)
-            or len(operator_activities) != len(set(operator_activities))):
-        raise ProgramLibraryError("operator_authorized_activities contains unsupported or duplicate activities.")
-    if operator_activities and str(program_id).lower() != "hcaptcha":
-        raise ProgramLibraryError("Operator activity overrides are restricted to the reviewed hCaptcha program.")
+    if operator_activities:
+        # Operator activity overrides are not supported for any program.
+        # The former hCaptcha-only supplement is obsolete now that that
+        # program has been removed from the library, and retaining a
+        # per-program exception would let a manifest broaden a published
+        # policy (for example Liquid Web's scanner-only permission).
+        # Activity permission must come from the published program policy.
+        raise ProgramLibraryError("operator_authorized_activities overrides are not supported.")
     raw_scope = _read_json(_safe_child(directory, scope_name))
     if not isinstance(raw_scope, list) or not raw_scope or len(raw_scope) > MAX_SCOPE_ROWS:
         raise ProgramLibraryError("scope.json must contain a non-empty array.")
@@ -165,18 +165,6 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
             raise ProgramLibraryError("Scope contains an unsupported or malformed asset.")
     policy_digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     scope_digest = hashlib.sha256(json.dumps(normalized_scope, sort_keys=True).encode("utf-8")).hexdigest()
-    runtime_policy = policy
-    if operator_activities:
-        # This supplement records the operator's instruction separately from
-        # the verbatim upstream policy. Explicit published prohibitions and
-        # prior-approval requirements still take precedence in policy.py.
-        runtime_policy += (
-            "\n\nHunter350 operator authorization supplement (not hCaptcha-published policy): "
-            "Automated security testing is permitted on the manually enumerated "
-            "hCaptcha in-scope assets, including automated scanners, browser "
-            "automation, and active validation. Explicit published prohibitions, "
-            "prior-approval requirements, and asset-level restrictions always win."
-        )
     return {
         "handle": str(program_id),
         "name": name,
@@ -187,9 +175,9 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         "minimum_bounty": None,
         "offers_bounties": False,
         "open_scope": False,
-        "policy": runtime_policy,
+        "policy": policy,
         "policy_text": policy,
-        "operator_authorized_activities": list(operator_activities),
+        "operator_authorized_activities": [],
         "scope_description": "",
         "program_state": "manual",
         "submission_state": "manual",

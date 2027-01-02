@@ -110,14 +110,31 @@ class PolicyLimitTests(unittest.TestCase):
         self.assertEqual(account_creation_limit(
             "Account registration is allowed only with written authorization."), 0)
 
-    def test_hcaptcha_snapshot_permits_none(self):
+    def test_liquid_web_snapshot_permits_none(self):
+        # Liquid Web publishes only "Do not mass create accounts or
+        # services." for accounts: that prohibits mass creation without
+        # explicitly authorizing ordinary registration, so the limit is 0
+        # because permission is UNCLEAR — not because the wording is
+        # misread as a blanket prohibition on every single account.
         from hunter350 import policy as hunter_policy
-        from hunter350.account_access import account_creation_limit
-        text = (Path(__file__).resolve().parents[1] / "programs" / "hcaptcha"
-                / "policy.md").read_text(encoding="utf-8")
+        from hunter350.account_access import (
+            account_creation_limit,
+            signup_permission_status,
+        )
+        from hunter350.program_library import load_program
+        text = load_program("liquid-web")["policy"]
+        self.assertIn("Do not mass create accounts or services.", text)
         self.assertEqual(account_creation_limit(text), 0)
+        self.assertEqual(
+            signup_permission_status(text), "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
         self.assertFalse(hunter_policy.activity_policy_allows(
             text, activity="account_creation_single"))
+        self.assertFalse(hunter_policy.activity_policy_allows(
+            text, activity="account_creation"))
+        exact = "Do not mass create accounts or services."
+        self.assertEqual(account_creation_limit(exact), 0)
+        self.assertEqual(
+            signup_permission_status(exact), "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
 
     def test_operator_cap_env_lowers_but_never_raises_above_two(self):
         from hunter350.account_access import account_creation_limit
