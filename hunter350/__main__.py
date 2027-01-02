@@ -51,6 +51,8 @@ def main() -> None:
                       help="Execute one bounded GitHub Actions Nuclei request and write only an encrypted result")
     mode.add_argument("--stage-state-snapshot", metavar="RESEARCH_PATH",
                       help="Stage and parity-verify an encrypted remote snapshot of local research state; local files are never modified")
+    mode.add_argument("--recover-publication-gate", action="store_true",
+                      help="Operator-only one-shot recovery of an expired stranded publication gate (never automatic; requires --confirm-holder-inactive)")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
     mode.add_argument("--enroll-sso", nargs=2, metavar=("PROGRAM_HANDLE", "ACCOUNT_AB"),
@@ -66,6 +68,8 @@ def main() -> None:
     mode.add_argument("--clear-sso-session", nargs=2, metavar=("PROGRAM_HANDLE", "ACCOUNT_AB"),
                       help="Remove one slot's enrolled SSO session from the vault")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
+    parser.add_argument("--confirm-holder-inactive", action="store_true",
+                        help="Confirm the previous publication-gate holder is inactive and no competing publisher is operating (required by --recover-publication-gate)")
     args = parser.parse_args()
 
     if args.health:
@@ -160,6 +164,27 @@ def main() -> None:
         print(f"State snapshot {staged['status']} digest="
               f"{str(staged['snapshot_digest'])[:16]} "
               f"objects={staged['objects']}", flush=True)
+    elif args.recover_publication_gate:
+        from .gate_recovery import (
+            build_default_store,
+            recover_publication_gate,
+            resolve_knowledge_path,
+            resolve_research_path,
+        )
+
+        try:
+            store = build_default_store()
+        except Exception as exc:  # type name only, never configuration values
+            raise SystemExit(
+                f"Publication gate recovery blocked: {type(exc).__name__}") from exc
+        report = recover_publication_gate(
+            store,
+            confirm_holder_inactive=args.confirm_holder_inactive,
+            research_path=resolve_research_path(),
+            knowledge_path=resolve_knowledge_path())
+        for line in report.summary_lines():
+            print(line, flush=True)
+        raise SystemExit(0 if report.success else 1)
     elif args.report:
         from .alerts import send_detailed_report
         from .reporting import build_report
