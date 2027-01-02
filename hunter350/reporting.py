@@ -452,25 +452,39 @@ def _har_clean_body(text, encoding, reasons: set) -> str:
     return base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
 
 
-def _har_sweep(value, reasons: set, key_hint: str = "", depth: int = 0):
+def _har_sweep(value, reasons: set, key_hint: str = "", depth: int = 0,
+               sensitive: bool = False):
     """Recursively text-clean every remaining string in an entry.
 
     Structured fields (headers, cookies, parameters, URLs, bodies) are
     handled before the sweep; the sweep is the safety net for nested or
     extension structures (initiator URLs, comments, custom fields) that
-    the structured pass does not know about. Depth is bounded so a
-    pathological nest fails closed instead of recursing without limit.
+    the structured pass does not know about. A string under a
+    credential-like key (``_har_is_sensitive_name``) is replaced outright,
+    and sensitivity is inherited by nested dicts/lists below such a key,
+    so extension structures cannot smuggle secrets past the structured
+    pass. Depth is bounded so a pathological nest fails closed instead
+    of recursing without limit.
     """
     if depth > 50:
         raise ReportError("HAR structure is nested too deeply to sanitize safely.")
     if isinstance(value, dict):
         return {
-            str(key): _har_sweep(item, reasons, str(key), depth + 1)
+            str(key): _har_sweep(
+                item, reasons, str(key), depth + 1,
+                sensitive or _har_is_sensitive_name(key),
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_har_sweep(item, reasons, key_hint, depth + 1) for item in value]
+        return [
+            _har_sweep(item, reasons, key_hint, depth + 1, sensitive)
+            for item in value
+        ]
     if isinstance(value, str):
+        if sensitive or _har_is_sensitive_name(key_hint):
+            reasons.add("sensitive_key_value_redacted")
+            return "[REDACTED]"
         if key_hint.lower() in {"url", "redirecturl"}:
             return _har_safe_url(value, reasons)
         return _har_clean_text(value)
@@ -551,12 +565,19 @@ def sanitize_har(har) -> dict:
     return cleaned
 
 
+def _report_safe_text(value) -> str:
+    """Redact secrets and mask email addresses in report-bound text."""
+    return _EMAIL_RE.sub("[REDACTED]", redact(str(value or "")))
+
+
 def render_retraction_appendix(retractions) -> str:
     """Render retained retractions: withdrawn findings are never silently dropped.
 
     Each item must name the finding and the disproving evidence. The
     original signal, why it looked valid, and the date default to
-    "Not recorded" when absent.
+    "Not recorded" when absent. Every user-supplied field is redacted
+    (secrets and email addresses) before rendering, so a retraction
+    cannot reintroduce credentials or personal data into a report.
     """
     if not isinstance(retractions, list) or not retractions:
         raise ReportError("At least one retraction is required.")
@@ -572,12 +593,12 @@ def render_retraction_appendix(retractions) -> str:
         if not isinstance(item, dict):
             raise ReportError("Every retraction must be an object.")
         lines += [
-            f"### Retracted: {required(item, 'name')}",
+            f"### Retracted: {_report_safe_text(required(item, 'name'))}",
             "",
-            f"- **Original signal:** {item.get('original_signal') or 'Not recorded'}",
-            f"- **Disproving evidence:** {required(item, 'disproving_evidence')}",
-            f"- **Why it looked valid:** {item.get('why_it_looked_valid') or 'Not recorded'}",
-            f"- **Retraction date:** {item.get('date') or 'Not recorded'}",
+            f"- **Original signal:** {_report_safe_text(item.get('original_signal') or 'Not recorded')}",
+            f"- **Disproving evidence:** {_report_safe_text(required(item, 'disproving_evidence'))}",
+            f"- **Why it looked valid:** {_report_safe_text(item.get('why_it_looked_valid') or 'Not recorded')}",
+            f"- **Retraction date:** {_report_safe_text(item.get('date') or 'Not recorded')}",
             "",
         ]
     return "\n".join(lines)

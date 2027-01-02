@@ -467,6 +467,26 @@ class RetractionAppendixTests(unittest.TestCase):
         self.assertIn("Retracted: Reflected token echo", rendered)
         self.assertIn("marker collision", rendered)
 
+    def test_retraction_fields_are_redacted_before_rendering(self):
+        rendered = render_retraction_appendix([{
+            "name": "Claim token=retract-secret-1",
+            "original_signal": '{"password": "quoted secret phrase"}',
+            "disproving_evidence": (
+                "replay showed token=retract-secret-2 for victim@example.com"
+            ),
+            "why_it_looked_valid": "looked valid secret=hunter2value",
+            "date": "2026-01-01 token=date-secret-3",
+        }])
+        for secret in (
+            "retract-secret-1", "quoted secret phrase", "retract-secret-2",
+            "victim@example.com", "hunter2value", "date-secret-3",
+        ):
+            self.assertNotIn(secret, rendered)
+        # Useful non-sensitive explanatory text is preserved.
+        self.assertIn("replay showed", rendered)
+        self.assertIn("looked valid", rendered)
+        self.assertIn("[REDACTED]", rendered)
+
     def test_retraction_requires_disproving_evidence(self):
         with self.assertRaises(ReportError):
             render_retraction_appendix([{"name": "x"}])
@@ -720,6 +740,45 @@ class HarAdversarialTests(unittest.TestCase):
         })
         with self.assertRaises(ReportError):
             sanitize_har(har)
+
+    def test_sweep_redacts_values_under_sensitive_extension_keys(self):
+        har = self._entry_har({
+            "request": {"method": "GET", "url": "https://example.com/", "headers": []},
+            "response": {"status": 200},
+            "extension": {
+                "customAuth": "synthetic-secret-value",
+                "ordinaryNote": "keep-this",
+            },
+        })
+        cleaned = sanitize_har(har)
+        rendered = str(cleaned)
+        self.assertNotIn("synthetic-secret-value", rendered)
+        self.assertIn("keep-this", rendered)
+        # Original input is never modified.
+        self.assertIn("synthetic-secret-value", str(har))
+        meta = cleaned["log"]["_hunter350_sanitization"]
+        self.assertEqual(meta["status"], "manual_review_required")
+        self.assertIn("sensitive_key_value_redacted", meta["review_reasons"])
+        extension = cleaned["log"]["entries"][0]["extension"]
+        self.assertEqual(extension["customAuth"], "[REDACTED]")
+        self.assertEqual(extension["ordinaryNote"], "keep-this")
+
+    def test_sweep_redacts_nested_values_under_sensitive_keys(self):
+        har = self._entry_har({
+            "request": {"method": "GET", "url": "https://example.com/", "headers": []},
+            "response": {"status": 200},
+            "extension": {
+                "sessionCredential": {"inner": ["synthetic-secret-2"]},
+                "privateToken": ["synthetic-secret-3"],
+                "ordinary": ["keep-me-too"],
+            },
+        })
+        cleaned = sanitize_har(har)
+        rendered = str(cleaned)
+        self.assertNotIn("synthetic-secret-2", rendered)
+        self.assertNotIn("synthetic-secret-3", rendered)
+        self.assertIn("keep-me-too", rendered)
+        self.assertIn("synthetic-secret-2", str(har))
 
     def test_sanitizer_never_claims_safety_and_preserves_input(self):
         har = self._entry_har({
