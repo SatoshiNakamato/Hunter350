@@ -391,6 +391,50 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             with open(path, "rb") as stream:
                 self.assertEqual(stream.read(), raw)
 
+    def test_throwing_gate_diagnostic_cannot_mask_backup_failure(self):
+        # Even if the diagnostic itself explodes, the required-backup
+        # failure surfaces unchanged (classified message, strict
+        # fail-closed) and no diagnostic line is emitted.
+        import io
+        from contextlib import redirect_stdout
+
+        from hunter350.state_repository import StateConflictError
+
+        raw = json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": []
+        }).encode()
+        conflict = StateConflictError(
+            "Publication gate held by gc; publication deferred "
+            "until it completes.")
+        conflict.gate_kind = "gc"
+        conflict.gate_expired = True
+        store = FakeStateStore()
+        store.publication_gate = mock.Mock(side_effect=conflict)
+        store.publication_gate_diagnostic = mock.Mock(
+            side_effect=RuntimeError("diagnostic exploded"))
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            with open(path, "wb") as stream:
+                stream.write(raw)
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                with self.assertRaisesRegex(
+                        RuntimeError, "operator recovery required"):
+                    ResearchMemory(path)
+            self.assertNotIn("Publication gate diagnostic", buffer.getvalue())
+            self.assertNotIn("diagnostic exploded", buffer.getvalue())
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
+
 
 class KnowledgeSnapshotSyncTests(unittest.TestCase):
     """Worker save-path dual-write of the knowledge DB (#266 increment)."""

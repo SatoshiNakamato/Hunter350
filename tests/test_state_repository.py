@@ -1023,6 +1023,23 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         diagnostic = self.store.publication_gate_diagnostic()
         self.assertEqual(diagnostic["manifest_generation"], 2)
 
+    def test_publication_gate_diagnostic_performs_no_writes(self):
+        # The diagnostic is read-only by construction: the fake
+        # GitHub write counter must not move across absent, held,
+        # expired, and manifest-present states.
+        self.store.publication_gate_diagnostic()
+        self.store.save(b"diagnostic-readonly-state")
+        writes = self.fake.counter
+        self.store.publication_gate_diagnostic()
+        self.assertEqual(self.fake.counter, writes)
+        lease = self.store._acquire_gate("writer", 120)
+        try:
+            writes = self.fake.counter
+            self.store.publication_gate_diagnostic()
+            self.assertEqual(self.fake.counter, writes)
+        finally:
+            self.store._release_gate(lease)
+
 
 if __name__ == "__main__":
     unittest.main()
