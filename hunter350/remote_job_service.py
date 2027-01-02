@@ -177,7 +177,8 @@ def record_nuclei_result(coordinator: RemoteJobCoordinator | None,
         # publication gate from the result upload until the
         # fence-protected finish() commit references it.
         with coordinator.store.publication_gate("writer") as gate_lease:
-            object_id = coordinator.store.put_object(result_bytes)
+            object_id = coordinator.store.put_object(
+                result_bytes, _gate_lease=gate_lease)
             coordinator.finish(
                 manifest.job_id, OWNER, token,
                 result_object_id=object_id, _gate_lease=gate_lease)

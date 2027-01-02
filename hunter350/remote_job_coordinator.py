@@ -176,7 +176,8 @@ class RemoteJobCoordinator:
             # the fresh manifest object mid-enqueue.
             with self._store.publication_gate("writer") as gate_lease:
                 try:
-                    object_id = self._store.put_object(manifest.to_bytes())
+                    object_id = self._store.put_object(
+                        manifest.to_bytes(), _gate_lease=gate_lease)
                 except StateRepositoryError as exc:
                     raise JobQueueError(
                         "Job manifest object could not be stored.") from exc

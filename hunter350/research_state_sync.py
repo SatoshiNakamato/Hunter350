@@ -126,10 +126,13 @@ def save_remote_snapshot(store, raw: bytes):
     # chunk as an orphan mid-sync.
     stage = "gate_acquire"
     try:
-        with store.publication_gate("writer") as gate_lease:
+        with store.publication_gate(
+                "writer", operation="research_memory_backup") as gate_lease:
             stage = "publish"
             chunks = [
-                store.put_object(compressed[offset:offset + CHUNK_BYTES])
+                store.put_object(
+                    compressed[offset:offset + CHUNK_BYTES],
+                    _gate_lease=gate_lease)
                 for offset in range(0, len(compressed), CHUNK_BYTES)
             ]
             if not chunks or len(chunks) > MAX_CHUNKS + 1:

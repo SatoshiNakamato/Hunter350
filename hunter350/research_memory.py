@@ -627,6 +627,7 @@ class ResearchMemory:
                             f"gate_readable={_diag_field('gate_readable')}; "
                             f"gate_owner_present={_diag_field('gate_owner_present')}; "
                             f"gate_kind={_diag_field('gate_kind')}; "
+                            f"gate_operation={_diag_field('gate_operation')}; "
                             f"gate_expired={_diag_field('gate_expired')}; "
                             f"gate_expiry_valid={_diag_field('gate_expiry_valid')}; "
                             f"manifest_document_present={_diag_field('manifest_document_present')}; "
