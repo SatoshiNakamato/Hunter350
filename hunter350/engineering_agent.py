@@ -1038,18 +1038,19 @@ def propose() -> int:
         if not isinstance(files, list) or len(files) > MAX_FILES:
             raise EngineeringError("Proposal has invalid file list or exceeds eight files.")
         summary = re.sub(r"[\r\n\x00-\x1f]+", " ", str(proposal.get("summary") or "Engineering proposal"))[:240]
+        for item in files:
+            if not isinstance(item, dict):
+                raise EngineeringError("Invalid proposed file entry.")
         proposed_names = [
             _canonical_relative_path(item.get("path"))
             for item in files
-            if isinstance(item, dict)
         ]
         if len(set(proposed_names)) != len(proposed_names):
             raise EngineeringError("Duplicate proposed path.")
         _validate_no_open_pr_file_overlap(proposed_names, _open_pull_requests())
         for item in files:
             if (
-                isinstance(item, dict)
-                and _canonical_relative_path(item.get("path")) == "docs/roadmap.md"
+                _canonical_relative_path(item.get("path")) == "docs/roadmap.md"
                 and isinstance(item.get("content"), str)
             ):
                 roadmap_path = _allowed_path("docs/roadmap.md")
@@ -1057,13 +1058,22 @@ def propose() -> int:
                     _validate_register_update(
                         roadmap_path.read_text(encoding="utf-8"), item["content"]
                     )
+        planned_writes: list[tuple[Path, str, str]] = []
         for item in files:
-            if not isinstance(item, dict):
-                raise EngineeringError("Invalid proposed file entry.")
             target = _allowed_path(item.get("path"))
             name = _canonical_relative_path(item.get("path"))
             if name in seen:
                 raise EngineeringError("Duplicate proposed path.")
+            if any(
+                name.startswith(existing + "/") or existing.startswith(name + "/")
+                for existing in seen
+            ):
+                raise EngineeringError("Conflicting proposed paths.")
+            for ancestor in target.parents:
+                if ancestor == ROOT:
+                    break
+                if ancestor.exists() and not ancestor.is_dir():
+                    raise EngineeringError("Conflicting proposed paths.")
             seen.add(name)
             if name.startswith("tests/") and target.exists():
                 raise EngineeringError("The agent may create new tests but cannot rewrite existing tests.")
@@ -1076,6 +1086,8 @@ def propose() -> int:
                 _validate_generated_test(content)
             if target.exists() and target.read_text(encoding="utf-8") == content.rstrip() + "\n":
                 continue
+            planned_writes.append((target, name, content))
+        for target, name, content in planned_writes:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content.rstrip() + "\n", encoding="utf-8")
             changed.append(name)

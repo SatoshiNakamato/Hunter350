@@ -621,6 +621,37 @@ Unknowns: exact revision and boot_id were not captured."""
                 self.assertFalse((root / "docs" / "proposal-note.md").exists())
                 self.assertEqual((root / "docs" / "roadmap.md").read_text(encoding="utf-8"), current)
 
+    def test_proposal_validation_is_atomic_when_later_entry_invalid(self):
+        current = self._current_register_text()
+        valid_first = {"path": "research/atomic-proposal/note.md", "content": "Operator context note.\n"}
+        cases = [
+            ("non-object entry", [valid_first, "not-an-object"]),
+            (
+                "traversal path",
+                [valid_first, {"path": "docs/../docs/proposal-note.md", "content": "Later entry.\n"}],
+            ),
+            (
+                "invalid content",
+                [valid_first, {"path": "docs/proposal-note.md", "content": None}],
+            ),
+            (
+                "oversized content",
+                [valid_first, {"path": "docs/proposal-note.md", "content": "x" * (agent.MAX_FILE + 1)}],
+            ),
+        ]
+        for label, proposal_files in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, current)
+                result, metadata = self._run_propose_with_files(root, proposal_files)
+                self.assertEqual(result, 0)
+                self.assertEqual(metadata["changes"], [])
+                self.assertFalse(metadata["validated"])
+                self.assertFalse((root / "research" / "atomic-proposal").exists())
+                self.assertFalse((root / "research" / "atomic-proposal" / "note.md").exists())
+                self.assertFalse((root / "docs" / "proposal-note.md").exists())
+                self.assertEqual((root / "docs" / "roadmap.md").read_text(encoding="utf-8"), current)
+
     def test_provider_defaults_to_freepi_deepseek_model(self):
         with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True), patch("hunter350.ai_analysis._configured_ai_providers",
                    return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")) as configured, \
