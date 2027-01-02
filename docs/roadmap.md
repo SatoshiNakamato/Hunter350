@@ -98,11 +98,15 @@ with the blocker or safeguards.
   startup identity is claimed.
 - Remaining closure requirements: supply the live exclusivity, volume,
   build, and health-check evidence; run the diagnostic and confirmed
-  procedure only under operator control; record exclusivity evidence, the
-  recovery summary, and a resumed-worker `VERIFIED` line with a new
-  `boot_id` and unchanged revision. For the identical-backup edge, closure
-  evidence is the documented worker-verified backup rather than a
-  generation advance alone.
+  procedure only under operator control; record exclusivity evidence and
+  the recovery summary. The resumed-worker `VERIFIED` evidence must match
+  the recovery path actually used: Path A (paused service + one-off Job)
+  requires a new `boot_id` and the unchanged expected revision; Path B
+  (verified worker freeze + SIGCONT) requires the same `boot_id` to have
+  resumed, with process continuity verified and the unchanged expected
+  revision. For the identical-backup edge, closure evidence is the
+  documented worker-verified backup rather than a generation advance
+  alone.
 - Corrective action PRB-001.1 (former PRB-005, dissolved here): local
   fake-store probes reproduced
   `failed/gate_not_empty_after_recovery` and
