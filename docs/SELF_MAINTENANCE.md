@@ -12,25 +12,27 @@ cadence notes were stale.
 
 ## Problem-register dispatch restriction
 
-While PRB-001 remains critical, blank-task dispatch is prohibited. A
-dispatched task must name a problem-register entry or other
-operator-directed work. This restriction is currently procedural, not
-technically enforced: the workflow still accepts an optional blank task,
-and `engineering_agent._task()` still falls back to self-selecting the
-highest-impact repository gap when the task is blank. A technical guard
-requires a separate operator-approved change to the protected engineering
-workflow/agent.
+While a critical blocker (currently PRB-001) is present in
+`docs/roadmap.md`, blank-task self-selection is rejected by
+`engineering_agent._task()` before provider proposal. A dispatched task
+must name a problem-register entry or other operator-directed independent
+safe work. The workflow input remains optional, but blank input no longer
+falls back to highest-impact self-selection while a critical blocker is
+open; with no critical blocker, it selects the highest-priority register
+entry not already covered by an open PR.
 
-The bot may append evidence and propose register updates. It must not
-change closure states (`DEPLOYED-VERIFIED`, `OPERATIONALLY-CLOSED`) or
-blocker classifications; those are operator-only. This is an operating
-rule, not a runtime control.
+The bot may append evidence and propose register updates. Propose-time
+validation rejects `docs/roadmap.md` changes to closure states
+(`CODE-COMPLETE`, `DEPLOYED-VERIFIED`, `OPERATIONALLY-CLOSED`), blocker
+classifications, or field-verification dispositions; those transitions
+remain operator-only. Independent review and maintainer-controlled
+integration remain required.
 
 ## File deletion policy
 
 There is no delete operation. The proposal validator rejects delete actions, path traversal, unexpected working-tree changes, Git diff deletions, renames, copies and file-type changes. Protected scope, evidence, proof, orchestration and maintenance modules cannot be edited by the autonomous maintainer.
 
-The GitHub checkout uses `persist-credentials: false`, and the workflow declares read-only `contents: read` permissions. Provider secrets are available only to the proposal and independent-review steps; generated tests omit provider credentials and GitHub tokens. There is no publication step.
+The GitHub checkout uses `persist-credentials: false`, and the workflow declares read-only `contents: read` and `pull-requests: read` permissions. The GitHub token is used only by the open-PR overlap collection step; provider secrets are available only to the proposal and independent-review steps, and generated tests omit provider credentials and GitHub tokens. There is no publication step.
 
 ## Required GitHub Actions configuration
 

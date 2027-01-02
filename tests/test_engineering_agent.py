@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -181,6 +182,476 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertIn("Fix the queue", task)
         self.assertIn("It currently stalls.", task)
 
+    def _write_fixture_register(self, root: Path, text: str) -> None:
+        docs = root / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        (docs / "roadmap.md").write_text(text, encoding="utf-8")
+
+    def _write_open_prs(self, root: Path, pull_requests: list[dict]) -> str:
+        path = root / "open-prs.json"
+        path.write_text(json.dumps(pull_requests), encoding="utf-8")
+        return str(path)
+
+    def test_blank_task_rejected_while_critical_register_blocker_open(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            with patch.object(agent, "ROOT", root), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(agent.EngineeringError, "Blank engineering task rejected.*PRB-001"):
+                    agent._task()
+
+    def test_explicit_independent_safe_task_proceeds_despite_critical_blocker(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            env = {"HUNTER350_ENGINEERING_TASK": "Improve lead-research wording without touching publication safeguards."}
+            with patch.object(agent, "ROOT", root), patch.dict(os.environ, env, clear=True):
+                task = agent._task()
+        self.assertIn("Improve lead-research wording", task)
+        self.assertIn("Critical blockers", task)
+        self.assertIn("PRB-001", task)
+        self.assertIn("not live Northflank verification", task)
+
+    def test_blank_task_prioritizes_register_and_skips_open_pr_overlap(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-002 — Operational issue
+
+- Blocker: operational
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+
+### PRB-003 — Independent issue
+
+- Blocker: none.
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            open_prs = self._write_open_prs(root, [
+                {"number": 123, "title": "Handle PRB-002", "body": "", "headRefName": "fix-prb-002", "files": []}
+            ])
+            with patch.object(agent, "ROOT", root), patch.dict(
+                os.environ, {"HUNTER350_OPEN_PRS_PATH": open_prs}, clear=True
+            ):
+                task = agent._task()
+        self.assertIn("Selected register entry: PRB-003", task)
+        self.assertNotIn("highest-impact real engineering gap", task)
+
+    def test_explicit_task_overlapping_open_pr_is_rejected(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-002 — Operational issue
+
+- Blocker: operational
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        cases = [
+            (
+                "Fix PRB-002 now.",
+                [{"number": 123, "title": "Handle PRB-002", "body": "", "headRefName": "fix", "files": []}],
+            ),
+            (
+                "Edit hunter350/lead_research.py.",
+                [{"number": 124, "title": "Other work", "body": "", "headRefName": "other", "files": ["hunter350/lead_research.py"]}],
+            ),
+        ]
+        for task_text, prs in cases:
+            with self.subTest(task=task_text), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, register)
+                open_prs = self._write_open_prs(root, prs)
+                env = {
+                    "HUNTER350_ENGINEERING_TASK": task_text,
+                    "HUNTER350_OPEN_PRS_PATH": open_prs,
+                }
+                with patch.object(agent, "ROOT", root), patch.dict(os.environ, env, clear=True):
+                    with self.assertRaisesRegex(agent.EngineeringError, "already handles this task|competing implementation"):
+                        agent._task()
+
+    def test_proposed_file_overlap_with_open_pr_is_rejected(self):
+        with self.assertRaisesRegex(agent.EngineeringError, "overlap open PR #9"):
+            agent._validate_no_open_pr_file_overlap(
+                ["docs/roadmap.md"],
+                [{"number": 9, "files": ["docs/roadmap.md"]}],
+            )
+
+    def test_field_evidence_claims_require_complete_fresh_evidence(self):
+        revision = "0123456789abcdef0123456789abcdef01234567"
+        now = agent._utcnow().isoformat()
+        complete = f"""PRB-004 is OPERATIONALLY-CLOSED.
+Observed facts: startup identity verified at the expected revision.
+Hypotheses: none outstanding.
+Unknowns: whether later cycles remain green.
+Timestamp: {now}
+Revision: {revision}
+boot_id: boot-test-123
+startup identity: worker_startup_identity=VERIFIED"""
+        agent._validate_field_evidence_claims(complete)
+        with self.assertRaisesRegex(agent.EngineeringError, "observed facts.*boot_id|boot_id"):
+            agent._validate_field_evidence_claims("PRB-004 is OPERATIONALLY-CLOSED.")
+        stale = complete.replace(now, "2020-01-01T00:00:00Z")
+        with self.assertRaisesRegex(agent.EngineeringError, "stale"):
+            agent._validate_field_evidence_claims(stale)
+
+    def test_task_labels_missing_field_evidence_without_inventing_it(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-006 — Intake quality
+
+- Blocker: operational
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        supplied = """Field report:
+Observed facts: two cycles appeared duplicated in the viewer.
+Hypotheses: viewer overlap caused the appearance.
+Unknowns: exact revision and boot_id were not captured."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            with patch.object(agent, "ROOT", root), patch.dict(
+                os.environ, {"HUNTER350_ENGINEERING_TASK": supplied}, clear=True
+            ):
+                task = agent._task()
+        self.assertIn("timestamp: not supplied", task)
+        self.assertIn("exact revision: not supplied", task)
+        self.assertIn("boot_id: not supplied", task)
+        self.assertIn("not live Northflank verification", task)
+
+    def test_register_update_guard_preserves_operator_controlled_fields(self):
+        current = """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+- Observed facts: expired writer gate at generation 12458.
+"""
+        evidence_only = current + "- Evidence: operator supplied a bounded diagnostic line.\n"
+        agent._validate_register_update(current, evidence_only)
+        changes = {
+            "blocker": current.replace("Blocker: critical", "Blocker: none"),
+            "deployment": current.replace("`DEPLOYED-VERIFIED` no", "`DEPLOYED-VERIFIED` yes"),
+            "operational": current.replace("`OPERATIONALLY-CLOSED` no", "`OPERATIONALLY-CLOSED` yes"),
+            "field": current.replace("`REQUIRED`", "`NOT APPLICABLE`"),
+            "removed entry": current.split("### PRB-001")[0],
+        }
+        for label, proposed in changes.items():
+            with self.subTest(label=label), self.assertRaises(agent.EngineeringError):
+                agent._validate_register_update(current, proposed)
+
+    def _current_register_text(self) -> str:
+        return """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+- Observed facts: expired writer gate at generation 12458.
+"""
+
+    def _run_propose_with_files(self, root: Path, files: list[dict], open_prs=None):
+        metadata_path = root / "metadata.json"
+        env = {}
+        if open_prs is not None:
+            env["HUNTER350_OPEN_PRS_PATH"] = self._write_open_prs(root, open_prs)
+        proposal = {
+            "summary": "canonical path guard test",
+            "files": files,
+            "tests_to_run": [],
+            "risks": [],
+            "expected_behavior": "",
+        }
+        with patch.object(agent, "ROOT", root), patch.object(agent, "METADATA", metadata_path), patch.object(agent, "_task", return_value="task"), patch.object(agent, "_repository_context", return_value="context"), patch("hunter350.public_research.search_public_research", return_value=[]), patch.object(agent, "_propose_provider_call", return_value=(proposal, "test")), patch.dict(os.environ, env, clear=True):
+            result = agent.propose()
+        return result, json.loads(metadata_path.read_text(encoding="utf-8"))
+
+    def test_canonical_paths_reject_equivalent_and_invalid_spellings(self):
+        self.assertEqual(agent._canonical_relative_path("docs//roadmap.md"), "docs/roadmap.md")
+        self.assertEqual(agent._allowed_path("docs/roadmap.md").name, "roadmap.md")
+        equivalent = [
+            "docs//roadmap.md",
+            "./docs/roadmap.md",
+            "docs/./roadmap.md",
+            "docs/roadmap.md/",
+            "hunter350//lead_research.py",
+        ]
+        for path in equivalent:
+            with self.subTest(path=path), self.assertRaises(agent.EngineeringError):
+                agent._allowed_path(path)
+        invalid = [
+            "/docs/roadmap.md",
+            "docs/../docs/roadmap.md",
+            "../outside.md",
+            "C:/docs/roadmap.md",
+            "docs" + chr(92) + "roadmap.md",
+        ]
+        for path in invalid:
+            with self.subTest(path=path), self.assertRaises(agent.EngineeringError):
+                agent._allowed_path(path)
+            with self.subTest(path=path, canonical=True), self.assertRaises(agent.EngineeringError):
+                agent._canonical_relative_path(path)
+        self.assertEqual(agent._canonical_path_set(["docs//roadmap.md"]), {"docs/roadmap.md"})
+        for values in (
+            ["/docs/roadmap.md"],
+            ["docs/../docs/roadmap.md"],
+            [123],
+            "docs/roadmap.md",
+            None,
+        ):
+            with self.subTest(values=values), self.assertRaises(agent.EngineeringError):
+                agent._canonical_path_set(values)
+
+    def test_equivalent_spellings_do_not_bypass_open_pr_overlap(self):
+        pull_requests = [
+            {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": ["docs/roadmap.md"]}
+        ]
+        with self.assertRaisesRegex(agent.EngineeringError, "overlap open PR #9"):
+            agent._validate_no_open_pr_file_overlap(["docs//roadmap.md"], pull_requests)
+        matches = agent._matching_open_prs("Edit docs//roadmap.md", pull_requests)
+        self.assertEqual([item["number"] for item in matches], [9])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = self._write_open_prs(root, [
+                {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": ["docs//roadmap.md"]}
+            ])
+            loaded = agent._open_pull_requests(path)
+        self.assertEqual(loaded[0]["files"], ["docs/roadmap.md"])
+        with self.assertRaises(agent.EngineeringError):
+            agent._validate_no_open_pr_file_overlap(["docs/../docs/roadmap.md"], pull_requests)
+        with self.assertRaises(agent.EngineeringError):
+            agent._matching_open_prs("Edit docs/../docs/roadmap.md", pull_requests)
+        malformed_files = [
+            [123],
+            [None],
+            [{"path": 123}],
+            [{}],
+            "docs/roadmap.md",
+            {"path": "docs/roadmap.md"},
+        ]
+        for files in malformed_files:
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = self._write_open_prs(root, [
+                    {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": files}
+                ])
+                with self.assertRaises(agent.EngineeringError):
+                    agent._open_pull_requests(path)
+
+    def test_open_pull_requests_require_explicit_files_and_valid_wrapper(self):
+        valid_record = {
+            "number": 9,
+            "title": "Roadmap work",
+            "body": "",
+            "headRefName": "work",
+            "files": [],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            loaded = agent._open_pull_requests(self._write_open_prs(root, [valid_record]))
+        self.assertEqual(loaded[0]["files"], [])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "open-prs.json"
+            path.write_text(json.dumps({"pullRequests": [valid_record]}), encoding="utf-8")
+            loaded = agent._open_pull_requests(path)
+        self.assertEqual(loaded[0]["files"], [])
+        malformed_records = [
+            {"number": 9, "title": "Missing files"},
+            {**valid_record, "files": None},
+            {**valid_record, "files": "docs/roadmap.md"},
+        ]
+        for record in malformed_records:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = self._write_open_prs(root, [record])
+                with self.assertRaises(agent.EngineeringError):
+                    agent._open_pull_requests(path)
+        malformed_payloads = [
+            {},
+            {"pullRequests": None},
+            {"items": None},
+            {"pullRequests": {}},
+            {"items": "docs/roadmap.md"},
+            {"unexpected": []},
+            {"pullRequests": [], "items": []},
+        ]
+        for payload in malformed_payloads:
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = root / "open-prs.json"
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(agent.EngineeringError):
+                    agent._open_pull_requests(path)
+
+    def test_open_pull_requests_require_positive_integer_pr_number(self):
+        valid_record = {
+            "number": 9,
+            "title": "Roadmap work",
+            "body": "",
+            "headRefName": "work",
+            "files": [],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            loaded = agent._open_pull_requests(self._write_open_prs(root, [valid_record]))
+        self.assertEqual(loaded[0]["number"], 9)
+        malformed_records = [
+            {"files": []},
+            {key: value for key, value in valid_record.items() if key != "number"},
+            {**valid_record, "number": None},
+            {**valid_record, "number": "9"},
+            {**valid_record, "number": True},
+            {**valid_record, "number": False},
+            {**valid_record, "number": 0},
+            {**valid_record, "number": -1},
+        ]
+        for record in malformed_records:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = self._write_open_prs(root, [record])
+                with self.assertRaisesRegex(agent.EngineeringError, "malformed PR number"):
+                    agent._open_pull_requests(path)
+
+    def test_proposal_validation_enforces_canonical_path_guards(self):
+        current = self._current_register_text()
+        unauthorized = current.replace("`DEPLOYED-VERIFIED` no", "`DEPLOYED-VERIFIED` yes")
+        evidence_only = current + "- Evidence: operator supplied a bounded diagnostic line.\n"
+        open_prs = [
+            {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": ["docs/roadmap.md"]}
+        ]
+        cases = [
+            ("register guard", [{"path": "docs//roadmap.md", "content": unauthorized}], None),
+            ("open-PR overlap", [{"path": "docs//roadmap.md", "content": evidence_only}], open_prs),
+            (
+                "duplicate equivalent path",
+                [
+                    {"path": "docs/roadmap.md", "content": evidence_only},
+                    {"path": "docs//roadmap.md", "content": evidence_only},
+                ],
+                None,
+            ),
+            (
+                "invalid traversal path",
+                [{"path": "docs/../docs/roadmap.md", "content": evidence_only}],
+                None,
+            ),
+            (
+                "malformed open-PR file entry",
+                [{"path": "docs/roadmap.md", "content": evidence_only}],
+                [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": [123]}],
+            ),
+        ]
+        for label, files, prs in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, current)
+                result, metadata = self._run_propose_with_files(root, files, prs)
+                roadmap = (root / "docs" / "roadmap.md").read_text(encoding="utf-8")
+                self.assertEqual(result, 0)
+                self.assertEqual(metadata["changes"], [])
+                self.assertEqual(roadmap, current)
+
+    def test_proposal_discarded_without_writing_files_when_open_pr_data_malformed(self):
+        current = self._current_register_text()
+        malformed_open_prs = [
+            ("missing files field", [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work"}]),
+            ("null files field", [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": None}]),
+            ("malformed wrapper", {"pullRequests": None}),
+            ("missing PR number", [{"title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("null PR number", [{"number": None, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("string PR number", [{"number": "9", "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("boolean PR number", [{"number": True, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("zero PR number", [{"number": 0, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("negative PR number", [{"number": -1, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+        ]
+        for label, prs in malformed_open_prs:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, current)
+                proposed = [{"path": "docs/proposal-note.md", "content": "Operator context note.\n"}]
+                result, metadata = self._run_propose_with_files(root, proposed, prs)
+                self.assertEqual(result, 0)
+                self.assertEqual(metadata["changes"], [])
+                self.assertFalse(metadata["validated"])
+                self.assertFalse((root / "docs" / "proposal-note.md").exists())
+                self.assertEqual((root / "docs" / "roadmap.md").read_text(encoding="utf-8"), current)
+
+    def test_proposal_validation_is_atomic_when_later_entry_invalid(self):
+        current = self._current_register_text()
+        valid_first = {"path": "research/atomic-proposal/note.md", "content": "Operator context note.\n"}
+        cases = [
+            ("non-object entry", [valid_first, "not-an-object"]),
+            (
+                "traversal path",
+                [valid_first, {"path": "docs/../docs/proposal-note.md", "content": "Later entry.\n"}],
+            ),
+            (
+                "invalid content",
+                [valid_first, {"path": "docs/proposal-note.md", "content": None}],
+            ),
+            (
+                "oversized content",
+                [valid_first, {"path": "docs/proposal-note.md", "content": "x" * (agent.MAX_FILE + 1)}],
+            ),
+        ]
+        for label, proposal_files in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, current)
+                result, metadata = self._run_propose_with_files(root, proposal_files)
+                self.assertEqual(result, 0)
+                self.assertEqual(metadata["changes"], [])
+                self.assertFalse(metadata["validated"])
+                self.assertFalse((root / "research" / "atomic-proposal").exists())
+                self.assertFalse((root / "research" / "atomic-proposal" / "note.md").exists())
+                self.assertFalse((root / "docs" / "proposal-note.md").exists())
+                self.assertEqual((root / "docs" / "roadmap.md").read_text(encoding="utf-8"), current)
+
     def test_provider_defaults_to_freepi_deepseek_model(self):
         with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True), patch("hunter350.ai_analysis._configured_ai_providers",
                    return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")) as configured, \
@@ -247,10 +718,13 @@ class EngineeringAgentTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / ".github" / "workflows" / "autonomous-engineering.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("permissions:\n  contents: read\n  pull-requests: read", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("pull-requests: write", workflow)
-        self.assertNotIn("GH_TOKEN:", workflow)
+        self.assertEqual(workflow.count("GH_TOKEN:"), 1)
+        self.assertIn("gh pr list --state open", workflow)
+        self.assertIn("HUNTER350_OPEN_PRS_PATH:", workflow)
+        self.assertIn("rejected while a critical blocker is open", workflow)
         self.assertNotIn("engineering_agent publish", workflow)
         self.assertIn("actions/upload-artifact@", workflow)
         self.assertIn("steps.export.outputs.has_proposal == 'true'", workflow)
