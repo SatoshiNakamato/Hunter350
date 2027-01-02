@@ -16,10 +16,11 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
+from hunter350 import gate_recovery
 from hunter350.gate_recovery import recover_publication_gate
 from hunter350.research_memory import MemoryError as ResearchMemoryError
 from hunter350.research_memory import ResearchMemory
-from hunter350.state_repository import GitHubEncryptedStateStore
+from hunter350.state_repository import GitHubEncryptedStateStore, StateConflictError
 from tests.test_state_repository import FakeGitHub
 
 
@@ -209,6 +210,34 @@ class PublicationGateRecoveryTests(unittest.TestCase):
                          self.research_bytes)
         # Cleanup never garbage-collects: pre-existing objects survive.
         self.assertTrue(objects_before <= self._objects())
+
+    def test_recovery_holds_gate_during_backup_verification(self):
+        self._seed_manifest()
+        self._seed_gate()
+        rival = self._make_store()
+        real_save = gate_recovery.save_remote_snapshot
+        observed = {}
+
+        def verifying_save(store_arg, raw_arg, _gate_lease=None):
+            observed["lease_operation"] = (
+                None if _gate_lease is None else _gate_lease.get("operation"))
+            try:
+                rival._acquire_gate("writer", 120)
+            except StateConflictError as exc:
+                observed["rival_error"] = type(exc).__name__
+            return real_save(store_arg, raw_arg, _gate_lease=_gate_lease)
+
+        with patch.object(gate_recovery, "save_remote_snapshot",
+                          side_effect=verifying_save):
+            report = self._run()
+        self.assertEqual(report.status, "success")
+        self.assertTrue(report.backup_verified)
+        self.assertEqual(report.generation_after, 2)
+        self.assertEqual(observed.get("lease_operation"), "research_memory_backup")
+        self.assertEqual(observed.get("rival_error"), "StateConflictError")
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        self.assertEqual(document["operation"], "research_memory_backup")
 
     def test_successful_cleanup_verifies_knowledge_snapshot(self):
         conn = sqlite3.connect(self.knowledge_path)

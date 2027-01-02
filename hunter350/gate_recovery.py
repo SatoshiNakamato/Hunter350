@@ -12,11 +12,13 @@ single, deliberate exception path:
 3. Clear the expired lease through the existing CAS-protected
    ``recover_expired_publication_gate`` (exactly one attempt).
 4. Verify the gate is empty afterwards.
-5. Verify the blocked workflows actually work again: publish the
-   local research snapshot through the normal verified backup path
-   (read-back must match and the manifest generation must advance),
-   and stage/verify the knowledge snapshot when a knowledge database
-   is present.
+5. Verify the blocked workflows actually work again: hold the writer
+   gate across publishing the local research snapshot through the
+   normal verified backup path (read-back must match and the manifest
+   generation must advance), then stage/verify the knowledge snapshot
+   when a knowledge database is present. Holding the gate across the
+   research-backup verification prevents a competing publisher from
+   interleaving between the tombstone and the verified read-back.
 
 Garbage collection is never performed here. A cleanup that could not
 be verified is reported as such, never as success. Reports carry only
@@ -198,15 +200,21 @@ def recover_publication_gate(store, *,
             raw = None
     if raw:
         try:
-            info = save_remote_snapshot(store, raw)
-            loaded = store.load()
-            generation_after = info.generation
-            backup_verified = bool(
-                loaded is not None
-                and loaded[1].generation == info.generation
-                and decode_remote_snapshot(store, loaded[0]) == raw
-                and generation_before is not None
-                and info.generation > generation_before)
+            # Hold the writer gate across publish + read-back so no
+            # competing publisher can interleave after the tombstone.
+            # The lease is released before knowledge staging, which
+            # acquires the gate through its normal path.
+            with store.publication_gate(
+                    "writer", operation="research_memory_backup") as gate_lease:
+                info = save_remote_snapshot(store, raw, _gate_lease=gate_lease)
+                loaded = store.load()
+                generation_after = info.generation
+                backup_verified = bool(
+                    loaded is not None
+                    and loaded[1].generation == info.generation
+                    and decode_remote_snapshot(store, loaded[0]) == raw
+                    and generation_before is not None
+                    and info.generation > generation_before)
             if not backup_verified:
                 detail = "backup_readback_or_generation_mismatch"
         except Exception as exc:  # noqa: BLE001 - type name only, never message/secret

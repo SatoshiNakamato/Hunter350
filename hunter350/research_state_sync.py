@@ -1,6 +1,7 @@
 """Chunked, bounded compression envelope for encrypted research-memory backups."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import zlib
@@ -114,8 +115,13 @@ def snapshot_failure_class(exc: BaseException) -> str:
     return "unknown"
 
 
-def save_remote_snapshot(store, raw: bytes):
-    """Store compressed research memory as immutable encrypted chunks plus a manifest."""
+def save_remote_snapshot(store, raw: bytes, *, _gate_lease=None):
+    """Store compressed research memory as immutable encrypted chunks plus a manifest.
+
+    ``_gate_lease`` is for callers that already hold the writer gate across
+    a larger operator-verified critical section (publication-gate recovery);
+    the caller retains responsibility for releasing that lease.
+    """
     envelope = encode_remote_snapshot(raw)
     compressed = envelope[len(_MAGIC):]
     if len(compressed) > MAX_COMPRESSED_BYTES:
@@ -126,8 +132,13 @@ def save_remote_snapshot(store, raw: bytes):
     # chunk as an orphan mid-sync.
     stage = "gate_acquire"
     try:
-        with store.publication_gate(
-                "writer", operation="research_memory_backup") as gate_lease:
+        gate_context = (
+            contextlib.nullcontext(_gate_lease)
+            if _gate_lease is not None
+            else store.publication_gate(
+                "writer", operation="research_memory_backup")
+        )
+        with gate_context as gate_lease:
             stage = "publish"
             chunks = [
                 store.put_object(
