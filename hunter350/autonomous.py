@@ -2476,11 +2476,17 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 print(f"Self-evolution @{handle}: drafted {auto_tips} technique tip(s) "
                       "from captured evidence into the runtime tips library.", flush=True)
             coverage_metrics = coverage_heatmap(memory, handle, research_inventory)
+            variant_summary = coverage_metrics.get("method_variant_summary") or {}
             print(
                 f"Coverage @{handle}: endpoints={coverage_metrics.get('endpoints', 0)} "
                 f"tested={coverage_metrics.get('tested', 0)} ({coverage_metrics.get('coverage_pct', 0)}%); "
                 f"ledger_tests={coverage_metrics.get('ledger_tests', 0)}; "
-                f"classes={len(coverage_metrics.get('by_class', {}))}.",
+                f"classes={len(coverage_metrics.get('by_class', {}))}; "
+                f"method_variant_review_candidates(advisory)="
+                f"{variant_summary.get('method_variant_review_candidates', 0)} "
+                f"versioned={variant_summary.get('versioned_endpoints', 0)} "
+                f"bulk={variant_summary.get('bulk_endpoints', 0)} "
+                f"graphql_rest_hosts={variant_summary.get('graphql_rest_overlap_hosts', 0)}.",
                 flush=True,
             )
         except Exception as evolution_exc:  # noqa: BLE001 - self-evolution is optional

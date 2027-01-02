@@ -391,6 +391,10 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                     if response_headers.get(k)},
         "has_set_cookie": bool(response_headers.get("Set-Cookie")),
         "body": payload.decode("utf-8", errors="replace"),
+        # Digest of the exact retained payload bytes, computed before the
+        # lossy decode above: re-encoding the decoded text would not
+        # reproduce the received bytes for non-UTF-8 payloads.
+        "body_sha256": hashlib.sha256(payload).hexdigest(),
         "body_bytes": len(payload),
         "body_truncated": truncated,
         "redirects_followed": False,
@@ -1723,7 +1727,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
                     "marker_reflected": reflected,
                     "reflection_contexts": _reflection_contexts(body, marker),
-                "body_sha256": __import__("hashlib").sha256(body.encode()).hexdigest(),
+                "body_sha256": observed.get("body_sha256")
+                or __import__("hashlib").sha256(body.encode()).hexdigest(),
                 "status": "REFLECTION_ONLY" if reflected else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN",
                 "note": "No browser execution was attempted; reflection is not XSS proof. reflection_contexts is triage metadata describing where the inert marker landed in the returned HTML.",
@@ -2141,7 +2146,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "http_status": observed.get("status"),
                     "content_type": content_type[:120],
                     "body_bytes": len(body.encode("utf-8", errors="ignore")),
-                    "body_sha256": hashlib.sha256(body.encode()).hexdigest() if body else "",
+                    "body_sha256": (observed.get("body_sha256")
+                                    or hashlib.sha256(body.encode()).hexdigest()) if body else "",
                     "signal_marker": marker,
                     "status": "EXPOSURE_SIGNAL" if signal else "NOT_OBSERVED",
                     "proof_status": "NOT_PROVEN", "redirects_followed": False,

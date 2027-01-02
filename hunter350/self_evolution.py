@@ -157,12 +157,14 @@ def coverage_heatmap(memory, handle: str, inventory: dict | None = None) -> dict
     """
     handle = str(handle or "").strip()
     observed: set[str] = set()
+    inventory_endpoints: list[dict] = []
     for observation in (inventory or {}).get("observations", []) or []:
         if not isinstance(observation, dict):
             continue
         manifest = observation.get("surface_manifest") or {}
         for endpoint in manifest.get("endpoints", []) or []:
             if isinstance(endpoint, dict):
+                inventory_endpoints.append(endpoint)
                 fingerprint = _endpoint_fingerprint(str(endpoint.get("url") or "").strip())
                 if fingerprint:
                     observed.add(fingerprint)
@@ -201,6 +203,14 @@ def coverage_heatmap(memory, handle: str, inventory: dict | None = None) -> dict
         "ledger_tests": len(tested),
         "by_class": by_class,
     }
+    if inventory_endpoints:
+        # Advisory method/version/interface variant counts for this
+        # cycle's inventory (counts only; no URLs are persisted here).
+        try:
+            from .research_intelligence import method_variant_summary
+            coverage["method_variant_summary"] = method_variant_summary(inventory_endpoints)
+        except Exception:  # noqa: BLE001 - coverage is advisory, never a cycle blocker
+            coverage["method_variant_summary"] = None
     coverage["coverage_pct"] = (
         round(100.0 * coverage["tested"] / coverage["endpoints"], 1)
         if coverage["endpoints"] else 0.0

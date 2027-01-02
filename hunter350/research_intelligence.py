@@ -6,6 +6,7 @@ a probe, upgrades severity, or turns a hypothesis into a finding.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from urllib.parse import urlsplit
 
@@ -171,4 +172,93 @@ def operational_snapshot(*, discovered: int, due: int, processed: int,
         "programs_processed": max(0, int(processed)),
         "observations": summarize_evidence_states(rows),
         "report_submission_enabled": False,
+    }
+
+
+_VERSION_SEGMENT_RE = re.compile(r"^v\d+$")
+_UUID_SEGMENT_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_BULK_SEGMENTS = frozenset({"export", "batch", "bulk", "invite", "import"})
+_STATE_CHANGING_METHODS = frozenset({"PATCH", "PUT", "DELETE"})
+
+
+def _object_id_path(path: str) -> bool:
+    """Conservative object-identifier detection on a URL path."""
+    for segment in path.split("/"):
+        if not segment:
+            continue
+        if segment.startswith("{") and segment.endswith("}"):
+            return True
+        if segment.isdigit() or _UUID_SEGMENT_RE.fullmatch(segment):
+            return True
+    return False
+
+
+def method_variant_summary(endpoints: list[dict] | None) -> dict:
+    """Advisory API method/version/interface variant review counts.
+
+    For in-scope inventory endpoints this counts where authorization
+    consistency review is suggested: object-identifier endpoints whose
+    declared methods evidence no state-changing variant (PATCH/PUT/
+    DELETE), versioned paths (v1/v2-style), bulk operations (export,
+    batch, invite, ...), and hosts exposing both a GraphQL route and
+    REST-style routes (an ``api``/``rest`` path segment). Counts only -
+    no URL or parameter values leave the inventory. Detection is
+    heuristic and may over-count: any all-digit path segment (including
+    a year such as ``/blog/2027/``) reads as an object identifier, and
+    declared methods evidence only what static discovery declared.
+    This is a manual/fixture review prompt for the
+    operator: live state-changing probes remain blocked by the existing
+    capability policy, no account is created or acted on here, and a
+    hint is never evidence of inconsistent authorization.
+    """
+    considered = 0
+    object_id_endpoints = 0
+    variant_candidates = 0
+    versioned_endpoints = 0
+    bulk_endpoints = 0
+    graphql_hosts: set[str] = set()
+    rest_hosts: set[str] = set()
+    for row in endpoints or []:
+        if not isinstance(row, dict):
+            continue
+        parsed = urlsplit(str(row.get("url") or ""))
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            continue
+        considered += 1
+        path = parsed.path or "/"
+        segments = [segment for segment in path.split("/") if segment]
+        declared = {
+            str(method).strip().upper()
+            for method in (row.get("declared_methods") or [])
+            if isinstance(method, str)
+        }
+        if _object_id_path(path):
+            object_id_endpoints += 1
+            if not declared.intersection(_STATE_CHANGING_METHODS):
+                variant_candidates += 1
+        if any(_VERSION_SEGMENT_RE.fullmatch(segment.lower()) for segment in segments):
+            versioned_endpoints += 1
+        lowered = {segment.lower() for segment in segments}
+        if lowered.intersection(_BULK_SEGMENTS):
+            bulk_endpoints += 1
+        host = parsed.hostname.lower()
+        if "graphql" in lowered or path.lower().rstrip("/").endswith("/gql"):
+            graphql_hosts.add(host)
+        elif lowered.intersection({"api", "rest"}):
+            rest_hosts.add(host)
+    return {
+        "endpoints_considered": considered,
+        "object_id_endpoints": object_id_endpoints,
+        "method_variant_review_candidates": variant_candidates,
+        "versioned_endpoints": versioned_endpoints,
+        "bulk_endpoints": bulk_endpoints,
+        "graphql_rest_overlap_hosts": len(graphql_hosts & rest_hosts),
+        "advisory_only": True,
+        "advisory": (
+            "Counts only. Object/version/bulk/GraphQL-variant authorization "
+            "consistency is a manual or approved-fixture review prompt; live "
+            "state-changing probes remain policy-blocked and hints are not "
+            "evidence of a flaw."
+        ),
     }
