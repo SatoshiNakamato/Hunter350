@@ -113,7 +113,8 @@ def _safe_artifact(root: Path, value: str | Path) -> tuple[Path, str]:
         raise ProvenanceError("Evidence path must identify a file.")
     return resolved, relative.as_posix()
 
-_JS_MAX_SAFE_INTEGER = 9_007_199_254_740_991
+_JS_MAX_SAFE_INTEGER_DIGITS = "9007199254740991"  # 2**53 - 1
+_JSON_NUMBER_RE = re.compile(r"^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?)(\d+))?$")
 _MAX_RAW_PRESERVE_BYTES = 4 * 1024 * 1024
 _MAX_NUMERIC_EXCURSIONS = 100
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
@@ -181,6 +182,61 @@ def capture_source_version(path: str | Path) -> dict:
         return record
 
 
+def _assess_numeric_token(value: str) -> str | None:
+    """Flagged >JS-safe-range tokens: return the float64-rounded form.
+
+    Returns ``None`` when the token is non-numeric, non-integral, or
+    within the JavaScript safe-integer range. Classification is done
+    with bounded string arithmetic on the token digits only - never by
+    converting arbitrarily large tokens to unbounded Python integers
+    or through float (which would silently discard exponent-form
+    tokens such as ``1e400`` as infinity). Tokens whose magnitude
+    exceeds float64 range return the explicit ``"overflow"``.
+    """
+    match = _JSON_NUMBER_RE.fullmatch(value)
+    if not match:
+        return None
+    _sign, int_part, frac_part, exp_sign, exp_digits = match.groups()
+    frac_part = frac_part or ""
+    significant = (int_part + frac_part).lstrip("0")
+    if not significant:
+        return None  # exact zero in any notation
+    if exp_digits is None:
+        exponent = 0
+    elif len(exp_digits) <= 6:
+        exponent = int(exp_digits)
+    else:
+        # Magnitude beyond any possible digit count in this token:
+        # exact classification (integral / digits / overflow) is
+        # unchanged by capping here, and no huge int is constructed.
+        exponent = len(value) + 400
+    if exp_sign == "-":
+        exponent = -exponent
+    shift = exponent - len(frac_part)  # value = int(significant) * 10**shift
+    trailing_zeros = len(significant) - len(significant.rstrip("0"))
+    if shift < 0 and trailing_zeros < -shift:
+        return None  # non-integral value
+    result_digits = len(significant) + shift
+    if result_digits < 16:
+        return None  # below 10**15, inside the safe range
+    if result_digits == 16:
+        if shift >= 0:
+            result = significant + "0" * shift
+        else:
+            result = significant[:result_digits]
+        if result <= _JS_MAX_SAFE_INTEGER_DIGITS:
+            return None  # within 2**53 - 1
+    # Outside the safe range. The float64-rounded form is only
+    # meaningful while the value is representable; beyond that,
+    # report overflow explicitly instead of discarding the token.
+    if result_digits > 309:
+        return "overflow"
+    try:
+        return str(int(float(value)))
+    except (OverflowError, ValueError):
+        return "overflow"
+
+
 def _collect_large_numeric_ids(value, found: list, depth: int = 0) -> None:
     if depth > 50 or len(found) >= _MAX_NUMERIC_EXCURSIONS:
         return
@@ -192,31 +248,16 @@ def _collect_large_numeric_ids(value, found: list, depth: int = 0) -> None:
             _collect_large_numeric_ids(item, found, depth + 1)
     elif isinstance(value, str):
         # parse_int=str / parse_float=str keep the exact source token.
-        try:
-            numeric = int(value)
-        except ValueError:
-            try:
-                as_float = float(value)
-            except ValueError:
-                return
-            if not as_float.is_integer():
-                return
-            numeric = int(as_float)
-        if abs(numeric) > _JS_MAX_SAFE_INTEGER:
-            # What a float64 consumer (JavaScript Number) would show:
-            # the original identifier is NOT recoverable from this.
-            # Tokens beyond float64 range (e.g. 10**400) overflow the
-            # conversion; report that explicitly instead of raising or
-            # inventing a misleading rounded value. The raw token is
-            # preserved (bounded) so the exact identifier survives.
-            try:
-                rounded = str(int(float(value)))
-            except (OverflowError, ValueError):
-                rounded = "overflow"
-            entry = {"raw": value[:4096], "js_rounded": rounded}
-            if len(value) > 4096:
-                entry["raw_truncated"] = True
-            found.append(entry)
+        # What a float64 consumer (JavaScript Number) would show is
+        # returned by the classifier; the original identifier is NOT
+        # recoverable from that rounded form, only from ``raw``.
+        rounded = _assess_numeric_token(value)
+        if rounded is None:
+            return
+        entry = {"raw": value[:4096], "js_rounded": rounded}
+        if len(value) > 4096:
+            entry["raw_truncated"] = True
+        found.append(entry)
 
 
 def preserve_raw_response(raw: bytes | str) -> dict:

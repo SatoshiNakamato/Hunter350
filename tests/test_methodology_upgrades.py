@@ -107,6 +107,35 @@ class JavaScriptPrecisionTests(unittest.TestCase):
         self.assertEqual(entry["raw"], token)
         self.assertEqual(entry["js_rounded"], "overflow")
 
+    def test_exponent_overflow_tokens_are_preserved(self):
+        record = preserve_raw_response(b'{"id": 1e400, "neg": -1e400}')
+        self.assertEqual(record["exact_numeric_ids"], [
+            {"raw": "1e400", "js_rounded": "overflow"},
+            {"raw": "-1e400", "js_rounded": "overflow"},
+        ])
+
+    def test_large_finite_exponent_form_integer(self):
+        record = preserve_raw_response(b'{"id": 1e20}')
+        self.assertEqual(record["exact_numeric_ids"], [
+            {"raw": "1e20", "js_rounded": "100000000000000000000"},
+        ])
+
+    def test_extremely_long_integer_token_bounded(self):
+        token = "9" * 5000
+        record = preserve_raw_response(
+            ('{"id": ' + token + '}').encode("ascii"))
+        self.assertEqual(len(record["exact_numeric_ids"]), 1)
+        entry = record["exact_numeric_ids"][0]
+        self.assertEqual(entry["raw"], token[:4096])
+        self.assertTrue(entry["raw_truncated"])
+        self.assertEqual(entry["js_rounded"], "overflow")
+
+    def test_ordinary_safe_values_unaffected(self):
+        record = preserve_raw_response(
+            b'{"a": 42, "b": 0.5, "c": 1.5e3, "d": 9007199254740991,'
+            b' "e": "hello", "f": 1e-400, "g": 0e400}')
+        self.assertEqual(record["exact_numeric_ids"], [])
+
     def test_negative_float_token_and_nested_preserved(self):
         raw = (
             b'{"outer": [{"neg": -9007199254740994}],'
