@@ -9,6 +9,21 @@ from hunter350.policy import (
 
 
 class ScannerOnlyPolicyTests(unittest.TestCase):
+    def test_liquid_web_published_scanner_permission_is_recognized_as_scanner_only(self):
+        policy = (
+            "Automated scanning tools such as Burp, Zap, Nessus, OpenVAS etc. "
+            "are allowed. However, we do not accept reports generated from "
+            "scanning tools. Please also be mindful of denial of service."
+        )
+        self.assertEqual(
+            automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED",
+        )
+        from unittest.mock import patch
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+
     def test_policy_parser_catches_common_prohibition_phrasings(self):
         for policy in (
             "No automated scanners.",
