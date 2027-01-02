@@ -202,8 +202,12 @@ def method_variant_summary(endpoints: list[dict] | None) -> dict:
     declared methods evidence no state-changing variant (PATCH/PUT/
     DELETE), versioned paths (v1/v2-style), bulk operations (export,
     batch, invite, ...), and hosts exposing both a GraphQL route and
-    REST-style routes. Counts only - no URL or parameter values leave
-    the inventory. This is a manual/fixture review prompt for the
+    REST-style routes (an ``api``/``rest`` path segment). Counts only -
+    no URL or parameter values leave the inventory. Detection is
+    heuristic and may over-count: any all-digit path segment (including
+    a year such as ``/blog/2027/``) reads as an object identifier, and
+    declared methods evidence only what static discovery declared.
+    This is a manual/fixture review prompt for the
     operator: live state-changing probes remain blocked by the existing
     capability policy, no account is created or acted on here, and a
     hint is never evidence of inconsistent authorization.
@@ -241,7 +245,7 @@ def method_variant_summary(endpoints: list[dict] | None) -> dict:
         host = parsed.hostname.lower()
         if "graphql" in lowered or path.lower().rstrip("/").endswith("/gql"):
             graphql_hosts.add(host)
-        elif any(segment in lowered for segment in ("api", "rest")) or segments:
+        elif lowered.intersection({"api", "rest"}):
             rest_hosts.add(host)
     return {
         "endpoints_considered": considered,

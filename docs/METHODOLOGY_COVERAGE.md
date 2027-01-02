@@ -108,6 +108,12 @@ override official scope, policy, or exclusions.
   (counts only — no URLs persisted). This is a manual/approved-fixture
   review prompt for inconsistent authorization across methods,
   versions, and interfaces; a hint is not evidence of a flaw.
+  The counts are now also surfaced in the per-cycle coverage log line.
+  Detection is heuristic and may over-count: any all-digit path segment
+  (including a year such as `/blog/2027/`) reads as an object
+  identifier, and "REST host" requires an `api`/`rest` path segment.
+  A candidate means a variant was *not evidenced in inventory*, never
+  that the server lacks it.
 
 ### 6. Evidence and source-version integrity
 
@@ -133,7 +139,15 @@ override official scope, policy, or exclusions.
   value a JavaScript `Number` consumer would display. Regression tests
   demonstrate `9007199254740993` rounding to `9007199254740992` under
   float64 while the raw token survives. A rounded display value must
-  never be treated as proof of the original identifier.
+  never be treated as proof of the original identifier. Tokens beyond
+  float64 range report `js_rounded: "overflow"` instead of raising or
+  inventing a rounded value. Integration note: `capture_source_version`
+  and `preserve_raw_response` are operator/manual library utilities —
+  no automatic runtime path invokes them (the hot validation path
+  hashes exact bytes itself, above). `report_candidate` persists a
+  tested-source record only when a caller supplies one. Wiring these
+  into evidence intake deliberately awaits a safe existing integration
+  point rather than an invented workflow.
 
 ### 7. Retesting
 
@@ -147,7 +161,14 @@ override official scope, policy, or exclusions.
   `revalidate_before_retest = [scope, policy, rate_limit,
   authorization]`: a reminder is never permission to retest, and the
   live validator already rechecks current scope/policy/authorization
-  before any probe.
+  before any probe. Integration note: `due_retests` is likewise a
+  library utility requiring operator/manual invocation — there is
+  currently no safe existing surface that loads `findings.jsonl`
+  (nothing in the runtime reads that file today), so no automatic
+  scheduling, prompting, or probing was invented for it. Terminal
+  matching is token-aware (`UNRESOLVED_LEAD` is open; `RESOLVED` is
+  terminal), and identical entries are de-duplicated on
+  `(program, target, title, observed_at)`.
 
 ## Limitations
 
@@ -166,3 +187,7 @@ override official scope, policy, or exclusions.
   (512 MiB worker guard), which instead hashes exact retained bytes.
 - Retest reminders are advisory scheduling; enforcement remains the
   existing per-request scope/policy/rate/authorization rechecks.
+  `due_retests`, `capture_source_version`, and `preserve_raw_response`
+  have no automatic runtime caller yet (see integration notes in
+  items 6–7); they are tested library utilities for operator/manual
+  invocation, not background workflows.

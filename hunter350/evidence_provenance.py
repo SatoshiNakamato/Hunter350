@@ -149,7 +149,15 @@ def capture_source_version(path: str | Path) -> dict:
         )
         sha = (rev.stdout or "").strip().lower()
         if rev.returncode != 0 or not _COMMIT_SHA_RE.fullmatch(sha):
-            record["reason"] = "not_a_repository"
+            # Distinguish a real repository with no commit yet (empty
+            # repository) from a directory that is not a repository.
+            probe = subprocess.run(
+                ["git", "rev-parse", "--git-dir"], cwd=root,
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            record["reason"] = (
+                "empty_repository" if probe.returncode == 0
+                else "not_a_repository")
             return record
         status = subprocess.run(
             ["git", "status", "--porcelain"], cwd=root,
@@ -195,12 +203,20 @@ def _collect_large_numeric_ids(value, found: list, depth: int = 0) -> None:
                 return
             numeric = int(as_float)
         if abs(numeric) > _JS_MAX_SAFE_INTEGER:
-            found.append({
-                "raw": value[:80],
-                # What a float64 consumer (JavaScript Number) would show:
-                # the original identifier is NOT recoverable from this.
-                "js_rounded": str(int(float(value))),
-            })
+            # What a float64 consumer (JavaScript Number) would show:
+            # the original identifier is NOT recoverable from this.
+            # Tokens beyond float64 range (e.g. 10**400) overflow the
+            # conversion; report that explicitly instead of raising or
+            # inventing a misleading rounded value. The raw token is
+            # preserved (bounded) so the exact identifier survives.
+            try:
+                rounded = str(int(float(value)))
+            except (OverflowError, ValueError):
+                rounded = "overflow"
+            entry = {"raw": value[:4096], "js_rounded": rounded}
+            if len(value) > 4096:
+                entry["raw_truncated"] = True
+            found.append(entry)
 
 
 def preserve_raw_response(raw: bytes | str) -> dict:

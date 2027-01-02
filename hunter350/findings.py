@@ -71,10 +71,30 @@ def report_candidate(*, title: str, target: str, description: str,
     return item
 
 
-_RETEST_TERMINAL_MARKERS = (
+_RETEST_TERMINAL_TOKENS = frozenset({
     "RETRACTED", "WITHDRAWN", "RESOLVED", "CLOSED", "REJECTED",
-    "DUPLICATE", "NOT_A_BUG", "WONTFIX", "FIXED",
-)
+    "DUPLICATE", "WONTFIX", "FIXED",
+})
+
+
+def _is_terminal_status(status: str) -> bool:
+    """Token-aware terminal check (``UNRESOLVED_LEAD`` is not terminal).
+
+    Substring matching would misread UNRESOLVED as RESOLVED. Tokens are
+    split on non-alphanumerics; the multi-token ``NOT_A_BUG`` phrase is
+    matched explicitly, and ``RESOLVED`` is discounted when negated
+    (``UNRESOLVED`` / ``NOT_RESOLVED``) unless another terminal token
+    is present.
+    """
+    upper = str(status or "").upper()
+    if "NOT_A_BUG" in upper:
+        return True
+    tokens = {token for token in re.split(r"[^A-Z0-9]+", upper) if token}
+    if "UNRESOLVED" in tokens or "NOT_RESOLVED" in upper:
+        tokens.discard("RESOLVED")
+    return bool(tokens.intersection(_RETEST_TERMINAL_TOKENS))
+
+
 RETEST_REVALIDATION_REQUIRED = ("scope", "policy", "rate_limit", "authorization")
 
 
@@ -97,11 +117,11 @@ def due_retests(items, *, now=None, interval_days: int = 14) -> list[dict]:
         current = current.replace(tzinfo=UTC)
     interval = max(1, int(interval_days))
     due = []
+    seen: set[tuple[str, str, str, str]] = set()
     for item in items or []:
         if not isinstance(item, dict):
             continue
-        status = str(item.get("status") or "").upper()
-        if any(marker in status for marker in _RETEST_TERMINAL_MARKERS):
+        if _is_terminal_status(str(item.get("status") or "")):
             continue
         observed_raw = str(item.get("observed_at") or "")[:60]
         observed = None
@@ -120,6 +140,20 @@ def due_retests(items, *, now=None, interval_days: int = 14) -> list[dict]:
         age_days = None if observed is None else (current - observed).days
         if not unverified and (age_days is None or age_days < interval):
             continue
+        # De-duplicate identical retest entries. Identity is
+        # (program, target, title, observed_at): findings written by
+        # report_candidate carry microsecond timestamps, so distinct
+        # findings that merely share a title or target stay distinct,
+        # while exact re-appended duplicates collapse to one reminder.
+        identity = (
+            str(item.get("program") or "")[:160],
+            str(item.get("target") or "")[:500],
+            str(item.get("title") or "")[:200],
+            observed_raw,
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
         due.append({
             "title": str(item.get("title") or "")[:200],
             "target": str(item.get("target") or "")[:500],

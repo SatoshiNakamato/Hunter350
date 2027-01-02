@@ -98,6 +98,15 @@ class JavaScriptPrecisionTests(unittest.TestCase):
         self.assertEqual(entry["raw"], raw_value)
         self.assertEqual(entry["js_rounded"], "9007199254740992")
 
+    def test_huge_numeric_token_overflow_is_bounded_not_raised(self):
+        token = "1" + "0" * 400  # 10**400, beyond float64 range
+        record = preserve_raw_response(
+            ('{"id": ' + token + '}').encode("ascii"))
+        self.assertEqual(len(record["exact_numeric_ids"]), 1)
+        entry = record["exact_numeric_ids"][0]
+        self.assertEqual(entry["raw"], token)
+        self.assertEqual(entry["js_rounded"], "overflow")
+
     def test_negative_float_token_and_nested_preserved(self):
         raw = (
             b'{"outer": [{"neg": -9007199254740994}],'
@@ -156,6 +165,21 @@ class SourceVersionCaptureTests(unittest.TestCase):
             self.assertFalse(record["available"])
             self.assertIsNone(record["commit_sha"])
             self.assertEqual(record["tested_version_label"], "unavailable")
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_empty_repository_reason_is_distinguished(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(
+                ["git", "init", "-q"], cwd=directory, check=True,
+                capture_output=True, text=True, timeout=30)
+            record = capture_source_version(directory)
+            self.assertFalse(record["available"])
+            self.assertEqual(record["reason"], "empty_repository")
+
+    def test_non_repository_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = capture_source_version(directory)
+            self.assertEqual(record["reason"], "not_a_repository")
 
     def test_missing_path_fails_soft(self):
         record = capture_source_version("/definitely/not/a/real/path")
@@ -236,6 +260,33 @@ class RetestSchedulingTests(unittest.TestCase):
              self._item(old, status="RESOLVED_DUPLICATE")],
             now=self.NOW)
         self.assertEqual(due, [])
+
+    def test_unresolved_status_is_open_terminal_statuses_excluded(self):
+        old = (self.NOW - timedelta(days=30)).isoformat()
+        due = due_retests(
+            [self._item(old, status="UNRESOLVED_LEAD", target="open"),
+             self._item(old, status="NOT_RESOLVED", target="open2"),
+             self._item(old, status="RESOLVED", target="done"),
+             self._item(old, status="NOT_A_BUG", target="nab"),
+             self._item(old, status="RETRACTED", target="ret"),
+             self._item(old, status="RESOLVED_DUPLICATE", target="dup")],
+            now=self.NOW)
+        self.assertEqual(
+            {row["target"] for row in due},
+            {"https://example.com/open", "https://example.com/open2"})
+
+    def test_identical_duplicates_collapse_distinct_survive(self):
+        stamp = (self.NOW - timedelta(days=30)).isoformat()
+        other_stamp = (self.NOW - timedelta(days=31)).isoformat()
+        base = {"title": "Lead", "target": "https://example.com/x",
+                "program": "p", "status": "LEAD", "observed_at": stamp}
+        due = due_retests(
+            [dict(base), dict(base),
+             {**base, "observed_at": other_stamp},
+             {**base, "title": "Different lead"},
+             {**base, "target": "https://example.com/y"}],
+            now=self.NOW)
+        self.assertEqual(len(due), 4)
 
     def test_unverifiable_timestamps_surface_as_due(self):
         future = (self.NOW + timedelta(days=1)).isoformat()
@@ -318,6 +369,15 @@ class MethodVariantSummaryTests(unittest.TestCase):
         self.assertEqual(summary["bulk_endpoints"], 1)
         self.assertEqual(summary["graphql_rest_overlap_hosts"], 1)
         self.assertTrue(summary["advisory_only"])
+
+    def test_graphql_overlap_requires_rest_path(self):
+        summary = method_variant_summary([
+            {"url": "https://example.com/graphql",
+             "declared_methods": ["POST"]},
+            {"url": "https://example.com/about",
+             "declared_methods": ["GET"]},
+        ])
+        self.assertEqual(summary["graphql_rest_overlap_hosts"], 0)
 
     def test_heatmap_includes_variant_counts_without_urls(self):
         class _Memory:
