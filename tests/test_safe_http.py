@@ -812,7 +812,9 @@ class HttpDiagnosticAggregationTests(unittest.TestCase):
         from urllib.error import HTTPError
 
         from hunter350.safe_http import (
-            OpenerDirector, _DiagnosticOpenerDirector, _request_method_label,
+            OpenerDirector,
+            _DiagnosticOpenerDirector,
+            _request_method_label,
         )
 
         class ExplodingLookup:
