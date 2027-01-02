@@ -528,6 +528,35 @@ Unknowns: exact revision and boot_id were not captured."""
                 with self.assertRaises(agent.EngineeringError):
                     agent._open_pull_requests(path)
 
+    def test_open_pull_requests_require_positive_integer_pr_number(self):
+        valid_record = {
+            "number": 9,
+            "title": "Roadmap work",
+            "body": "",
+            "headRefName": "work",
+            "files": [],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            loaded = agent._open_pull_requests(self._write_open_prs(root, [valid_record]))
+        self.assertEqual(loaded[0]["number"], 9)
+        malformed_records = [
+            {"files": []},
+            {key: value for key, value in valid_record.items() if key != "number"},
+            {**valid_record, "number": None},
+            {**valid_record, "number": "9"},
+            {**valid_record, "number": True},
+            {**valid_record, "number": False},
+            {**valid_record, "number": 0},
+            {**valid_record, "number": -1},
+        ]
+        for record in malformed_records:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = self._write_open_prs(root, [record])
+                with self.assertRaisesRegex(agent.EngineeringError, "malformed PR number"):
+                    agent._open_pull_requests(path)
+
     def test_proposal_validation_enforces_canonical_path_guards(self):
         current = self._current_register_text()
         unauthorized = current.replace("`DEPLOYED-VERIFIED` no", "`DEPLOYED-VERIFIED` yes")
@@ -573,6 +602,12 @@ Unknowns: exact revision and boot_id were not captured."""
             ("missing files field", [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work"}]),
             ("null files field", [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": None}]),
             ("malformed wrapper", {"pullRequests": None}),
+            ("missing PR number", [{"title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("null PR number", [{"number": None, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("string PR number", [{"number": "9", "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("boolean PR number", [{"number": True, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("zero PR number", [{"number": 0, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
+            ("negative PR number", [{"number": -1, "title": "Roadmap work", "body": "", "headRefName": "work", "files": []}]),
         ]
         for label, prs in malformed_open_prs:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:

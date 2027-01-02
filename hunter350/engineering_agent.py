@@ -465,6 +465,9 @@ def _open_pull_requests(path: str | Path | None = None) -> list[dict]:
     for item in data:
         if not isinstance(item, dict):
             raise EngineeringError("Open-PR overlap data contains a non-object entry.")
+        number = item.get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            raise EngineeringError("Open-PR overlap data contains a malformed PR number.")
         if "files" not in item:
             raise EngineeringError("Open-PR overlap data contains a record without a files list.")
         raw_files = item["files"]
