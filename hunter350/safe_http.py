@@ -384,13 +384,15 @@ _HTTP_DIAG_MAX_KEYS = 256
 # worker ever sees, and repeats of unseen keys can never degrade into
 # one log line per request.
 _HTTP_DIAG_MAX_OVERFLOW_KEYS = 16
-# Event and phase identities key aggregator state directly, and
-# safe_https_opener accepts an arbitrary operation string, so unknown
-# labels are normalized into one bounded "__other__" category.
-# Catch-all buckets therefore number at most
-# (known events + 1) x (known phases + 2: "__other__" and missing),
-# keeping total state genuinely finite (<= 256 + 16 + 21 entries)
-# no matter what labels callers pass.
+# Event, phase, and method identities key aggregator state directly,
+# and safe_https_opener accepts an arbitrary operation string, so
+# unknown labels are normalized into one bounded "__other__" category
+# via finite allow-lists. Catch-all buckets are keyed by
+# (event, phase) only -- at most (known events + 1) x (known phases
+# + 2: "__other__" and missing) -- and their summaries omit the
+# method/status/exception classification entirely rather than
+# borrowing the rolling call's. Total state therefore stays genuinely
+# finite (<= 256 + 16 + 21 entries) no matter what labels callers pass.
 _DIAG_KNOWN_EVENTS = frozenset({"http_error_response", "transport_failure"})
 _DIAG_KNOWN_PHASES = frozenset({
     "http_request", "discovery_cors", "discovery_observe",
@@ -413,6 +415,36 @@ def _diag_phase_key(phase: object) -> str:
     return _DIAG_OTHER_LABEL if label else ""
 
 
+_DIAG_KNOWN_METHODS = frozenset({
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
+})
+
+
+def _diag_method_key(method: object) -> str:
+    """Finite allow-list for HTTP methods: only the labels above are
+    ever recorded; missing, unknown, custom, or non-string values map
+    to the bounded "__other__" category and never reach a log line
+    in raw form."""
+    if not isinstance(method, str):
+        return _DIAG_OTHER_LABEL
+    label = method.upper()
+    return label if label in _DIAG_KNOWN_METHODS else _DIAG_OTHER_LABEL
+
+
+def _request_method_label(fullurl: object) -> str:
+    """Extract the method from the actual request representation when
+    it exposes get_method() (urllib Request, as production callers
+    pass); other representations have no safely readable method and
+    map to "__other__". Extraction must never break transport."""
+    try:
+        get_method = getattr(fullurl, "get_method", None)
+        if callable(get_method):
+            return _diag_method_key(get_method())
+    except Exception:  # noqa: BLE001 - diagnostics must never mask transport failure
+        pass
+    return _DIAG_OTHER_LABEL
+
+
 def _reset_http_diagnostic_aggregator() -> None:
     with _HTTP_DIAG_LOCK:
         _HTTP_DIAG_STATE.clear()
@@ -431,6 +463,8 @@ def _diag_summary_fields(identity: dict, count: int) -> dict[str, object]:
     else:
         summary["host"] = identity.get("host")
         summary["path_class"] = identity.get("path_class")
+    if identity.get("method") is not None:
+        summary["method"] = identity["method"]
     if identity.get("http_status") is not None:
         summary["http_status"] = identity["http_status"]
     elif identity.get("error_class") is not None:
@@ -466,10 +500,17 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
     event_key = _diag_event_key(event)
     phase_key = _diag_phase_key(fields.get("phase"))
     identity_phase = phase_key or fields.get("phase")
+    method_key = _diag_method_key(fields.get("method"))
+    if "method" in fields:
+        # Immediate lines carry only the normalized label, never a
+        # caller-supplied raw method string (copy: never mutate the
+        # caller's dict).
+        fields = {**fields, "method": method_key}
     status_key = fields.get("http_status", fields.get("error_class", ""))
     key = (
         event_key,
         phase_key,
+        method_key,
         str(fields.get("host") or ""),
         str(fields.get("path_class") or ""),
         str(status_key),
@@ -477,6 +518,7 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
     )
     identity = {
         "phase": identity_phase,
+        "method": method_key,
         "host": fields.get("host"),
         "path_class": fields.get("path_class"),
         "exception_type": fields.get("exception_type"),
@@ -488,6 +530,7 @@ def _emit_http_diagnostic(event: str, fields: dict, *, now: float | None = None)
     overflow_key = (
         event_key,
         phase_key,
+        method_key,
         str(status_key),
         str(fields.get("exception_type") or ""),
     )
@@ -572,14 +615,18 @@ class _DiagnosticOpenerDirector(OpenerDirector):
             if self._emit_http_errors:
                 _emit_http_diagnostic(
                     "http_error_response",
-                    {"phase": self._operation, **transport_error_fields(exc),
+                    {"phase": self._operation,
+                     "method": _request_method_label(fullurl),
+                     **transport_error_fields(exc),
                      **_sanitized_endpoint_fields(fullurl)},
                 )
             raise
         except (URLError, OSError, TimeoutError, ssl.SSLError) as exc:
             _emit_http_diagnostic(
                 "transport_failure",
-                {"phase": self._operation, **transport_error_fields(exc),
+                {"phase": self._operation,
+                 "method": _request_method_label(fullurl),
+                 **transport_error_fields(exc),
                  **_sanitized_endpoint_fields(fullurl)},
             )
             raise
