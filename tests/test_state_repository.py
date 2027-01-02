@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import math
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -759,6 +760,421 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store.delete_object("../escape")
         with self.assertRaisesRegex(StateRepositoryError, "Invalid"):
             self.store.garbage_collect({"not-an-id"})
+
+    def test_held_gate_conflict_classifies_kind_and_expiry(self):
+        # A refused acquisition must say (via sanitized attributes)
+        # who holds the gate and whether it has merely expired, so
+        # callers can distinguish an operator-recoverable expired
+        # gate from an active publisher. No stealing either way.
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            with self.assertRaises(StateConflictError) as caught:
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(caught.exception.gate_kind, "gc")
+            self.assertFalse(caught.exception.gate_expired)
+            # Simulate crash + expiry passage.
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
+            with self.assertRaises(StateConflictError) as caught:
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(caught.exception.gate_kind, "gc")
+            self.assertTrue(caught.exception.gate_expired)
+            # Still refused: expiry is not ownership transfer.
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["owner"], lease["owner"])
+        finally:
+            self.store._release_gate(lease)
+
+    def test_release_gate_retries_transient_failure_with_fresh_revision(self):
+        # A transient release failure must not strand our own gate
+        # until expiry: release re-reads and tombstones iff the gate
+        # is still ours.
+        lease = self.store._acquire_gate("writer", 120)
+        real_write = self.store.write_document
+        attempts = {"count": 0}
+
+        def flaky_write(name, document, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise StateRepositoryError("transient failure")
+            return real_write(name, document, **kwargs)
+
+        with patch.object(self.store, "write_document", flaky_write):
+            self.store._release_gate(lease)
+        self.assertEqual(attempts["count"], 2)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        lease2 = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease2)
+
+    def test_acquire_gate_cleans_up_after_ambiguous_write_failure(self):
+        # If the acquisition PUT commits but its read-back fails, the
+        # gate document already names us owner. Acquisition must
+        # tombstone its own lease best-effort instead of stranding
+        # the gate until operator recovery, then surface the error.
+        real_put = self.store._put_document
+        fired = {"done": False}
+
+        def ambiguous_put(path, name, document, expected_sha):
+            result = real_put(path, name, document, expected_sha)
+            if name == "publication-gate" and not fired["done"]:
+                fired["done"] = True
+                raise StateRepositoryError("read-back unavailable")
+            return result
+
+        with patch.object(self.store, "_put_document", ambiguous_put):
+            with self.assertRaisesRegex(
+                    StateRepositoryError, "read-back unavailable"):
+                self.store._acquire_gate("writer", 120)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        lease = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease)
+
+    def test_release_gate_double_failure_is_reported_not_silent(self):
+        # If both release attempts fail, our own gate may stay held
+        # until expiry. That must be observable (bounded diagnostic +
+        # flag) without raising out of the release path, and a later
+        # successful release must clear the flag.
+        from contextlib import redirect_stdout
+
+        lease = self.store._acquire_gate("writer", 120)
+
+        def always_fail(name, document, **kwargs):
+            raise StateRepositoryError("transport down")
+
+        buffer = io.StringIO()
+        with patch.object(self.store, "write_document", always_fail), \
+                redirect_stdout(buffer):
+            self.store._release_gate(lease)  # must not raise
+        output = buffer.getvalue()
+        self.assertIn("release unresolved", output)
+        self.assertIn("kind=writer", output)
+        self.assertTrue(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], lease["owner"])  # honestly stranded
+        self.store._release_gate(lease)
+        self.assertFalse(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+
+    def test_acquire_cleanup_failure_is_reported(self):
+        # Acquisition PUT commits, read-back fails, and the cleanup
+        # tombstone also fails: the original error still propagates,
+        # and the possibly stranded own lease is reported.
+        from contextlib import redirect_stdout
+
+        real_put = self.store._put_document
+        calls = {"count": 0}
+
+        def flaky_put(path, name, document, expected_sha):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                real_put(path, name, document, expected_sha)
+                raise StateRepositoryError("read-back unavailable")
+            raise StateRepositoryError("cleanup unavailable")
+
+        buffer = io.StringIO()
+        with patch.object(self.store, "_put_document", flaky_put), \
+                redirect_stdout(buffer):
+            with self.assertRaisesRegex(
+                    StateRepositoryError, "read-back unavailable"):
+                self.store._acquire_gate("writer", 120)
+        self.assertIn("release unresolved", buffer.getvalue())
+        self.assertTrue(self.store.gate_release_unresolved)
+        document, revision = self.store.read_document("publication-gate")
+        self.assertNotEqual(document["owner"], "")
+        self.store.write_document(
+            "publication-gate",
+            {"owner": document["owner"], "kind": "writer",
+             "expires_epoch": 0},
+            expected_sha=revision)
+        self.assertTrue(self.store.recover_expired_publication_gate())
+        self.assertFalse(self.store.gate_release_unresolved)
+
+    def test_release_gate_survives_revision_change(self):
+        # Lease revision goes stale (gate rewritten under same owner);
+        # first tombstone CAS-conflicts, fresh-revision retry succeeds
+        # and no unresolved diagnostic is emitted.
+        from contextlib import redirect_stdout
+
+        lease = self.store._acquire_gate("writer", 120)
+        _doc, revision = self.store.read_document("publication-gate")
+        self.store.write_document(
+            "publication-gate",
+            {"owner": lease["owner"], "kind": "writer",
+             "expires_epoch": lease["expires_epoch"] + 1000},
+            expected_sha=revision)
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            self.store._release_gate(lease)
+        self.assertNotIn("unresolved", buffer.getvalue())
+        self.assertFalse(self.store.gate_release_unresolved)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+
+    def test_huge_expires_epoch_fails_closed_without_overflow(self):
+        # A gate document with an astronomically large expires_epoch
+        # must fail closed as "held, not expired" — never escape as
+        # OverflowError from float() conversion.
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc",
+                 "expires_epoch": 10 ** 400},
+                expected_sha=revision)
+            with self.assertRaises(StateConflictError) as caught:
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(caught.exception.gate_kind, "gc")
+            self.assertFalse(caught.exception.gate_expired)
+            with self.assertRaisesRegex(StateRepositoryError, "still active"):
+                self.store.recover_expired_publication_gate()
+        finally:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
+            self.store._release_gate(lease)
+
+    def test_publication_gate_diagnostic_absent_and_tombstone(self):
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertFalse(diagnostic["gate_document_present"])
+        self.assertTrue(diagnostic["gate_readable"])
+        self.assertFalse(diagnostic["gate_owner_present"])
+        self.assertEqual(diagnostic["gate_kind"], "empty")
+        self.assertFalse(diagnostic["gate_expired"])
+        self.assertFalse(diagnostic["gate_expiry_valid"])
+        self.assertFalse(diagnostic["manifest_document_present"])
+        self.assertIsNone(diagnostic["manifest_generation"])
+        lease = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease)
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertTrue(diagnostic["gate_document_present"])
+        self.assertFalse(diagnostic["gate_owner_present"])
+        self.assertEqual(diagnostic["gate_kind"], "empty")
+        self.assertFalse(diagnostic["gate_expired"])
+
+    def test_publication_gate_diagnostic_active_and_expired_holders(self):
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_document_present"])
+            self.assertTrue(diagnostic["gate_owner_present"])
+            self.assertEqual(diagnostic["gate_kind"], "gc")
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertFalse(diagnostic["gate_expired"])
+            self.assertNotIn(lease["owner"], json.dumps(diagnostic))
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertEqual(diagnostic["gate_kind"], "gc")
+            self.assertTrue(diagnostic["gate_expired"])
+        finally:
+            self.store._release_gate(lease)
+
+    def test_publication_gate_diagnostic_malformed_and_huge_expiry(self):
+        lease = self.store._acquire_gate("writer", 120)
+        try:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": 5, "expires_epoch": "soon"},
+                expected_sha=revision)
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_document_present"])
+            self.assertTrue(diagnostic["gate_readable"])
+            self.assertFalse(diagnostic["gate_owner_present"])
+            self.assertEqual(diagnostic["gate_kind"], "malformed")
+            self.assertFalse(diagnostic["gate_expiry_valid"])
+            self.assertIsNone(diagnostic["gate_expired"])
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 10 ** 400},
+                expected_sha=revision)
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertFalse(diagnostic["gate_expired"])  # never OverflowError
+        finally:
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 0},
+                expected_sha=revision)
+            self.store._release_gate(lease)
+
+    def test_publication_gate_diagnostic_reports_manifest_generation(self):
+        self.store.save(b"diagnostic-state")
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertTrue(diagnostic["manifest_document_present"])
+        self.assertTrue(diagnostic["manifest_readable"])
+        self.assertEqual(diagnostic["manifest_generation"], 1)
+        self.store.save(b"diagnostic-state-two")
+        diagnostic = self.store.publication_gate_diagnostic()
+        self.assertEqual(diagnostic["manifest_generation"], 2)
+
+    def test_publication_gate_diagnostic_performs_no_writes(self):
+        # The diagnostic is read-only by construction: the fake
+        # GitHub write counter must not move across absent, held,
+        # expired, and manifest-present states.
+        self.store.publication_gate_diagnostic()
+        self.store.save(b"diagnostic-readonly-state")
+        writes = self.fake.counter
+        self.store.publication_gate_diagnostic()
+        self.assertEqual(self.fake.counter, writes)
+        lease = self.store._acquire_gate("writer", 120)
+        try:
+            writes = self.fake.counter
+            self.store.publication_gate_diagnostic()
+            self.assertEqual(self.fake.counter, writes)
+            # Expired-owner state: same owner, expiry forced into the
+            # past via CAS on the current gate revision (direct gate
+            # document write — no nested acquisition).
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "writer",
+                 "expires_epoch": 0},
+                expected_sha=revision)
+            writes = self.fake.counter
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertEqual(self.fake.counter, writes)
+            self.assertTrue(diagnostic["gate_owner_present"])
+            self.assertEqual(diagnostic["gate_kind"], "writer")
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertTrue(diagnostic["gate_expired"])
+        finally:
+            self.store._release_gate(lease)
+
+    def test_nonfinite_expiry_is_malformed_and_never_recoverable(self):
+        # NaN/+inf/-inf expires_epoch must fail closed everywhere:
+        # _read_gate rejects it, the diagnostic reports invalid
+        # expiry (never a valid expired lease), recovery refuses
+        # without writing, and the seeded document stays untouched.
+        # Seeded directly into the fake transport because the
+        # production write path's read-back equality itself rejects
+        # NaN (NaN != NaN) — this simulates externally malformed data.
+        path = self.store._document_path("publication-gate")
+
+        def seed(document, sha):
+            self.fake.files[path] = (
+                self.store._fernet.encrypt(json.dumps(document).encode()),
+                sha)
+
+        try:
+            for label, bad in (("nan", float("nan")),
+                               ("posinf", float("inf")),
+                               ("neginf", float("-inf"))):
+                with self.subTest(malformed_expiry=label):
+                    seed({"owner": "seeded-owner", "kind": "writer",
+                          "expires_epoch": bad}, "blob-" + label)
+                    with self.assertRaisesRegex(
+                            StateRepositoryError, "malformed"):
+                        self.store._read_gate()
+                    writes = self.fake.counter
+                    diagnostic = self.store.publication_gate_diagnostic()
+                    self.assertEqual(self.fake.counter, writes)
+                    self.assertTrue(diagnostic["gate_document_present"])
+                    self.assertTrue(diagnostic["gate_owner_present"])
+                    self.assertEqual(diagnostic["gate_kind"], "writer")
+                    self.assertFalse(diagnostic["gate_expiry_valid"])
+                    self.assertIsNone(diagnostic["gate_expired"])
+                    with self.assertRaisesRegex(
+                            StateRepositoryError, "malformed"):
+                        self.store.recover_expired_publication_gate()
+                    self.assertEqual(self.fake.counter, writes)
+                    document, _rev = self.store.read_document(
+                        "publication-gate")
+                    self.assertEqual(document["owner"], "seeded-owner")
+            # Controls: valid expired leases remain recoverable, and
+            # huge-magnitude integer expiries never overflow float.
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": 0}, "blob-valid-expired")
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": -(10 ** 400)}, "blob-huge-negative")
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertTrue(diagnostic["gate_expired"])
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": 10 ** 400}, "blob-huge-positive")
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertFalse(diagnostic["gate_expired"])
+            with self.assertRaisesRegex(StateRepositoryError, "still active"):
+                self.store.recover_expired_publication_gate()
+        finally:
+            self.fake.files.pop(path, None)
+
+    def test_nonfinite_expiry_blocks_acquisition_without_writes(self):
+        # Acquisition paths must refuse a malformed (non-finite
+        # expiry) gate before attempting any write: writer raises
+        # the "unreadable" conflict, GC raises malformed, the fake
+        # transport write counter never moves, and the seeded
+        # document stays byte-for-byte untouched.
+        path = self.store._document_path("publication-gate")
+
+        def seed(document, sha):
+            self.fake.files[path] = (
+                self.store._fernet.encrypt(json.dumps(document).encode()),
+                sha)
+
+        try:
+            for label, bad in (("nan", float("nan")),
+                               ("posinf", float("inf")),
+                               ("neginf", float("-inf"))):
+                with self.subTest(malformed_expiry=label):
+                    seed({"owner": "seeded-owner", "kind": "writer",
+                          "expires_epoch": bad}, "blob-acq-" + label)
+                    original_entry = self.fake.files[path]
+                    writes = self.fake.counter
+                    with self.assertRaisesRegex(
+                            StateConflictError, "unreadable"):
+                        self.store._acquire_gate("writer", 120)
+                    self.assertEqual(self.fake.counter, writes)
+                    with self.assertRaisesRegex(
+                            StateRepositoryError, "malformed"):
+                        self.store._acquire_gate("gc", 900)
+                    self.assertEqual(self.fake.counter, writes)
+                    document, _rev = self.store.read_document(
+                        "publication-gate")
+                    self.assertEqual(document["owner"], "seeded-owner")
+                    self.assertEqual(document["kind"], "writer")
+                    if label == "nan":
+                        self.assertTrue(
+                            math.isnan(document["expires_epoch"]))
+                    else:
+                        self.assertEqual(
+                            document["expires_epoch"], bad)
+                    # Complete stored entry identical: ciphertext
+                    # bytes and blob revision both untouched.
+                    self.assertEqual(self.fake.files[path], original_entry)
+            # Valid controls unchanged: an expired-but-valid gate
+            # still blocks acquisition without writes (no stealing),
+            # and recovery + acquisition work again afterwards.
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": 0}, "blob-acq-valid-expired")
+            writes = self.fake.counter
+            with self.assertRaises(StateConflictError):
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(self.fake.counter, writes)
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            lease = self.store._acquire_gate("writer", 120)
+            self.store._release_gate(lease)
+        finally:
+            self.fake.files.pop(path, None)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import time
@@ -74,6 +75,37 @@ class StateConflictError(StateRepositoryError):
     """The stored revision changed since the caller's last read (CAS conflict)."""
 
 
+def _finite_expiry_number(value: object) -> bool:
+    """True iff ``value`` is a usable ``expires_epoch`` number.
+
+    Integers of any magnitude pass without float conversion (no
+    OverflowError). Floats must be finite: NaN/infinity expiry data
+    is malformed and must fail closed — comparisons against NaN are
+    always False, which would otherwise misread NaN as "expired"
+    and authorize cleanup of malformed gate state.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _gate_conflict(message: str, *, gate_kind=None, gate_expired=False):
+    """StateConflictError for a refused gate acquisition.
+
+    ``gate_kind``/``gate_expired`` are sanitized classification
+    attributes (kind is the allow-listed holder label from the gate
+    document, never the owner id) so callers can distinguish an
+    active publisher from an expired gate that only operator
+    recovery may clear. They carry no secret material.
+    """
+    conflict = StateConflictError(message)
+    conflict.gate_kind = gate_kind
+    conflict.gate_expired = gate_expired
+    return conflict
+
+
 @dataclass(frozen=True)
 class SnapshotInfo:
     object_id: str
@@ -93,6 +125,9 @@ class GitHubEncryptedStateStore:
         key = encryption_key if encryption_key is not None else os.getenv("HUNTER350_STATE_ENCRYPTION_KEY", "")
         self.branch = branch
         self._transport = transport or self._url_transport
+        # True after a best-effort gate cleanup fails twice, i.e.
+        # our own lease may remain held until expiry/recovery.
+        self.gate_release_unresolved = False
         repo_parts = self.repository.split("/")
         if (not _REPO_RE.fullmatch(self.repository) or len(repo_parts) != 2
                 or any(part in {"", ".", ".."} for part in repo_parts)
@@ -380,8 +415,7 @@ class GitHubEncryptedStateStore:
         expires = document.get("expires_epoch")
         if not isinstance(owner, str) \
                 or kind not in ("writer", "gc", "") \
-                or isinstance(expires, bool) \
-                or not isinstance(expires, (int, float)):
+                or not _finite_expiry_number(expires):
             raise StateRepositoryError(
                 "Publication gate document is malformed.")
         return document, revision
@@ -399,32 +433,86 @@ class GitHubEncryptedStateStore:
                 document, revision = self._read_gate()
             except StateRepositoryError as exc:
                 if kind == "writer":
-                    raise StateConflictError(
+                    raise _gate_conflict(
                         "Publication gate state is unreadable; "
                         "publication deferred.") from exc
                 raise
             if document is not None and document.get("owner"):
+                held_kind = document.get("kind") or "unknown"
+                expired = document["expires_epoch"] <= time.time()
                 if kind == "gc":
-                    raise StateConflictError(
+                    raise _gate_conflict(
                         "Garbage collection already in progress in this "
                         "state repository (publication gate held); "
-                        "refusing concurrent collection or publication.")
-                raise StateConflictError(
+                        "refusing concurrent collection or publication.",
+                        gate_kind=held_kind, gate_expired=expired)
+                raise _gate_conflict(
                     "Publication gate held by "
-                    f"{document.get('kind') or 'unknown'}; publication "
-                    "deferred until it completes.")
+                    f"{held_kind}; publication "
+                    "deferred until it completes.",
+                    gate_kind=held_kind, gate_expired=expired)
             expires = time.time() + ttl_seconds
             try:
                 new_revision = self.write_document(
                     _GATE_DOCUMENT,
                     {"owner": owner, "kind": kind, "expires_epoch": expires},
                     expected_sha=revision)
+                self.gate_release_unresolved = False
                 return {"owner": owner, "kind": kind,
                         "revision": new_revision, "expires_epoch": expires}
             except StateConflictError:
                 continue
-        raise StateConflictError(
+            except StateRepositoryError:
+                # The acquisition PUT may have committed before a
+                # read-back failure, leaving the gate naming us
+                # owner. Tombstone our own lease best-effort so a
+                # transient error cannot strand the gate until
+                # operator recovery, then surface the real error.
+                try:
+                    self._tombstone_gate_if_owned(owner, kind)
+                except Exception:  # noqa: BLE001 - best-effort cleanup only
+                    self._note_gate_release_unresolved(kind)
+                raise
+        raise _gate_conflict(
             "Publication gate changed repeatedly; acquisition deferred.")
+
+    def _tombstone_gate_if_owned(self, owner: str, kind: str) -> None:
+        """Clear the gate iff a fresh read still names ``owner`` the holder.
+
+        The owner check plus CAS on the freshly read revision make
+        this safe against clobbering a successor: if ownership moved,
+        nothing is written.
+        """
+        document, revision = self._read_gate()
+        if document is None or document.get("owner") != owner:
+            self.gate_release_unresolved = False
+            return
+        self.write_document(
+            _GATE_DOCUMENT,
+            {"owner": "", "kind": kind, "expires_epoch": 0},
+            expected_sha=revision)
+        self.gate_release_unresolved = False
+
+    def _note_gate_release_unresolved(self, kind) -> None:
+        """Report that our own gate lease may remain held.
+
+        Called only after best-effort cleanup has already failed, so
+        operators are not misled into believing the gate was freed.
+        The line is a fixed bounded string (allow-listed kind only,
+        never the owner id) and must never raise into publication.
+        """
+        self.gate_release_unresolved = True
+        label = kind if kind in ("writer", "gc") else "unknown"
+        try:
+            print(
+                "Publication gate release unresolved; the gate may remain "
+                f"held by this process until expiry (kind={label}). After "
+                "expiry, operator recovery (recover_expired_publication_gate) "
+                "may be required. Publication safety is unaffected.",
+                flush=True,
+            )
+        except Exception:  # noqa: BLE001 - diagnostics must never break publication
+            pass
 
     def _release_gate(self, lease: dict) -> None:
         """Tombstone the gate iff we still own it at our last revision.
@@ -432,14 +520,26 @@ class GitHubEncryptedStateStore:
         CAS on the revision makes release safe against clobbering a
         successor: if ownership already moved, the tombstone write
         conflicts and is ignored (expiry/recovery is the backstop).
+        A transient first-attempt failure gets one retry against a
+        freshly read revision, still only while the gate is ours, so
+        a flaky release cannot strand our own gate until expiry.
         """
         try:
             self.write_document(
                 _GATE_DOCUMENT,
                 {"owner": "", "kind": lease["kind"], "expires_epoch": 0},
                 expected_sha=lease["revision"])
-        except Exception:  # noqa: BLE001 - expiry/recovery is the backstop
+            self.gate_release_unresolved = False
+            return
+        except Exception:  # noqa: BLE001 - retry below; expiry/recovery is the backstop
             pass
+        try:
+            self._tombstone_gate_if_owned(lease["owner"], lease["kind"])
+        except Exception:  # noqa: BLE001 - expiry/recovery is the backstop
+            # Both attempts failed: our lease may remain held until
+            # expiry. Say so (bounded diagnostic + flag) instead of
+            # letting the caller believe the gate was released.
+            self._note_gate_release_unresolved(lease["kind"])
 
     def _renew_gate(self, lease: dict) -> dict:
         if lease["expires_epoch"] - time.time() >= _GATE_RENEW_BEFORE_SECONDS:
@@ -496,7 +596,7 @@ class GitHubEncryptedStateStore:
         document, revision = self._read_gate()
         if document is None or not document.get("owner"):
             return False
-        if float(document["expires_epoch"]) > time.time():
+        if document["expires_epoch"] > time.time():
             raise StateRepositoryError(
                 "Publication gate is still active; recovery refused. "
                 "Confirm the holder is inactive and retry after expiry.")
@@ -505,7 +605,73 @@ class GitHubEncryptedStateStore:
             {"owner": "", "kind": document.get("kind") or "gc",
              "expires_epoch": 0},
             expected_sha=revision)
+        self.gate_release_unresolved = False
         return True
+
+    def publication_gate_diagnostic(self) -> dict:
+        """Read-only, secret-free gate/manifest metadata for operator logs.
+
+        Decrypts in memory through the existing authenticated reads
+        and reports only booleans, the allow-listed holder kind (or
+        "empty"/"malformed"), expiry validity, and the manifest
+        generation. The owner id, ciphertext, and document contents
+        are never included, and nothing is written. This method
+        never raises: an unreadable section reports readable=False
+        so diagnostics degrade instead of masking the real failure.
+        ``gate_expired`` is None only when a present owner has a
+        malformed expiry (unknown), False when no owner is present.
+        """
+        diagnostic = {
+            "gate_document_present": False,
+            "gate_readable": False,
+            "gate_owner_present": False,
+            "gate_kind": "empty",
+            "gate_expired": False,
+            "gate_expiry_valid": False,
+            "manifest_document_present": False,
+            "manifest_readable": False,
+            "manifest_generation": None,
+        }
+        try:
+            document, _revision = self.read_document(_GATE_DOCUMENT)
+            diagnostic["gate_readable"] = True
+        except Exception:  # noqa: BLE001 - diagnostics must degrade, not fail
+            document = None
+        if document is not None:
+            diagnostic["gate_document_present"] = True
+            raw_owner = document.get("owner")
+            kind = document.get("kind")
+            expires = document.get("expires_epoch")
+            owner_ok = isinstance(raw_owner, str)
+            valid = bool(
+                owner_ok
+                and kind in ("writer", "gc", "")
+                and _finite_expiry_number(expires)
+            )
+            diagnostic["gate_expiry_valid"] = valid
+            diagnostic["gate_owner_present"] = bool(owner_ok and raw_owner)
+            if diagnostic["gate_owner_present"]:
+                diagnostic["gate_kind"] = (
+                    kind if kind in ("writer", "gc") else "malformed")
+            elif raw_owner:
+                diagnostic["gate_kind"] = "malformed"
+            if diagnostic["gate_owner_present"] and valid:
+                diagnostic["gate_expired"] = expires <= time.time()
+            elif raw_owner and not valid:
+                diagnostic["gate_expired"] = None
+        try:
+            current = self._read_file(self._manifest_path)
+            diagnostic["manifest_readable"] = True
+        except Exception:  # noqa: BLE001 - diagnostics must degrade, not fail
+            current = None
+        if current is not None:
+            diagnostic["manifest_document_present"] = True
+            try:
+                diagnostic["manifest_generation"] = self._parse_manifest(
+                    current[0])["generation"]
+            except Exception:  # noqa: BLE001 - present but unparseable
+                diagnostic["manifest_readable"] = False
+        return diagnostic
 
     def garbage_collect(self, referenced_ids, *, dry_run: bool = True) -> dict:
         """Delete objects not in ``referenced_ids`` (dry-run by default).

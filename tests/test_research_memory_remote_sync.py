@@ -103,7 +103,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             path = os.path.join(directory, "research.json")
             with open(path, "wb") as stream:
                 stream.write(raw)
-            with self.assertRaisesRegex(RuntimeError, "failed remote read-back"):
+            with self.assertRaisesRegex(RuntimeError, "read-back verification failed"):
                 ResearchMemory(path)
             with open(path, "rb") as stream:
                 self.assertEqual(stream.read(), raw)
@@ -340,6 +340,101 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                 self.assertIn(b'"local"', stream.read())
             self.assertEqual(store.save.call_count, 1)
 
+    def test_required_sync_gate_failure_logs_safe_diagnostic(self):
+        # On a gate-stage required-backup failure the worker logs
+        # publication-gate metadata (booleans/kind/generation only):
+        # never the owner id, never claiming a read-back failure,
+        # and strict mode still fails closed with local state intact.
+        import io
+        from contextlib import redirect_stdout
+
+        raw = json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": []
+        }).encode()
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="synthetic-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=FakeGitHub())
+        store.save(b"prior-state")
+        _doc, revision = store.read_document("publication-gate")
+        holder = "deadbeef" * 8
+        store.write_document(
+            "publication-gate",
+            {"owner": holder, "kind": "gc", "expires_epoch": 0},
+            expected_sha=revision)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            with open(path, "wb") as stream:
+                stream.write(raw)
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                with self.assertRaisesRegex(
+                        RuntimeError, "operator recovery required"):
+                    ResearchMemory(path)
+            output = buffer.getvalue()
+            self.assertIn("gate_owner_present=True", output)
+            self.assertIn("gate_kind=gc", output)
+            self.assertIn("gate_expired=True", output)
+            self.assertIn("gate_expiry_valid=True", output)
+            self.assertIn("manifest_generation=1", output)
+            self.assertIn("coordinator_enabled=False", output)
+            self.assertNotIn(holder, output)
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
+
+    def test_throwing_gate_diagnostic_cannot_mask_backup_failure(self):
+        # Even if the diagnostic itself explodes, the required-backup
+        # failure surfaces unchanged (classified message, strict
+        # fail-closed) and no diagnostic line is emitted.
+        import io
+        from contextlib import redirect_stdout
+
+        from hunter350.state_repository import StateConflictError
+
+        raw = json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": []
+        }).encode()
+        conflict = StateConflictError(
+            "Publication gate held by gc; publication deferred "
+            "until it completes.")
+        conflict.gate_kind = "gc"
+        conflict.gate_expired = True
+        store = FakeStateStore()
+        store.publication_gate = mock.Mock(side_effect=conflict)
+        store.publication_gate_diagnostic = mock.Mock(
+            side_effect=RuntimeError("diagnostic exploded"))
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            with open(path, "wb") as stream:
+                stream.write(raw)
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                with self.assertRaisesRegex(
+                        RuntimeError, "operator recovery required"):
+                    ResearchMemory(path)
+            self.assertNotIn("Publication gate diagnostic", buffer.getvalue())
+            self.assertNotIn("diagnostic exploded", buffer.getvalue())
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
+
 
 class KnowledgeSnapshotSyncTests(unittest.TestCase):
     """Worker save-path dual-write of the knowledge DB (#266 increment)."""
@@ -530,6 +625,106 @@ class KnowledgeSnapshotSyncTests(unittest.TestCase):
             finally:
                 for patch in reversed(patches):
                     patch.stop()
+
+    def test_snapshot_failure_stages_are_classified(self):
+        from hunter350.state_repository import StateConflictError
+
+        raw = b'{"schema_version":1}'
+        # Gate stage, expired holder: operator-recoverable class.
+        expired = StateConflictError(
+            "Publication gate held by gc; publication deferred "
+            "until it completes.")
+        expired.gate_kind = "gc"
+        expired.gate_expired = True
+        store = FakeStateStore()
+        store.publication_gate = mock.Mock(side_effect=expired)
+        with self.assertRaises(StateConflictError) as caught:
+            research_state_sync.save_remote_snapshot(store, raw)
+        self.assertIs(caught.exception, expired)
+        self.assertEqual(
+            research_state_sync.snapshot_failure_class(caught.exception),
+            "gate_expired_gc")
+        # Gate stage, active holder.
+        held = StateConflictError("Publication gate held by writer.")
+        held.gate_kind = "writer"
+        held.gate_expired = False
+        store = FakeStateStore()
+        store.publication_gate = mock.Mock(side_effect=held)
+        with self.assertRaises(StateConflictError) as caught:
+            research_state_sync.save_remote_snapshot(store, raw)
+        self.assertEqual(
+            research_state_sync.snapshot_failure_class(caught.exception),
+            "gate_held_writer")
+        # Publish stage: manifest CAS conflict.
+        store = FakeStateStore()
+        conflict = StateConflictError(
+            "State repository rejected a conflicting write; "
+            "reload before retrying.")
+        store.save = mock.Mock(side_effect=conflict)
+        with self.assertRaises(StateConflictError) as caught:
+            research_state_sync.save_remote_snapshot(store, raw)
+        self.assertEqual(
+            research_state_sync.snapshot_failure_class(caught.exception),
+            "publish_conflict")
+        # Publish stage: generic upload/publication failure.
+        store = FakeStateStore()
+        store.save = mock.Mock(side_effect=RuntimeError("boom"))
+        with self.assertRaises(RuntimeError) as caught:
+            research_state_sync.save_remote_snapshot(store, raw)
+        self.assertEqual(
+            research_state_sync.snapshot_failure_class(caught.exception),
+            "publish")
+        # Read-back stage: manifest missing after publication.
+        store = FakeStateStore()
+        store.load = mock.Mock(return_value=None)
+        with self.assertRaises(
+                research_state_sync.RemoteSnapshotError) as caught:
+            research_state_sync.save_remote_snapshot(store, raw)
+        self.assertEqual(
+            research_state_sync.snapshot_failure_class(caught.exception),
+            "readback_verify")
+        # Untagged exceptions stay honestly unclassified.
+        self.assertEqual(
+            research_state_sync.snapshot_failure_class(ValueError("x")),
+            "unknown")
+
+    def test_required_sync_expired_gate_message_identifies_operator_recovery(self):
+        # An expired gate cannot resolve by retrying; the required
+        # backup failure must say so (and must not claim a read-back
+        # failure that never happened) while still failing closed.
+        from hunter350.state_repository import StateConflictError
+
+        raw = json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": []
+        }).encode()
+        conflict = StateConflictError(
+            "Publication gate held by gc; publication deferred "
+            "until it completes.")
+        conflict.gate_kind = "gc"
+        conflict.gate_expired = True
+        store = FakeStateStore()
+        store.publication_gate = mock.Mock(side_effect=conflict)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            with open(path, "wb") as stream:
+                stream.write(raw)
+            with self.assertRaisesRegex(
+                    RuntimeError, "operator recovery required") as caught:
+                ResearchMemory(path)
+            self.assertIn("StateConflictError", str(caught.exception))
+            self.assertNotIn("read-back verification failed",
+                             str(caught.exception))
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
 
 
 if __name__ == "__main__":

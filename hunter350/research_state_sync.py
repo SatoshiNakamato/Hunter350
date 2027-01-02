@@ -75,6 +75,45 @@ def decode_remote_snapshot(store, payload: bytes) -> bytes:
     return raw
 
 
+def _tag_snapshot_stage(exc: BaseException, stage: str) -> None:
+    """Record which publication phase failed, without masking it."""
+    try:
+        if getattr(exc, "h350_stage", None) is None:
+            exc.h350_stage = stage
+    except Exception:  # noqa: BLE001 - tagging must never mask the real failure
+        pass
+
+
+def snapshot_failure_class(exc: BaseException) -> str:
+    """Bounded, secret-free classification of a snapshot publish failure.
+
+    Returns one of a small fixed label set so operator logs can say
+    WHICH phase failed — gate acquisition (and whether the holder
+    merely expired, which only operator recovery may clear), chunk
+    upload/manifest publication, or read-back verification — instead
+    of mislabeling every failure as a read-back failure. Labels are
+    derived only from the internal stage tag and the sanitized
+    gate attributes; no exception text is copied.
+    """
+    from .state_repository import StateConflictError
+
+    stage = getattr(exc, "h350_stage", None)
+    if stage == "gate_acquire":
+        kind = getattr(exc, "gate_kind", None)
+        if kind not in ("writer", "gc"):
+            kind = "unknown"
+        if getattr(exc, "gate_expired", None) is True:
+            return f"gate_expired_{kind}"
+        if getattr(exc, "gate_kind", None) in ("writer", "gc", "unknown"):
+            return f"gate_held_{kind}"
+        return "gate_acquire"
+    if stage == "publish":
+        return "publish_conflict" if isinstance(exc, StateConflictError) else "publish"
+    if stage == "readback_verify":
+        return "readback_verify"
+    return "unknown"
+
+
 def save_remote_snapshot(store, raw: bytes):
     """Store compressed research memory as immutable encrypted chunks plus a manifest."""
     envelope = encode_remote_snapshot(raw)
@@ -85,32 +124,43 @@ def save_remote_snapshot(store, raw: bytes):
     # publication gate from the first chunk upload until the manifest
     # save that references every chunk, so GC cannot delete a fresh
     # chunk as an orphan mid-sync.
-    with store.publication_gate("writer") as gate_lease:
-        chunks = [
-            store.put_object(compressed[offset:offset + CHUNK_BYTES])
-            for offset in range(0, len(compressed), CHUNK_BYTES)
-        ]
-        if not chunks or len(chunks) > MAX_CHUNKS + 1:
-            raise RemoteSnapshotError("Compressed research snapshot exceeds the chunk-count limit.")
-        descriptor = {
-            "schema_version": 1,
-            "raw_bytes": len(raw),
-            "compressed_bytes": len(compressed),
-            "compressed_sha256": hashlib.sha256(compressed).hexdigest(),
-            "chunks": chunks,
-        }
-        manifest_payload = _CHUNK_MAGIC + json.dumps(
-            descriptor, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        info = store.save(manifest_payload, _gate_lease=gate_lease)
+    stage = "gate_acquire"
+    try:
+        with store.publication_gate("writer") as gate_lease:
+            stage = "publish"
+            chunks = [
+                store.put_object(compressed[offset:offset + CHUNK_BYTES])
+                for offset in range(0, len(compressed), CHUNK_BYTES)
+            ]
+            if not chunks or len(chunks) > MAX_CHUNKS + 1:
+                raise RemoteSnapshotError("Compressed research snapshot exceeds the chunk-count limit.")
+            descriptor = {
+                "schema_version": 1,
+                "raw_bytes": len(raw),
+                "compressed_bytes": len(compressed),
+                "compressed_sha256": hashlib.sha256(compressed).hexdigest(),
+                "chunks": chunks,
+            }
+            manifest_payload = _CHUNK_MAGIC + json.dumps(
+                descriptor, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+            info = store.save(manifest_payload, _gate_lease=gate_lease)
+    except Exception as exc:
+        _tag_snapshot_stage(exc, stage)
+        raise
     # A successful Contents API write is not proof that the committed object can
     # be read back, decrypted, decompressed, and reconstructed byte-for-byte.
     # Verify the committed manifest and every encrypted chunk before reporting
     # this backup as complete.
-    loaded = store.load()
-    if loaded is None:
-        raise RemoteSnapshotError("Remote research backup manifest is missing after publication.")
-    restored = decode_remote_snapshot(store, loaded[0])
-    if restored != raw:
-        raise RemoteSnapshotError("Remote research backup read-back does not match the Northflank snapshot.")
+    stage = "readback_verify"
+    try:
+        loaded = store.load()
+        if loaded is None:
+            raise RemoteSnapshotError("Remote research backup manifest is missing after publication.")
+        restored = decode_remote_snapshot(store, loaded[0])
+        if restored != raw:
+            raise RemoteSnapshotError("Remote research backup read-back does not match the Northflank snapshot.")
+    except Exception as exc:
+        _tag_snapshot_stage(exc, stage)
+        raise
     return info
