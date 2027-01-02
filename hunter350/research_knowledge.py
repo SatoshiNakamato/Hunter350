@@ -531,6 +531,7 @@ class KnowledgeStore:
 
     def endpoint_class_test_status(
         self, program: str, *, channel: str = "live", limit: int = 500,
+        offset: int = 0,
     ) -> dict[tuple[str, str], dict]:
         """Latest status per (endpoint_fingerprint, class) for one program.
 
@@ -544,6 +545,9 @@ class KnowledgeStore:
         bounds the number of distinct (endpoint, class) pairs returned —
         ordered by most recent activity — never raw ledger rows. A raw-row
         limit could silently hide quieter pairs behind noisy ones.
+        ``offset`` pages through the same deterministic ordering, so
+        callers can iterate the complete pair set in bounded pages
+        instead of silently truncating at the page size.
         """
         if not str(program or "").strip():
             return {}
@@ -567,9 +571,10 @@ class KnowledgeStore:
                 )
                 WHERE rn=1
                 ORDER BY occurred_at DESC, rowid DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
             """, (_clean(program, 160), channel,
-                  max(1, min(int(limit), 5000)))).fetchall()
+                  max(1, min(int(limit), 5000)),
+                  max(0, int(offset)))).fetchall()
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Endpoint test status could not be read.") from exc
         finally:
@@ -621,6 +626,7 @@ class KnowledgeStore:
                 "expected_classes must name at least one vulnerability class."
             )
         cutoff = None
+        current_ts = None
         if stale_after_days is not None:
             if int(stale_after_days) < 0:
                 raise ValueError("stale_after_days must not be negative.")
@@ -630,9 +636,35 @@ class KnowledgeStore:
                 current = datetime.now(UTC)
             elif getattr(current, "tzinfo", None) is None:
                 current = current.replace(tzinfo=UTC)
+            current_ts = current.timestamp()
             cutoff = (current - timedelta(days=int(stale_after_days))).timestamp()
-        statuses = self.endpoint_class_test_status(program, channel=channel)
-        fingerprints = sorted({fp for fp, _cls in statuses})
+        # Paginate the complete (endpoint, class) pair set in bounded
+        # pages; never silently truncate at a default page size. Only
+        # rows for the expected classes are retained, but endpoint
+        # fingerprints are collected from every page so expected
+        # classes are owed on every discovered endpoint.
+        classes_set = set(classes)
+        statuses: dict[tuple[str, str], dict] = {}
+        fingerprints: set[str] = set()
+        page_size = 500
+        offset = 0
+        data_complete = False
+        while True:
+            page = self.endpoint_class_test_status(
+                program, channel=channel, limit=page_size, offset=offset,
+            )
+            if not page:
+                data_complete = True
+                break
+            for (fingerprint, cls), row in page.items():
+                fingerprints.add(fingerprint)
+                if cls in classes_set:
+                    statuses[(fingerprint, cls)] = row
+            if len(page) < page_size:
+                data_complete = True
+                break
+            offset += page_size
+        fingerprints = sorted(fingerprints)
         covered_statuses = {"CONFIRMED", "EXECUTED", "SIGNAL_DETECTED"}
         gap_states = {"SKIPPED": "skipped", "DEFERRED": "deferred", "FAILED": "failed"}
         gaps: list[dict] = []
@@ -650,19 +682,41 @@ class KnowledgeStore:
                     })
                     continue
                 if row["status"] in covered_statuses:
-                    stale = False
-                    if cutoff is not None and row["occurred_at"]:
-                        try:
-                            from datetime import datetime
-                            parsed = datetime.fromisoformat(
-                                str(row["occurred_at"]).replace("Z", "+00:00")
+                    # Fail closed on timestamps: when staleness is being
+                    # judged, a missing, unparseable, or future timestamp
+                    # is unknown age - never silently fresh.
+                    stale_reason = None
+                    if cutoff is not None:
+                        raw_ts = str(row["occurred_at"] or "").strip()
+                        if not raw_ts:
+                            stale_reason = (
+                                "recorded timestamp is missing; age unknown"
                             )
-                            if parsed.tzinfo is None:
-                                parsed = parsed.replace(tzinfo=UTC)
-                            stale = parsed.timestamp() < cutoff
-                        except ValueError:
-                            stale = False
-                    if not stale:
+                        else:
+                            try:
+                                from datetime import datetime
+                                parsed = datetime.fromisoformat(
+                                    raw_ts.replace("Z", "+00:00")
+                                )
+                            except ValueError:
+                                stale_reason = (
+                                    "recorded timestamp is unparseable; "
+                                    "age unknown"
+                                )
+                            else:
+                                if parsed.tzinfo is None:
+                                    parsed = parsed.replace(tzinfo=UTC)
+                                parsed_ts = parsed.timestamp()
+                                if current_ts is not None and parsed_ts > current_ts:
+                                    stale_reason = (
+                                        "recorded timestamp is in the future"
+                                    )
+                                elif parsed_ts < cutoff:
+                                    stale_reason = (
+                                        f"last covered test is older than "
+                                        f"{int(stale_after_days)} days"
+                                    )
+                    if stale_reason is None:
                         covered += 1
                         continue
                     gaps.append({
@@ -670,10 +724,7 @@ class KnowledgeStore:
                         "vulnerability_class": vulnerability_class,
                         "state": "stale_revalidation_required",
                         "status": row["status"],
-                        "reason": (
-                            f"last covered test is older than "
-                            f"{int(stale_after_days)} days"
-                        ),
+                        "reason": stale_reason,
                         "row_status": row["row_status"],
                         "technique": row["technique"],
                         "occurred_at": row["occurred_at"],
@@ -697,7 +748,8 @@ class KnowledgeStore:
             "endpoints": len(fingerprints),
             "covered_pairs": covered,
             "gap_count": len(gaps),
-            "complete": not gaps,
+            "data_complete": data_complete,
+            "complete": bool(data_complete and not gaps),
             "gaps": gaps,
         }
 

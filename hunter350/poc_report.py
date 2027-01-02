@@ -18,8 +18,8 @@ _SECRET_VALUE = re.compile(
 )
 _SECRET_QUOTED = re.compile(
     r"(?i)((?:\"|'|\b)(?:authorization|cookie|set-cookie|x-api-key|password|passwd|"
-    r"token|secret|access_token|refresh_token|session[_-]?token|id[_-]?token|"
-    r"api[_-]?key|client_secret)\b(?:\"|'|\s)*\s*[:=]\s*)"
+    r"token|secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|"
+    r"api[_-]?key|client[_-]?secret)\b(?:\"|'|\s)*\s*[:=]\s*)"
     r"([\"'])((?:\\.|(?!\2)[^\\\r\n])+)\2"
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
