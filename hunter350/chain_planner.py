@@ -55,6 +55,9 @@ CHAIN_CLASS_COMPATIBILITY = {
     "clickjacking": {"csrf", "business_logic"},
     "cors": {"information_disclosure", "authentication", "authorization"},
     "http_host_header": {"oauth", "authentication", "information_disclosure"},
+    "captcha_enforcement": {"account_recovery", "authentication", "business_logic", "rate_limiting"},
+    "account_recovery": {"authentication", "authorization", "privilege_escalation"},
+    "rate_limiting": {"authentication", "account_recovery", "business_logic"},
 }
 
 

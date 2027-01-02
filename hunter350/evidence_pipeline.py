@@ -24,7 +24,11 @@ from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
-from .vulnerability_chaining import IMPACT_WEIGHTS, discover_chains
+from .vulnerability_chaining import (
+    IMPACT_WEIGHTS,
+    discover_chains,
+    explain_chain_rejections,
+)
 
 
 class EvidencePackageError(ValueError):
@@ -568,9 +572,13 @@ def process_evidence_package(path: str) -> int:
     if not isinstance(dependencies, list):
         raise EvidencePackageError("dependencies must be an array.")
     chains = discover_chains(chain_findings, dependencies) if chain_findings else []
+    rejected_chains = (
+        explain_chain_rejections(chain_findings, dependencies) if chain_findings else []
+    )
     memory.record_run("EVIDENCE_INGESTED", {
         "validated": len(validated), "pending": len(pending),
         "possible_duplicates": len(duplicates), "chains": len(chains),
+        "rejected_chain_dependencies": len(rejected_chains),
     })
 
     # Do not email weak or unauthorized leads. Only current, trusted, validated packages are sent.
@@ -587,8 +595,20 @@ def process_evidence_package(path: str) -> int:
             "Manual review only. No report was submitted to any external platform.",
             f"Validated packages: {len(validated)}",
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
-            f"Evidence-backed chains: {len(chains)}", "",
+            f"Evidence-backed chains: {len(chains)}",
+            f"Rejected chain dependencies: {len(rejected_chains)}", "",
         ]
+        for rejected in rejected_chains[:5]:
+            lines.append(
+                "- rejected dependency "
+                + _safe_text(
+                    f"{rejected.get('source')}->{rejected.get('target')}: "
+                    f"{','.join(rejected.get('reasons') or [])}",
+                    160,
+                )
+            )
+        if rejected_chains:
+            lines.append("")
         for row in subset:
             item, result, dup = row["package"], row["result"], row["duplicate"]
             try:
