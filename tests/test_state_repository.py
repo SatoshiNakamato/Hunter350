@@ -1138,6 +1138,7 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                 with self.subTest(malformed_expiry=label):
                     seed({"owner": "seeded-owner", "kind": "writer",
                           "expires_epoch": bad}, "blob-acq-" + label)
+                    original_entry = self.fake.files[path]
                     writes = self.fake.counter
                     with self.assertRaisesRegex(
                             StateConflictError, "unreadable"):
@@ -1157,6 +1158,9 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                     else:
                         self.assertEqual(
                             document["expires_epoch"], bad)
+                    # Complete stored entry identical: ciphertext
+                    # bytes and blob revision both untouched.
+                    self.assertEqual(self.fake.files[path], original_entry)
             # Valid controls unchanged: an expired-but-valid gate
             # still blocks acquisition without writes (no stealing),
             # and recovery + acquisition work again afterwards.
