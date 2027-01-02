@@ -74,6 +74,21 @@ class StateConflictError(StateRepositoryError):
     """The stored revision changed since the caller's last read (CAS conflict)."""
 
 
+def _gate_conflict(message: str, *, gate_kind=None, gate_expired=False):
+    """StateConflictError for a refused gate acquisition.
+
+    ``gate_kind``/``gate_expired`` are sanitized classification
+    attributes (kind is the allow-listed holder label from the gate
+    document, never the owner id) so callers can distinguish an
+    active publisher from an expired gate that only operator
+    recovery may clear. They carry no secret material.
+    """
+    conflict = StateConflictError(message)
+    conflict.gate_kind = gate_kind
+    conflict.gate_expired = gate_expired
+    return conflict
+
+
 @dataclass(frozen=True)
 class SnapshotInfo:
     object_id: str
@@ -399,20 +414,24 @@ class GitHubEncryptedStateStore:
                 document, revision = self._read_gate()
             except StateRepositoryError as exc:
                 if kind == "writer":
-                    raise StateConflictError(
+                    raise _gate_conflict(
                         "Publication gate state is unreadable; "
                         "publication deferred.") from exc
                 raise
             if document is not None and document.get("owner"):
+                held_kind = document.get("kind") or "unknown"
+                expired = float(document["expires_epoch"]) <= time.time()
                 if kind == "gc":
-                    raise StateConflictError(
+                    raise _gate_conflict(
                         "Garbage collection already in progress in this "
                         "state repository (publication gate held); "
-                        "refusing concurrent collection or publication.")
-                raise StateConflictError(
+                        "refusing concurrent collection or publication.",
+                        gate_kind=held_kind, gate_expired=expired)
+                raise _gate_conflict(
                     "Publication gate held by "
-                    f"{document.get('kind') or 'unknown'}; publication "
-                    "deferred until it completes.")
+                    f"{held_kind}; publication "
+                    "deferred until it completes.",
+                    gate_kind=held_kind, gate_expired=expired)
             expires = time.time() + ttl_seconds
             try:
                 new_revision = self.write_document(
@@ -423,8 +442,34 @@ class GitHubEncryptedStateStore:
                         "revision": new_revision, "expires_epoch": expires}
             except StateConflictError:
                 continue
-        raise StateConflictError(
+            except StateRepositoryError:
+                # The acquisition PUT may have committed before a
+                # read-back failure, leaving the gate naming us
+                # owner. Tombstone our own lease best-effort so a
+                # transient error cannot strand the gate until
+                # operator recovery, then surface the real error.
+                try:
+                    self._tombstone_gate_if_owned(owner, kind)
+                except Exception:  # noqa: BLE001 - best-effort cleanup only
+                    pass
+                raise
+        raise _gate_conflict(
             "Publication gate changed repeatedly; acquisition deferred.")
+
+    def _tombstone_gate_if_owned(self, owner: str, kind: str) -> None:
+        """Clear the gate iff a fresh read still names ``owner`` the holder.
+
+        The owner check plus CAS on the freshly read revision make
+        this safe against clobbering a successor: if ownership moved,
+        nothing is written.
+        """
+        document, revision = self._read_gate()
+        if document is None or document.get("owner") != owner:
+            return
+        self.write_document(
+            _GATE_DOCUMENT,
+            {"owner": "", "kind": kind, "expires_epoch": 0},
+            expected_sha=revision)
 
     def _release_gate(self, lease: dict) -> None:
         """Tombstone the gate iff we still own it at our last revision.
@@ -432,12 +477,20 @@ class GitHubEncryptedStateStore:
         CAS on the revision makes release safe against clobbering a
         successor: if ownership already moved, the tombstone write
         conflicts and is ignored (expiry/recovery is the backstop).
+        A transient first-attempt failure gets one retry against a
+        freshly read revision, still only while the gate is ours, so
+        a flaky release cannot strand our own gate until expiry.
         """
         try:
             self.write_document(
                 _GATE_DOCUMENT,
                 {"owner": "", "kind": lease["kind"], "expires_epoch": 0},
                 expected_sha=lease["revision"])
+            return
+        except Exception:  # noqa: BLE001 - retry below; expiry/recovery is the backstop
+            pass
+        try:
+            self._tombstone_gate_if_owned(lease["owner"], lease["kind"])
         except Exception:  # noqa: BLE001 - expiry/recovery is the backstop
             pass
 

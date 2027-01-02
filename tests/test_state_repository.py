@@ -760,6 +760,79 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         with self.assertRaisesRegex(StateRepositoryError, "Invalid"):
             self.store.garbage_collect({"not-an-id"})
 
+    def test_held_gate_conflict_classifies_kind_and_expiry(self):
+        # A refused acquisition must say (via sanitized attributes)
+        # who holds the gate and whether it has merely expired, so
+        # callers can distinguish an operator-recoverable expired
+        # gate from an active publisher. No stealing either way.
+        lease = self.store._acquire_gate("gc", 900)
+        try:
+            with self.assertRaises(StateConflictError) as caught:
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(caught.exception.gate_kind, "gc")
+            self.assertFalse(caught.exception.gate_expired)
+            # Simulate crash + expiry passage.
+            _doc, revision = self.store.read_document("publication-gate")
+            self.store.write_document(
+                "publication-gate",
+                {"owner": lease["owner"], "kind": "gc", "expires_epoch": 0},
+                expected_sha=revision)
+            with self.assertRaises(StateConflictError) as caught:
+                self.store._acquire_gate("writer", 120)
+            self.assertEqual(caught.exception.gate_kind, "gc")
+            self.assertTrue(caught.exception.gate_expired)
+            # Still refused: expiry is not ownership transfer.
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["owner"], lease["owner"])
+        finally:
+            self.store._release_gate(lease)
+
+    def test_release_gate_retries_transient_failure_with_fresh_revision(self):
+        # A transient release failure must not strand our own gate
+        # until expiry: release re-reads and tombstones iff the gate
+        # is still ours.
+        lease = self.store._acquire_gate("writer", 120)
+        real_write = self.store.write_document
+        attempts = {"count": 0}
+
+        def flaky_write(name, document, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise StateRepositoryError("transient failure")
+            return real_write(name, document, **kwargs)
+
+        with patch.object(self.store, "write_document", flaky_write):
+            self.store._release_gate(lease)
+        self.assertEqual(attempts["count"], 2)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        lease2 = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease2)
+
+    def test_acquire_gate_cleans_up_after_ambiguous_write_failure(self):
+        # If the acquisition PUT commits but its read-back fails, the
+        # gate document already names us owner. Acquisition must
+        # tombstone its own lease best-effort instead of stranding
+        # the gate until operator recovery, then surface the error.
+        real_put = self.store._put_document
+        fired = {"done": False}
+
+        def ambiguous_put(path, name, document, expected_sha):
+            result = real_put(path, name, document, expected_sha)
+            if name == "publication-gate" and not fired["done"]:
+                fired["done"] = True
+                raise StateRepositoryError("read-back unavailable")
+            return result
+
+        with patch.object(self.store, "_put_document", ambiguous_put):
+            with self.assertRaisesRegex(
+                    StateRepositoryError, "read-back unavailable"):
+                self.store._acquire_gate("writer", 120)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        lease = self.store._acquire_gate("writer", 120)
+        self.store._release_gate(lease)
+
 
 if __name__ == "__main__":
     unittest.main()
