@@ -1056,6 +1056,67 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         finally:
             self.store._release_gate(lease)
 
+    def test_nonfinite_expiry_is_malformed_and_never_recoverable(self):
+        # NaN/+inf/-inf expires_epoch must fail closed everywhere:
+        # _read_gate rejects it, the diagnostic reports invalid
+        # expiry (never a valid expired lease), recovery refuses
+        # without writing, and the seeded document stays untouched.
+        # Seeded directly into the fake transport because the
+        # production write path's read-back equality itself rejects
+        # NaN (NaN != NaN) — this simulates externally malformed data.
+        path = self.store._document_path("publication-gate")
+
+        def seed(document, sha):
+            self.fake.files[path] = (
+                self.store._fernet.encrypt(json.dumps(document).encode()),
+                sha)
+
+        try:
+            for label, bad in (("nan", float("nan")),
+                               ("posinf", float("inf")),
+                               ("neginf", float("-inf"))):
+                with self.subTest(malformed_expiry=label):
+                    seed({"owner": "seeded-owner", "kind": "writer",
+                          "expires_epoch": bad}, "blob-" + label)
+                    with self.assertRaisesRegex(
+                            StateRepositoryError, "malformed"):
+                        self.store._read_gate()
+                    writes = self.fake.counter
+                    diagnostic = self.store.publication_gate_diagnostic()
+                    self.assertEqual(self.fake.counter, writes)
+                    self.assertTrue(diagnostic["gate_document_present"])
+                    self.assertTrue(diagnostic["gate_owner_present"])
+                    self.assertEqual(diagnostic["gate_kind"], "writer")
+                    self.assertFalse(diagnostic["gate_expiry_valid"])
+                    self.assertIsNone(diagnostic["gate_expired"])
+                    with self.assertRaisesRegex(
+                            StateRepositoryError, "malformed"):
+                        self.store.recover_expired_publication_gate()
+                    self.assertEqual(self.fake.counter, writes)
+                    document, _rev = self.store.read_document(
+                        "publication-gate")
+                    self.assertEqual(document["owner"], "seeded-owner")
+            # Controls: valid expired leases remain recoverable, and
+            # huge-magnitude integer expiries never overflow float.
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": 0}, "blob-valid-expired")
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": -(10 ** 400)}, "blob-huge-negative")
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertTrue(diagnostic["gate_expired"])
+            self.assertTrue(self.store.recover_expired_publication_gate())
+            seed({"owner": "seeded-owner", "kind": "writer",
+                  "expires_epoch": 10 ** 400}, "blob-huge-positive")
+            diagnostic = self.store.publication_gate_diagnostic()
+            self.assertTrue(diagnostic["gate_expiry_valid"])
+            self.assertFalse(diagnostic["gate_expired"])
+            with self.assertRaisesRegex(StateRepositoryError, "still active"):
+                self.store.recover_expired_publication_gate()
+        finally:
+            self.fake.files.pop(path, None)
+
 
 if __name__ == "__main__":
     unittest.main()

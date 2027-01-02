@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import time
@@ -72,6 +73,22 @@ class StateRepositoryError(RuntimeError):
 
 class StateConflictError(StateRepositoryError):
     """The stored revision changed since the caller's last read (CAS conflict)."""
+
+
+def _finite_expiry_number(value: object) -> bool:
+    """True iff ``value`` is a usable ``expires_epoch`` number.
+
+    Integers of any magnitude pass without float conversion (no
+    OverflowError). Floats must be finite: NaN/infinity expiry data
+    is malformed and must fail closed — comparisons against NaN are
+    always False, which would otherwise misread NaN as "expired"
+    and authorize cleanup of malformed gate state.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
 
 
 def _gate_conflict(message: str, *, gate_kind=None, gate_expired=False):
@@ -398,8 +415,7 @@ class GitHubEncryptedStateStore:
         expires = document.get("expires_epoch")
         if not isinstance(owner, str) \
                 or kind not in ("writer", "gc", "") \
-                or isinstance(expires, bool) \
-                or not isinstance(expires, (int, float)):
+                or not _finite_expiry_number(expires):
             raise StateRepositoryError(
                 "Publication gate document is malformed.")
         return document, revision
@@ -630,8 +646,7 @@ class GitHubEncryptedStateStore:
             valid = bool(
                 owner_ok
                 and kind in ("writer", "gc", "")
-                and not isinstance(expires, bool)
-                and isinstance(expires, (int, float))
+                and _finite_expiry_number(expires)
             )
             diagnostic["gate_expiry_valid"] = valid
             diagnostic["gate_owner_present"] = bool(owner_ok and raw_owner)
