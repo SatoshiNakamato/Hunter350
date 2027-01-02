@@ -113,6 +113,13 @@ def _gate_operation_label(value: object) -> str:
     return "unknown"
 
 
+def _gate_ttl_and_window(kind: object) -> tuple[int, int]:
+    """(TTL, renew-inside-last-N-seconds window) for a gate kind."""
+    if kind == "gc":
+        return _GATE_GC_TTL_SECONDS, _GATE_RENEW_BEFORE_SECONDS
+    return _GATE_WRITER_TTL_SECONDS, _GATE_WRITER_RENEW_BEFORE_SECONDS
+
+
 def _gate_conflict(message: str, *, gate_kind=None, gate_expired=False):
     """StateConflictError for a refused gate acquisition.
 
@@ -261,19 +268,38 @@ class GitHubEncryptedStateStore:
         except (KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State repository file metadata is invalid.") from exc
 
-    def _publish_immutable_object(self, path: str, ciphertext: bytes, digest: str) -> None:
+    def _publish_immutable_object(self, path: str, ciphertext: bytes, digest: str,
+                                  _gate_lease: dict | None = None) -> None:
         existing = self._read_file(path)
         if existing is not None:
             if hashlib.sha256(existing[0]).hexdigest() != digest or existing[0] != ciphertext:
                 raise StateRepositoryError(
                     "Existing immutable state object failed its content-address check."
                 )
+            # Already stored verbatim: this call writes nothing, so
+            # no fence checkpoint is needed (or performed) here.
             return
         payload = {
             "message": "Store encrypted state object " + digest[:16],
             "content": base64.b64encode(ciphertext).decode("ascii"),
             "branch": self.branch,
         }
+        if _gate_lease is not None:
+            # Final checkpoint, as close to the object PUT as the
+            # API allows: after the preliminary read and encryption,
+            # immediately before the PUT is issued. This check and
+            # the PUT remain *separate* API operations - no
+            # cross-resource atomicity exists. A holder paused
+            # between this checkpoint and the PUT can therefore
+            # still upload an orphaned object after losing the
+            # gate. Orphans are content-addressed and inert (never
+            # referenced: every reference-committing write rechecks
+            # ownership immediately before its own PUT and is
+            # CAS-protected), and GC can collect them only under
+            # the gate. Referenced state can never be corrupted or
+            # replaced by such an orphan.
+            self._assert_gate_owned(_gate_lease)
+            self._renew_lease_if_needed(_gate_lease)
         try:
             self._request("PUT", path, payload)
         except StateRepositoryError:
@@ -346,13 +372,10 @@ class GitHubEncryptedStateStore:
         """Publish one bounded immutable encrypted chunk, idempotent by plaintext hash."""
         if not isinstance(payload, bytes) or not payload or len(payload) > 512 * 1024:
             raise ValueError("State object must be non-empty and no larger than 512 KiB.")
-        if _gate_lease is not None:
-            # Fence every gated object write: verify ownership and
-            # renew inside the window before uploading anything, so
-            # a stale/paused holder can never add objects after
-            # losing the gate (not just at manifest publication).
-            self._assert_gate_owned(_gate_lease)
-            self._renew_lease_if_needed(_gate_lease)
+        # When _gate_lease is given, ownership is asserted and the
+        # lease renewed inside _publish_immutable_object,
+        # immediately before the object PUT (see the non-atomicity
+        # note there). Preliminary work here performs no writes.
         self._ensure_private_repository()
         object_id = hashlib.sha256(payload).hexdigest()
         path = "state/objects/" + object_id + ".fernet"
@@ -368,7 +391,8 @@ class GitHubEncryptedStateStore:
         ciphertext = self._fernet.encrypt(payload)
         digest = hashlib.sha256(ciphertext).hexdigest()
         try:
-            self._publish_immutable_object(path, ciphertext, digest)
+            self._publish_immutable_object(
+                path, ciphertext, digest, _gate_lease=_gate_lease)
         except StateRepositoryError:
             # A concurrent writer may have encrypted the same plaintext with a
             # different Fernet nonce. Accept only an authenticated equal payload.
@@ -618,12 +642,7 @@ class GitHubEncryptedStateStore:
         passed lease dict is updated in place and returned, so
         holders sharing the dict observe the fresh revision.
         """
-        if lease.get("kind") == "gc":
-            ttl = _GATE_GC_TTL_SECONDS
-            renew_before = _GATE_RENEW_BEFORE_SECONDS
-        else:
-            ttl = _GATE_WRITER_TTL_SECONDS
-            renew_before = _GATE_WRITER_RENEW_BEFORE_SECONDS
+        ttl, renew_before = _gate_ttl_and_window(lease.get("kind"))
         if lease["expires_epoch"] - time.time() >= renew_before:
             return lease
         expires = time.time() + ttl
@@ -638,37 +657,37 @@ class GitHubEncryptedStateStore:
         return lease
 
     def _renew_lease_if_needed(self, lease: dict) -> dict:
-        """Renewal checkpoint called before gated writes.
+        """Renewal checkpoint called immediately before gated writes.
 
-        Ambiguous outcomes (write landed, response lost) are
-        resolved by a fresh ownership-verifying read whose
-        revision/expiry the lease adopts; a CAS conflict means
-        ownership moved and fails closed as ownership lost, so a
-        stale holder can never continue publishing. No heartbeat
+        Ambiguity rule: after a renewal exception, a fresh read
+        showing our owner is NOT proof of renewal - the PUT may
+        have failed before committing, leaving the old expiry.
+        Acceptance requires the fresh read to prove a safely valid
+        lease (expiry inside the renewal window is never enough:
+        remaining time must be at least the renewal window), which
+        holds when the renewal demonstrably landed (expiry
+        extended) or the pre-existing expiry is still safely
+        valid. Otherwise the CAS renewal is retried exactly once
+        against the freshly read revision; still-unproven after
+        that fails closed. A CAS conflict at any point means
+        ownership moved and also fails closed. No heartbeat
         thread exists, so renewal can never race release: release
         runs only after the guarded operation returns or raises.
         """
         operation = _gate_operation_label(lease.get("operation"))
-        try:
-            before = lease["expires_epoch"]
-            renewed = self._renew_gate(lease)
-            if renewed["expires_epoch"] != before:
-                print(
-                    "Publication gate renewed "
-                    f"(operation={operation}); lease extended.",
-                    flush=True)
-            return renewed
-        except StateConflictError as exc:
-            print(
-                "Publication gate ownership lost during renewal "
-                f"(operation={operation}); publication fenced.",
-                flush=True)
-            raise StateRepositoryError(
-                "Publication gate ownership lost; renewal aborted "
-                "before further publication.") from exc
-        except Exception as exc:  # ambiguous: verify by fresh read
-            document, revision = self._read_gate()
-            if document is None or document.get("owner") != lease["owner"]:
+        _ttl, renew_before = _gate_ttl_and_window(lease.get("kind"))
+        verifications = 0
+        while True:
+            try:
+                before = lease["expires_epoch"]
+                renewed = self._renew_gate(lease)
+                if renewed["expires_epoch"] != before:
+                    print(
+                        "Publication gate renewed "
+                        f"(operation={operation}); lease extended.",
+                        flush=True)
+                return renewed
+            except StateConflictError as exc:
                 print(
                     "Publication gate ownership lost during renewal "
                     f"(operation={operation}); publication fenced.",
@@ -676,13 +695,42 @@ class GitHubEncryptedStateStore:
                 raise StateRepositoryError(
                     "Publication gate ownership lost; renewal aborted "
                     "before further publication.") from exc
-            lease["revision"] = revision
-            lease["expires_epoch"] = document["expires_epoch"]
-            print(
-                "Publication gate renewal ambiguous; ownership "
-                f"re-verified (operation={operation}).",
-                flush=True)
-            return lease
+            except Exception as exc:  # ambiguous: verify by fresh read
+                verifications += 1
+                document, revision = self._read_gate()
+                if document is None or document.get("owner") != lease["owner"]:
+                    print(
+                        "Publication gate ownership lost during renewal "
+                        f"(operation={operation}); publication fenced.",
+                        flush=True)
+                    raise StateRepositoryError(
+                        "Publication gate ownership lost; renewal aborted "
+                        "before further publication.") from exc
+                extended = document["expires_epoch"] > lease["expires_epoch"]
+                lease["revision"] = revision
+                lease["expires_epoch"] = document["expires_epoch"]
+                if lease["expires_epoch"] - time.time() >= renew_before:
+                    print(
+                        "Publication gate renewal ambiguous; "
+                        + ("extension verified" if extended
+                           else "lease still safely valid")
+                        + f" (operation={operation}).",
+                        flush=True)
+                    return lease
+                if verifications >= 2:
+                    print(
+                        "Publication gate renewal unverified "
+                        f"(operation={operation}); publication fenced.",
+                        flush=True)
+                    raise StateRepositoryError(
+                        "Publication gate renewal could not be verified; "
+                        "publication aborted before further writes.") from exc
+                # The renewal demonstrably did not leave a safely
+                # valid lease (PUT failed before committing, or
+                # landed so long ago it is already back inside the
+                # window). Loop once more: _renew_gate retries the
+                # CAS against the freshly read revision adopted
+                # above. Owner match alone was not accepted.
 
     def _assert_gate_owned(self, lease: dict) -> None:
         """Fail closed if the gate is no longer ours (lost/stolen/recovered)."""
@@ -710,6 +758,14 @@ class GitHubEncryptedStateStore:
         pass the yielded lease to ``write_document(_gate_lease=...)``
         / ``save(_gate_lease=...)`` so nested publication validates
         ownership instead of re-acquiring.
+
+        Guarantee boundary: the gate-check and each PUT are
+        separate GitHub API operations and are NOT atomic across
+        resources. Checkpoints sit immediately before their PUTs
+        and every reference commit is additionally CAS-protected,
+        so a holder paused at the worst moment can at most leave
+        an unreferenced orphan object - never corrupted or
+        replaced referenced state. See ``_publish_immutable_object``.
         """
         ttl = _GATE_GC_TTL_SECONDS if kind == "gc" else _GATE_WRITER_TTL_SECONDS
         with self._publication_gate(kind, ttl, operation) as lease:
@@ -864,8 +920,8 @@ class GitHubEncryptedStateStore:
             candidates = sorted(set(listed) - referenced)
             deleted = []
             for object_id in candidates:
-                lease = self._renew_gate(lease)
                 self._assert_gate_owned(lease)
+                lease = self._renew_lease_if_needed(lease)
                 try:
                     self.delete_object(object_id)
                     deleted.append(object_id)
@@ -939,13 +995,26 @@ class GitHubEncryptedStateStore:
         # reference-committing PUT, so GC can never observe (and
         # delete) the fresh object in the upload-to-reference gap.
         if _gate_lease is not None:
+            self._publish_immutable_object(
+                object_path, ciphertext, digest, _gate_lease=_gate_lease)
+            # Reference-committing checkpoint: ownership asserted
+            # and lease renewed (if inside the window) immediately
+            # before the manifest PUT - catching ownership loss
+            # and expiry that occurred during the object upload.
+            # The manifest PUT additionally carries previous_sha
+            # as its CAS revision, so a manifest advanced by a
+            # successor in the remaining check-to-PUT gap still
+            # conflicts instead of being overwritten.
             self._assert_gate_owned(_gate_lease)
             self._renew_lease_if_needed(_gate_lease)
-            self._publish_immutable_object(object_path, ciphertext, digest)
             self._request("PUT", self._manifest_path, payload)
         else:
-            with self._publication_gate("writer", _GATE_WRITER_TTL_SECONDS):
-                self._publish_immutable_object(object_path, ciphertext, digest)
+            with self._publication_gate(
+                    "writer", _GATE_WRITER_TTL_SECONDS) as lease:
+                self._publish_immutable_object(
+                    object_path, ciphertext, digest, _gate_lease=lease)
+                self._assert_gate_owned(lease)
+                self._renew_lease_if_needed(lease)
                 self._request("PUT", self._manifest_path, payload)
         return SnapshotInfo(digest, digest, len(snapshot), generation + 1)
 

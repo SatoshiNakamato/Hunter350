@@ -1341,6 +1341,274 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store._release_gate(lease)
             self.assertEqual(self.store.gate_release_outcome, "released")
 
+    def test_renewal_put_failing_before_commit_retries_cas(self):
+        # Renewal PUT fails BEFORE committing (fresh read still
+        # shows our owner and the OLD expiry). Owner-match alone
+        # must not be accepted: the checkpoint retries the CAS
+        # renewal once against the freshly read revision and only
+        # then proceeds to upload.
+        clock = [1000.0]
+        successor_transport = self.fake
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            clock[0] = 1100.0
+            attempts = {"gate_puts": 0}
+
+            def flaky(method, url, headers, body):
+                if method == "PUT" and "publication-gate" in url:
+                    attempts["gate_puts"] += 1
+                    if attempts["gate_puts"] == 1:
+                        raise TimeoutError("failed before commit")
+                return successor_transport(method, url, headers, body)
+
+            self.store._transport = flaky
+            try:
+                self.store.put_object(
+                    b"chunk-after-failed-renewal", _gate_lease=lease)
+            finally:
+                self.store._transport = successor_transport
+            self.assertEqual(attempts["gate_puts"], 2)
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["expires_epoch"], 1220.0)
+            self.assertEqual(lease["expires_epoch"], 1220.0)
+            object_path = ("state/objects/" + hashlib.sha256(
+                b"chunk-after-failed-renewal").hexdigest() + ".fernet")
+            self.assertIn(object_path, self.fake.files)
+            self.store._release_gate(lease)
+
+    def test_unverified_renewal_fails_closed_without_writes(self):
+        # Renewal PUT never lands and the fresh read keeps showing
+        # the old expiry inside the renewal window: after one
+        # bounded CAS retry the checkpoint must fail closed - no
+        # object upload and no manifest publication may occur.
+        clock = [1000.0]
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            clock[0] = 1100.0
+            attempts = {"gate_puts": 0}
+
+            def broken(method, url, headers, body):
+                if method == "PUT" and "publication-gate" in url:
+                    attempts["gate_puts"] += 1
+                    raise TimeoutError("never lands")
+                return self.fake(method, url, headers, body)
+
+            self.store._transport = broken
+            try:
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "could not be verified"):
+                    self.store.save(
+                        b"never-published", _gate_lease=lease)
+            finally:
+                self.store._transport = self.fake
+            self.assertEqual(attempts["gate_puts"], 2)
+            self.assertNotIn("state/manifest.json", self.fake.files)
+            self.assertFalse(any(
+                path.startswith("state/objects/")
+                for path in self.fake.files))
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["owner"], lease["owner"])
+            self.assertEqual(document["expires_epoch"], 1120.0)
+            self.store._release_gate(lease)
+
+    def test_renewal_fresh_read_different_owner_fails_closed(self):
+        # Renewal outcome ambiguous AND a fresh read shows a
+        # different owner (operator recovery + successor meanwhile):
+        # fail closed, upload nothing, successor gate intact.
+        clock = [1000.0]
+        successor = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self._key, transport=self.fake)
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            clock[0] = 1100.0
+            held = {}
+
+            def takeover(method, url, headers, body):
+                if method == "PUT" and "publication-gate" in url \
+                        and "lease" not in held:
+                    clock[0] = 1300.0  # holder lease now expired
+                    self.assertTrue(
+                        successor.recover_expired_publication_gate())
+                    held["lease"] = successor._acquire_gate("writer", 120)
+                    raise TimeoutError("renewal response lost")
+                return self.fake(method, url, headers, body)
+
+            self.store._transport = takeover
+            try:
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "ownership lost"):
+                    self.store.put_object(
+                        b"chunk-never-uploaded", _gate_lease=lease)
+            finally:
+                self.store._transport = self.fake
+            self.assertNotIn(
+                "state/objects/" + hashlib.sha256(
+                    b"chunk-never-uploaded").hexdigest() + ".fernet",
+                self.fake.files)
+            document, _rev = self.store.read_document("publication-gate")
+            self.assertEqual(document["owner"], held["lease"]["owner"])
+            successor._release_gate(held["lease"])
+            self.store._release_gate(lease)
+
+    def test_manifest_checkpoint_blocks_after_ownership_loss(self):
+        # Primary backup path: ownership is lost during the object
+        # uploads (operator recovery + successor acquire after the
+        # envelope object lands). The checkpoint immediately
+        # before the manifest PUT must stop the reference commit:
+        # no manifest write reaches the transport or the store.
+        clock = [1000.0]
+        successor = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self._key, transport=self.fake)
+        payload = b"".join(
+            hashlib.sha256(b"manifest-seed-" + str(i).encode()).digest()
+            for i in range(64))
+        log = []
+        state = {"objects": 0, "lease": None}
+
+        def recording(method, url, headers, body):
+            result = self.fake(method, url, headers, body)
+            if method == "PUT" and "/state/objects/" in url:
+                state["objects"] += 1
+                log.append("object")
+                if state["objects"] == 2:
+                    # chunk + envelope uploaded; holder now loses
+                    # the gate before its manifest checkpoint.
+                    clock[0] += 200.0
+                    self.assertTrue(
+                        successor.recover_expired_publication_gate())
+                    state["lease"] = successor._acquire_gate("writer", 120)
+            elif method == "PUT" and "publication-gate" in url:
+                log.append("gate")
+            elif method == "PUT" and "state/manifest.json" in url:
+                log.append("manifest")
+            return result
+
+        self.store._transport = recording
+        try:
+            with patch("hunter350.state_repository.time.time",
+                       lambda: clock[0]):
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "ownership lost"):
+                    save_remote_snapshot(self.store, payload)
+        finally:
+            self.store._transport = self.fake
+        self.assertEqual(state["objects"], 2)
+        self.assertNotIn("manifest", log)
+        self.assertNotIn("state/manifest.json", self.fake.files)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], state["lease"]["owner"])
+        successor._release_gate(state["lease"])
+
+    def test_manifest_checkpoint_renews_and_commits(self):
+        # Primary backup path: the clock advances into the renewal
+        # window during the envelope upload. The checkpoint before
+        # the manifest PUT renews the lease (recorded gateted PUT
+        # between the envelope upload and the manifest PUT) and
+        # the manifest actually commits and reads back.
+        clock = [1000.0]
+        payload = b"".join(
+            hashlib.sha256(b"manifest-renew-seed-" + str(i).encode()).digest()
+            for i in range(64))
+        log = []
+        state = {"objects": 0}
+
+        def advancing(method, url, headers, body):
+            if method == "PUT" and "/state/objects/" in url:
+                state["objects"] += 1
+                log.append("object")
+                if state["objects"] == 2:
+                    clock[0] += 70.0  # 50s left: inside window
+            elif method == "PUT" and "publication-gate" in url:
+                log.append("gate")
+            elif method == "PUT" and "state/manifest.json" in url:
+                log.append("manifest")
+            return self.fake(method, url, headers, body)
+
+        self.store._transport = advancing
+        try:
+            with patch("hunter350.state_repository.time.time",
+                       lambda: clock[0]):
+                info = save_remote_snapshot(self.store, payload)
+        finally:
+            self.store._transport = self.fake
+        self.assertEqual(state["objects"], 2)
+        envelope_at = [i for i, entry in enumerate(log) if entry == "object"][1]
+        gate_at = [i for i, entry in enumerate(log) if entry == "gate"]
+        manifest_at = log.index("manifest")
+        self.assertTrue(any(envelope_at < g < manifest_at for g in gate_at))
+        manifest_payload, loaded = self.store.load()
+        self.assertEqual(decode_remote_snapshot(self.store, manifest_payload),
+                         payload)
+        self.assertEqual(loaded.generation, info.generation)
+        document, _rev = self.store.read_document("publication-gate")
+        self.assertEqual(document["owner"], "")
+        self.assertEqual(document["operation"], "research_memory_backup")
+
+    def test_pause_between_fence_and_object_put_orphans_inertly(self):
+        # The fence check and the object PUT are separate API
+        # operations (no atomicity). Simulate the worst pause:
+        # holder passes its fence, then is paused; operator
+        # recovery + a successor publish a generation; holder
+        # resumes and its object PUT lands as an orphan. Prove:
+        # referenced state is the successor's (never replaced),
+        # the orphan is unreferenced, and GC collects it safely.
+        clock = [1000.0]
+        successor = GitHubEncryptedStateStore(
+            repository="owner/private-state", token="test-token",
+            encryption_key=self._key, transport=self.fake)
+        state = {"done": False}
+
+        def pausing(method, url, headers, body):
+            if (not state["done"] and method == "PUT"
+                    and "/state/objects/" in url):
+                state["done"] = True
+                clock[0] = 1300.0  # holder lease expired while paused
+                self.assertTrue(
+                    successor.recover_expired_publication_gate())
+                s_lease = successor._acquire_gate("writer", 120)
+                try:
+                    successor.save(
+                        b"successor-state", _gate_lease=s_lease)
+                finally:
+                    successor._release_gate(s_lease)
+                # Holder resumes: its stale object PUT now lands.
+            return self.fake(method, url, headers, body)
+
+        with patch("hunter350.state_repository.time.time",
+                   lambda: clock[0]):
+            lease = self.store._acquire_gate("writer", 120)
+            self.store._transport = pausing
+            try:
+                with self.assertRaisesRegex(
+                        StateRepositoryError, "ownership lost"):
+                    self.store.save(
+                        b"stale-holder-state", _gate_lease=lease)
+            finally:
+                self.store._transport = self.fake
+            self.assertTrue(state["done"])
+            plaintext, info = self.store.load()
+            self.assertEqual(plaintext, b"successor-state")
+            self.assertEqual(info.generation, 1)
+            objects = sorted(
+                path for path in self.fake.files
+                if path.startswith("state/objects/"))
+            self.assertEqual(len(objects), 2)
+            referenced_path = "state/objects/" + info.object_id + ".fernet"
+            orphan_path = next(p for p in objects if p != referenced_path)
+            orphan_id = orphan_path.split("/")[-1].removesuffix(".fernet")
+            result = self.store.garbage_collect(
+                {info.object_id}, dry_run=False)
+            self.assertIn(orphan_id, result["deleted"])
+            self.assertNotIn(orphan_path, self.fake.files)
+            plaintext, info = self.store.load()
+            self.assertEqual(plaintext, b"successor-state")
+            self.store._release_gate(lease)
+
     def test_release_timeout_then_fresh_retry_succeeds(self):
         # First tombstone attempt times out before landing; the
         # fresh-revision retry releases and outcome is "released"
