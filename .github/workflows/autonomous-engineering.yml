@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: Engineering task or gap to investigate (blank = highest-impact repository gap)
+        description: Engineering task or problem-register entry (blank = highest-priority register entry; rejected while a critical blocker is open)
         required: false
         type: string
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: hunter350-autonomous-maintenance
@@ -55,9 +56,17 @@ jobs:
             printf '{"providers":{},"daily_usage":{}}' > "$RUNNER_TEMP/hunter350-ai-provider-state.json"
           fi
 
+      - name: Collect open PR scope for overlap protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr list --state open --limit 100 --json number,title,body,headRefName,baseRefName,url,files > "$RUNNER_TEMP/hunter350-open-prs.json"
+          test -s "$RUNNER_TEMP/hunter350-open-prs.json"
+
       - name: Inspect repository and propose a code change
         env:
           HUNTER350_ENGINEERING_TASK: ${{ inputs.task || '' }}
+          HUNTER350_OPEN_PRS_PATH: ${{ runner.temp }}/hunter350-open-prs.json
           HUNTER350_AI_STATE_PATH: ${{ runner.temp }}/hunter350-ai-provider-state.json
           HUNTER350_AI_STATE_PERSISTENT: "true"
           FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}

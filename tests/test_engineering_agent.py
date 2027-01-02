@@ -181,6 +181,204 @@ class EngineeringAgentTests(unittest.TestCase):
         self.assertIn("Fix the queue", task)
         self.assertIn("It currently stalls.", task)
 
+    def _write_fixture_register(self, root: Path, text: str) -> None:
+        docs = root / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        (docs / "roadmap.md").write_text(text, encoding="utf-8")
+
+    def _write_open_prs(self, root: Path, pull_requests: list[dict]) -> str:
+        path = root / "open-prs.json"
+        path.write_text(__import__("json").dumps(pull_requests), encoding="utf-8")
+        return str(path)
+
+    def test_blank_task_rejected_while_critical_register_blocker_open(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            with patch.object(agent, "ROOT", root), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(agent.EngineeringError, "Blank engineering task rejected.*PRB-001"):
+                    agent._task()
+
+    def test_explicit_independent_safe_task_proceeds_despite_critical_blocker(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            env = {"HUNTER350_ENGINEERING_TASK": "Improve lead-research wording without touching publication safeguards."}
+            with patch.object(agent, "ROOT", root), patch.dict(os.environ, env, clear=True):
+                task = agent._task()
+        self.assertIn("Improve lead-research wording", task)
+        self.assertIn("Critical blockers", task)
+        self.assertIn("PRB-001", task)
+        self.assertIn("not live Northflank verification", task)
+
+    def test_blank_task_prioritizes_register_and_skips_open_pr_overlap(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-002 — Operational issue
+
+- Blocker: operational
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+
+### PRB-003 — Independent issue
+
+- Blocker: none.
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            open_prs = self._write_open_prs(root, [
+                {"number": 123, "title": "Handle PRB-002", "body": "", "headRefName": "fix-prb-002", "files": []}
+            ])
+            with patch.object(agent, "ROOT", root), patch.dict(
+                os.environ, {"HUNTER350_OPEN_PRS_PATH": open_prs}, clear=True
+            ):
+                task = agent._task()
+        self.assertIn("Selected register entry: PRB-003", task)
+        self.assertNotIn("highest-impact real engineering gap", task)
+
+    def test_explicit_task_overlapping_open_pr_is_rejected(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-002 — Operational issue
+
+- Blocker: operational
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        cases = [
+            (
+                "Fix PRB-002 now.",
+                [{"number": 123, "title": "Handle PRB-002", "body": "", "headRefName": "fix", "files": []}],
+            ),
+            (
+                "Edit hunter350/lead_research.py.",
+                [{"number": 124, "title": "Other work", "body": "", "headRefName": "other", "files": ["hunter350/lead_research.py"]}],
+            ),
+        ]
+        for task_text, prs in cases:
+            with self.subTest(task=task_text), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, register)
+                open_prs = self._write_open_prs(root, prs)
+                env = {
+                    "HUNTER350_ENGINEERING_TASK": task_text,
+                    "HUNTER350_OPEN_PRS_PATH": open_prs,
+                }
+                with patch.object(agent, "ROOT", root), patch.dict(os.environ, env, clear=True):
+                    with self.assertRaisesRegex(agent.EngineeringError, "already handles this task|competing implementation"):
+                        agent._task()
+
+    def test_proposed_file_overlap_with_open_pr_is_rejected(self):
+        with self.assertRaisesRegex(agent.EngineeringError, "overlap open PR #9"):
+            agent._validate_no_open_pr_file_overlap(
+                ["docs/roadmap.md"],
+                [{"number": 9, "files": ["docs/roadmap.md"]}],
+            )
+
+    def test_field_evidence_claims_require_complete_fresh_evidence(self):
+        revision = "0123456789abcdef0123456789abcdef01234567"
+        now = agent._utcnow().isoformat()
+        complete = f"""PRB-004 is OPERATIONALLY-CLOSED.
+Observed facts: startup identity verified at the expected revision.
+Hypotheses: none outstanding.
+Unknowns: whether later cycles remain green.
+Timestamp: {now}
+Revision: {revision}
+boot_id: boot-test-123
+startup identity: worker_startup_identity=VERIFIED"""
+        agent._validate_field_evidence_claims(complete)
+        with self.assertRaisesRegex(agent.EngineeringError, "observed facts.*boot_id|boot_id"):
+            agent._validate_field_evidence_claims("PRB-004 is OPERATIONALLY-CLOSED.")
+        stale = complete.replace(now, "2020-01-01T00:00:00Z")
+        with self.assertRaisesRegex(agent.EngineeringError, "stale"):
+            agent._validate_field_evidence_claims(stale)
+
+    def test_task_labels_missing_field_evidence_without_inventing_it(self):
+        register = """# Roadmap
+
+## Problem register
+
+### PRB-006 — Intake quality
+
+- Blocker: operational
+- Closure states: `CODE-COMPLETE` no; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+"""
+        supplied = """Field report:
+Observed facts: two cycles appeared duplicated in the viewer.
+Hypotheses: viewer overlap caused the appearance.
+Unknowns: exact revision and boot_id were not captured."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_fixture_register(root, register)
+            with patch.object(agent, "ROOT", root), patch.dict(
+                os.environ, {"HUNTER350_ENGINEERING_TASK": supplied}, clear=True
+            ):
+                task = agent._task()
+        self.assertIn("timestamp: not supplied", task)
+        self.assertIn("exact revision: not supplied", task)
+        self.assertIn("boot_id: not supplied", task)
+        self.assertIn("not live Northflank verification", task)
+
+    def test_register_update_guard_preserves_operator_controlled_fields(self):
+        current = """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+- Observed facts: expired writer gate at generation 12458.
+"""
+        evidence_only = current + "- Evidence: operator supplied a bounded diagnostic line.\n"
+        agent._validate_register_update(current, evidence_only)
+        changes = {
+            "blocker": current.replace("Blocker: critical", "Blocker: none"),
+            "deployment": current.replace("`DEPLOYED-VERIFIED` no", "`DEPLOYED-VERIFIED` yes"),
+            "operational": current.replace("`OPERATIONALLY-CLOSED` no", "`OPERATIONALLY-CLOSED` yes"),
+            "field": current.replace("`REQUIRED`", "`NOT APPLICABLE`"),
+            "removed entry": current.split("### PRB-001")[0],
+        }
+        for label, proposed in changes.items():
+            with self.subTest(label=label), self.assertRaises(agent.EngineeringError):
+                agent._validate_register_update(current, proposed)
+
     def test_provider_defaults_to_freepi_deepseek_model(self):
         with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True), patch("hunter350.ai_analysis._configured_ai_providers",
                    return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")) as configured, \
@@ -247,10 +445,13 @@ class EngineeringAgentTests(unittest.TestCase):
             Path(__file__).resolve().parents[1]
             / ".github" / "workflows" / "autonomous-engineering.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("permissions:\n  contents: read\n  pull-requests: read", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("pull-requests: write", workflow)
-        self.assertNotIn("GH_TOKEN:", workflow)
+        self.assertEqual(workflow.count("GH_TOKEN:"), 1)
+        self.assertIn("gh pr list --state open", workflow)
+        self.assertIn("HUNTER350_OPEN_PRS_PATH:", workflow)
+        self.assertIn("rejected while a critical blocker is open", workflow)
         self.assertNotIn("engineering_agent publish", workflow)
         self.assertIn("actions/upload-artifact@", workflow)
         self.assertIn("steps.export.outputs.has_proposal == 'true'", workflow)
