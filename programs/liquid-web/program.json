@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "program_id": "liquid-web",
+  "name": "Liquid Web Bug Bounty",
+  "program_url": "https://www.liquidweb.com/policies/bug-bounty-program/",
+  "enabled": true,
+  "policy_file": "policy.md",
+  "scope_file": "scope.json",
+  "policy_source_checked_at": "2027-01-02",
+  "scope_source_checked_at": "2027-01-02"
+}

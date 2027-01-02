@@ -1,0 +1,254 @@
+[
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "liquidweb.com",
+    "reference": "liquid-web-01",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "www.liquidweb.com",
+    "reference": "liquid-web-02",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "api.liquidweb.com",
+    "reference": "liquid-web-03",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "cart.liquidweb.com",
+    "reference": "liquid-web-04",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "manage.liquidweb.com",
+    "reference": "liquid-web-05",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "login.liquidweb.com",
+    "reference": "liquid-web-06",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "ns.liquidweb.com",
+    "reference": "liquid-web-07",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "ns1.liquidweb.com",
+    "reference": "liquid-web-08",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "nexcess.net",
+    "reference": "liquid-web-09",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "nexcess.com",
+    "reference": "liquid-web-10",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "nocworx.nexcess.net",
+    "reference": "liquid-web-11",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "order.nexcess.net",
+    "reference": "liquid-web-12",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "portal.nexcess.net",
+    "reference": "liquid-web-13",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "futurehosting.com",
+    "reference": "liquid-web-14",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "my.futurehosting.com",
+    "reference": "liquid-web-15",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "WILDCARD",
+    "asset_identifier": "*.ithemes.liquidweb.com",
+    "reference": "liquid-web-16",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "theeventscalendar.com",
+    "reference": "liquid-web-17",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "promoter.theeventscalendar.com",
+    "reference": "liquid-web-18",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "givewp.com",
+    "reference": "liquid-web-19",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "wpbusinessreviews.com",
+    "reference": "liquid-web-20",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "stellarwp.com",
+    "reference": "liquid-web-21",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "iconicwp.com",
+    "reference": "liquid-web-22",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "demos.iconicwp.com",
+    "reference": "liquid-web-23",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "orderable.com",
+    "reference": "liquid-web-24",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "my.orderable.com",
+    "reference": "liquid-web-25",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "fluxcheckout.com",
+    "reference": "liquid-web-26",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "learndash.com",
+    "reference": "liquid-web-27",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "support.learndash.com",
+    "reference": "liquid-web-28",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Automated scanning only. Automated scanners are permitted, but scanner-generated reports alone are not accepted; manually review and validate any candidate without automated active validation. No denial-of-service, rate-limit, brute-force, social-engineering, account-compromise, mass-account/service-creation, data-exfiltration, or unlisted-host testing. Keep testing non-disruptive.",
+    "max_severity": "unknown"
+  }
+]

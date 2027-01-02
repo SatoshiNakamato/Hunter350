@@ -9,6 +9,47 @@ from hunter350.policy import (
 
 
 class ScannerOnlyPolicyTests(unittest.TestCase):
+    def test_liquid_web_published_scanner_permission_is_recognized_as_scanner_only(self):
+        policy = (
+            "Automated scanning tools such as Burp, Zap, Nessus, OpenVAS etc. "
+            "are allowed. However, we do not accept reports generated from "
+            "scanning tools. Please also be mindful of denial of service."
+        )
+        self.assertEqual(
+            automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED",
+        )
+        from unittest.mock import patch
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+
+    def test_liquid_web_library_snapshot_is_scanner_only(self):
+        # Load the actual committed entry (not inline wording): published
+        # scanner permission is recognized, while browser automation,
+        # automated active validation, and account creation stay blocked.
+        from hunter350.program_library import load_program
+
+        program = load_program("liquid-web")
+        policy = program["policy"]
+        self.assertEqual(
+            automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED",
+        )
+        from unittest.mock import patch
+        instruction = program["_scope"][0]["attributes"]["instruction"]
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+            self.assertFalse(activity_policy_allows(policy, activity="account_creation"))
+            self.assertFalse(activity_policy_allows(policy, activity="account_creation_single"))
+            self.assertTrue(activity_policy_allows(
+                policy, instruction, activity="scanner"))
+            self.assertFalse(activity_policy_allows(
+                policy, instruction, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(
+                policy, instruction, activity="active_validation"))
+
     def test_policy_parser_catches_common_prohibition_phrasings(self):
         for policy in (
             "No automated scanners.",

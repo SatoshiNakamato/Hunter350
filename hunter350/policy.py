@@ -37,6 +37,7 @@ EXPLICIT_PERMISSION = (
 SCANNING_PERMISSION = (
     r"\bautomated scanning only\b",
     r"automated scanning (?:is )?(?:permitted|allowed)",
+    r"automated scanning tools? .{0,120}\b(?:are )?(?:permitted|allowed)",
     r"(?:permitted|allowed) to use automated scanning",
     r"automated scanners? (?:are )?(?:permitted|allowed)",
 )

@@ -118,19 +118,50 @@ class AccountAccessTests(unittest.TestCase):
             "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
         )
 
-    def test_hcaptcha_policy_snapshot_blocks_two_account_provisioning(self):
-        policy_path = Path(__file__).resolve().parents[1] / "programs" / "hcaptcha" / "policy.md"
+    def test_liquid_web_policy_snapshot_keeps_account_creation_closed(self):
+        # Liquid Web's published wording ("Do not mass create accounts or
+        # services.") prohibits mass creation but does not explicitly
+        # authorize ordinary account registration. The gate must stay
+        # fail-closed (UNCLEAR / limit 0) without misclassifying the
+        # wording as a blanket prohibition on every single account.
+        policy_path = Path(__file__).resolve().parents[1] / "programs" / "liquid-web" / "policy.md"
         policy_text = policy_path.read_text(encoding="utf-8")
+        self.assertIn("Do not mass create accounts or services.", policy_text)
         self.assertEqual(
             account_access.signup_permission_status(policy_text),
             "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
         )
         self.assertEqual(
             account_access.signup_permission_status(policy_text, requires_multiple_accounts=True),
-            "ACCOUNT_CREATION_PROHIBITED",
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
         )
+        self.assertEqual(account_access.account_creation_limit(policy_text), 0)
         self.assertFalse(policy.activity_policy_allows(
             policy_text, activity="account_creation",
+        ))
+        self.assertFalse(policy.activity_policy_allows(
+            policy_text, activity="account_creation_single",
+        ))
+        # The exact phrase alone grants nothing...
+        exact = "Do not mass create accounts or services."
+        self.assertEqual(
+            account_access.signup_permission_status(exact),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+        )
+        self.assertEqual(account_access.account_creation_limit(exact), 0)
+        # ...but it is not a blanket single-account prohibition: an
+        # explicit single-account permission elsewhere still permits one,
+        # while multi-account creation remains unpermitted.
+        explicit_single = (
+            "Account registration is allowed. "
+            "Do not mass create accounts or services."
+        )
+        self.assertEqual(account_access.account_creation_limit(explicit_single), 1)
+        self.assertTrue(policy.activity_policy_allows(
+            explicit_single, activity="account_creation_single",
+        ))
+        self.assertFalse(policy.activity_policy_allows(
+            explicit_single, activity="account_creation",
         ))
 
     def test_explicit_account_creation_prohibition_blocks_registration(self):
