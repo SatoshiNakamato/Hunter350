@@ -5,7 +5,7 @@ This module ranks research work; it never authorizes or performs a network reque
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -51,10 +51,58 @@ def sanitize_validation_feedback(results: list[dict] | None, limit: int = 60) ->
     return rows
 
 
-def rank_due_programs(programs: list[dict], memory_state: dict) -> list[dict]:
-    """Fair queue: never-researched first, then oldest checkpoint; bounty size is ignored."""
+RECENT_SCOPE_CHANGE_DAYS = 30
+
+
+def _parse_stamps(value) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _recent_scope_change(handle: str, memory_state: dict, current: datetime) -> bool:
+    """Official scope/policy changed within the last 30 days (fail-closed).
+
+    Signals come only from Hunter350's own daily re-fetch diffs of the
+    official program scope/policy (``scope_watch_events``); third-party
+    tracker data is never consulted, and unparseable or future
+    timestamps never count as recent. This orders research only: it can
+    never override eligibility, authorization, or exclusions, which are
+    rechecked from the freshly fetched official scope/policy before any
+    request.
+    """
+    events_by_handle = (memory_state or {}).get("scope_watch_events", {})
+    events = events_by_handle.get(handle) if isinstance(events_by_handle, dict) else None
+    if not isinstance(events, list):
+        return False
+    horizon = timedelta(days=RECENT_SCOPE_CHANGE_DAYS)
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        stamp = _parse_stamps(event.get("at") or event.get("updated_at"))
+        if stamp is not None and current - stamp >= timedelta(0) and current - stamp <= horizon:
+            return True
+    return False
+
+
+def rank_due_programs(programs: list[dict], memory_state: dict, *, now=None) -> list[dict]:
+    """Fair queue: recent official changes first, then never-researched,
+    then oldest checkpoint; bounty size and tracker data are ignored.
+
+    The rotating due-program cursor still guarantees every due program a
+    turn; the recent-change tier only decides where each pass starts, so
+    newly exposed surface is hunted sooner without starving the queue.
+    """
     known = (memory_state or {}).get("programs", {})
     known = known if isinstance(known, dict) else {}
+    current = _parse_stamps(now) or datetime.now(UTC)
 
     def key(program: dict):
         handle = str(program.get("handle") or "")
@@ -66,7 +114,8 @@ def rank_due_programs(programs: list[dict], memory_state: dict) -> list[dict]:
             failures = max(0, int(previous.get("failure_attempts", 0) or 0))
         except (TypeError, ValueError):
             failures = 0
-        return (bool(attempted), attempted, failures, handle.casefold())
+        recent = 0 if _recent_scope_change(handle, memory_state, current) else 1
+        return (recent, bool(attempted), attempted, failures, handle.casefold())
 
     return sorted((row for row in programs if isinstance(row, dict)), key=key)
 

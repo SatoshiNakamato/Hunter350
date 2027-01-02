@@ -12,6 +12,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -111,6 +112,134 @@ def _safe_artifact(root: Path, value: str | Path) -> tuple[Path, str]:
     if resolved == root:
         raise ProvenanceError("Evidence path must identify a file.")
     return resolved, relative.as_posix()
+
+_JS_MAX_SAFE_INTEGER = 9_007_199_254_740_991
+_MAX_RAW_PRESERVE_BYTES = 4 * 1024 * 1024
+_MAX_NUMERIC_EXCURSIONS = 100
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def capture_source_version(path: str | Path) -> dict:
+    """Record the exact tested source state of an open-source target tree.
+
+    Runs ``git rev-parse HEAD`` and ``git status --porcelain`` (argv form,
+    no shell) inside ``path`` and returns a bounded, secret-free record:
+    the full commit SHA, the dirty-entry count, and a tested-version label
+    derived from that SHA. A moving branch is never described as simply
+    the "latest version". This helper never raises: any failure returns
+    ``{"available": False, ...}`` with a bounded reason category, so
+    evidence collection can degrade explicitly instead of silently.
+    """
+    record = {
+        "available": False,
+        "commit_sha": None,
+        "dirty_entry_count": None,
+        "worktree_clean": None,
+        "tested_version_label": "unavailable",
+        "reason": "",
+    }
+    try:
+        root = Path(path)
+        if not root.is_dir():
+            record["reason"] = "not_a_directory"
+            return record
+        rev = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root,
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        sha = (rev.stdout or "").strip().lower()
+        if rev.returncode != 0 or not _COMMIT_SHA_RE.fullmatch(sha):
+            record["reason"] = "not_a_repository"
+            return record
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=root,
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if status.returncode != 0:
+            record["reason"] = "status_unavailable"
+            return record
+        dirty = sum(1 for line in (status.stdout or "").splitlines() if line.strip())
+        record.update({
+            "available": True,
+            "commit_sha": sha,
+            "dirty_entry_count": dirty,
+            "worktree_clean": dirty == 0,
+            "tested_version_label": sha[:12] + ("+dirty" if dirty else ""),
+            "reason": "",
+        })
+        return record
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        record["reason"] = type(exc).__name__[:60]
+        return record
+
+
+def _collect_large_numeric_ids(value, found: list, depth: int = 0) -> None:
+    if depth > 50 or len(found) >= _MAX_NUMERIC_EXCURSIONS:
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _collect_large_numeric_ids(item, found, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_large_numeric_ids(item, found, depth + 1)
+    elif isinstance(value, str):
+        # parse_int=str / parse_float=str keep the exact source token.
+        try:
+            numeric = int(value)
+        except ValueError:
+            try:
+                as_float = float(value)
+            except ValueError:
+                return
+            if not as_float.is_integer():
+                return
+            numeric = int(as_float)
+        if abs(numeric) > _JS_MAX_SAFE_INTEGER:
+            found.append({
+                "raw": value[:80],
+                # What a float64 consumer (JavaScript Number) would show:
+                # the original identifier is NOT recoverable from this.
+                "js_rounded": str(int(float(value))),
+            })
+
+
+def preserve_raw_response(raw: bytes | str) -> dict:
+    """Bind evidence to the exact response bytes before any parsing.
+
+    Returns the SHA-256 and byte length of the original payload exactly as
+    received, plus any JSON numeric identifiers whose magnitude exceeds
+    the JavaScript safe-integer range (2**53 - 1) preserved as their exact
+    source tokens. JavaScript ``Number`` parsing rounds such identifiers
+    (9007199254740993 becomes 9007199254740992), so a rounded display value
+    must never be treated as proof of the original server-side identifier;
+    the ``raw`` token here is the exact representation. Non-JSON payloads
+    still get an exact-bytes digest with an empty identifier list. Input
+    larger than the bound fails closed with ``ProvenanceError``.
+    """
+    payload = raw if isinstance(raw, bytes) else str(raw or "").encode("utf-8")
+    if len(payload) > _MAX_RAW_PRESERVE_BYTES:
+        raise ProvenanceError("Raw response exceeds the preservation bound.")
+    found: list = []
+    try:
+        parsed = json.loads(
+            payload.decode("utf-8", errors="strict"),
+            parse_int=str, parse_float=str,
+        )
+    except (UnicodeDecodeError, ValueError):
+        parsed = None
+    if parsed is not None:
+        _collect_large_numeric_ids(parsed, found)
+    return {
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "byte_length": len(payload),
+        "exact_numeric_ids": found,
+        "note": (
+            "Digest covers the exact bytes as received, before parsing or "
+            "transformation; exact_numeric_ids preserves source tokens that "
+            "float64/JavaScript Number parsing would round."
+        ),
+    }
+
 
 def record_evidence_event(
     evidence_root: str | Path,
