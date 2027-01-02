@@ -269,10 +269,53 @@ def _validate_generated_test(source: str) -> None:
                 raise EngineeringError("Generated tests cannot execute operating-system commands.")
 
 
-def _allowed_path(name: str) -> Path:
-    if not isinstance(name, str) or not name or "\\" in name:
+def _canonical_relative_path(value: object) -> str:
+    """Return the canonical POSIX form of a repository-relative path.
+
+    This is the single path-spelling normalizer for security-sensitive
+    comparisons.  Absolute/drive paths, backslashes, control characters,
+    empty values, and traversal segments fail closed.  Repeated separators
+    and dot segments are normalized here; proposed paths are additionally
+    rejected by ``_allowed_path`` when their raw spelling is not canonical.
+    """
+
+    if (
+        not isinstance(value, str)
+        or not value
+        or "\\" in value
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
         raise EngineeringError("Invalid proposed path.")
-    path = Path(name)
+    if value.strip() != value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise EngineeringError("Invalid proposed path.")
+    if ".." in value.split("/"):
+        raise EngineeringError("Path traversal is forbidden.")
+    canonical = Path(value).as_posix()
+    if (
+        not canonical
+        or canonical == "."
+        or canonical.startswith("/")
+        or ".." in canonical.split("/")
+    ):
+        raise EngineeringError("Path traversal is forbidden.")
+    return canonical
+
+
+def _canonical_path_set(values) -> set[str]:
+    canonical: set[str] = set()
+    for value in values or []:
+        try:
+            canonical.add(_canonical_relative_path(value))
+        except EngineeringError:
+            continue
+    return canonical
+
+
+def _allowed_path(name: str) -> Path:
+    canonical = _canonical_relative_path(name)
+    if name != canonical:
+        raise EngineeringError(f"Non-canonical proposed path: {name!r}.")
+    path = Path(canonical)
     if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         raise EngineeringError("Path traversal is forbidden.")
     parts = path.parts
@@ -416,9 +459,9 @@ def _open_pull_requests(path: str | Path | None = None) -> list[dict]:
         files: list[str] = []
         for file_value in item.get("files") or []:
             if isinstance(file_value, dict) and isinstance(file_value.get("path"), str):
-                files.append(file_value["path"])
+                files.append(_canonical_relative_path(file_value["path"]))
             elif isinstance(file_value, str):
-                files.append(file_value)
+                files.append(_canonical_relative_path(file_value))
         pull_requests.append(
             {
                 "number": item.get("number"),
@@ -467,11 +510,11 @@ def _path_tokens(text: str) -> set[str]:
 
 def _matching_open_prs(text: str, open_prs: list[dict]) -> list[dict]:
     task_ids = _register_ids_in(text)
-    task_paths = _path_tokens(text)
+    task_paths = _canonical_path_set(_path_tokens(text))
     matches: list[dict] = []
     for pull_request in open_prs:
         pr_ids = _register_ids_in(_pr_search_text(pull_request))
-        pr_paths = set(pull_request.get("files", []))
+        pr_paths = _canonical_path_set(pull_request.get("files", []))
         if (task_ids and task_ids.intersection(pr_ids)) or (
             task_paths and task_paths.intersection(pr_paths)
         ):
@@ -480,9 +523,9 @@ def _matching_open_prs(text: str, open_prs: list[dict]) -> list[dict]:
 
 
 def _validate_no_open_pr_file_overlap(paths: list[str], open_prs: list[dict]) -> None:
-    path_set = {str(path) for path in paths if isinstance(path, str)}
+    path_set = _canonical_path_set(paths)
     for pull_request in open_prs:
-        overlap = sorted(path_set.intersection(pull_request.get("files", [])))
+        overlap = sorted(path_set.intersection(_canonical_path_set(pull_request.get("files", []))))
         if overlap:
             raise EngineeringError(
                 f"Proposed file(s) {overlap} overlap open PR #{pull_request.get('number')}; "
@@ -967,12 +1010,18 @@ def propose() -> int:
         if not isinstance(files, list) or len(files) > MAX_FILES:
             raise EngineeringError("Proposal has invalid file list or exceeds eight files.")
         summary = re.sub(r"[\r\n\x00-\x1f]+", " ", str(proposal.get("summary") or "Engineering proposal"))[:240]
-        proposed_names = [item.get("path") for item in files if isinstance(item, dict)]
+        proposed_names = [
+            _canonical_relative_path(item.get("path"))
+            for item in files
+            if isinstance(item, dict)
+        ]
+        if len(set(proposed_names)) != len(proposed_names):
+            raise EngineeringError("Duplicate proposed path.")
         _validate_no_open_pr_file_overlap(proposed_names, _open_pull_requests())
         for item in files:
             if (
                 isinstance(item, dict)
-                and item.get("path") == "docs/roadmap.md"
+                and _canonical_relative_path(item.get("path")) == "docs/roadmap.md"
                 and isinstance(item.get("content"), str)
             ):
                 roadmap_path = _allowed_path("docs/roadmap.md")
@@ -983,11 +1032,11 @@ def propose() -> int:
         for item in files:
             if not isinstance(item, dict):
                 raise EngineeringError("Invalid proposed file entry.")
-            name = item.get("path")
+            target = _allowed_path(item.get("path"))
+            name = _canonical_relative_path(item.get("path"))
             if name in seen:
                 raise EngineeringError("Duplicate proposed path.")
             seen.add(name)
-            target = _allowed_path(name)
             if name.startswith("tests/") and target.exists():
                 raise EngineeringError("The agent may create new tests but cannot rewrite existing tests.")
             if name.startswith("research/") and target.exists():

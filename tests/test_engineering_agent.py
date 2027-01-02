@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -188,7 +189,7 @@ class EngineeringAgentTests(unittest.TestCase):
 
     def _write_open_prs(self, root: Path, pull_requests: list[dict]) -> str:
         path = root / "open-prs.json"
-        path.write_text(__import__("json").dumps(pull_requests), encoding="utf-8")
+        path.write_text(json.dumps(pull_requests), encoding="utf-8")
         return str(path)
 
     def test_blank_task_rejected_while_critical_register_blocker_open(self):
@@ -378,6 +379,107 @@ Unknowns: exact revision and boot_id were not captured."""
         for label, proposed in changes.items():
             with self.subTest(label=label), self.assertRaises(agent.EngineeringError):
                 agent._validate_register_update(current, proposed)
+
+    def _current_register_text(self) -> str:
+        return """# Roadmap
+
+## Problem register
+
+### PRB-001 — Publication gate
+
+- Blocker: critical (publication-safety/backup-integrity)
+- Closure states: `CODE-COMPLETE` yes; `DEPLOYED-VERIFIED` no;
+  `OPERATIONALLY-CLOSED` no.
+- Field verification: `REQUIRED`.
+- Observed facts: expired writer gate at generation 12458.
+"""
+
+    def _run_propose_with_files(self, root: Path, files: list[dict], open_prs=None):
+        metadata_path = root / "metadata.json"
+        env = {}
+        if open_prs is not None:
+            env["HUNTER350_OPEN_PRS_PATH"] = self._write_open_prs(root, open_prs)
+        proposal = {
+            "summary": "canonical path guard test",
+            "files": files,
+            "tests_to_run": [],
+            "risks": [],
+            "expected_behavior": "",
+        }
+        with patch.object(agent, "ROOT", root), patch.object(agent, "METADATA", metadata_path), patch.object(agent, "_task", return_value="task"), patch.object(agent, "_repository_context", return_value="context"), patch("hunter350.public_research.search_public_research", return_value=[]), patch.object(agent, "_propose_provider_call", return_value=(proposal, "test")), patch.dict(os.environ, env, clear=True):
+            result = agent.propose()
+        return result, json.loads(metadata_path.read_text(encoding="utf-8"))
+
+    def test_canonical_paths_reject_equivalent_and_invalid_spellings(self):
+        self.assertEqual(agent._canonical_relative_path("docs//roadmap.md"), "docs/roadmap.md")
+        self.assertEqual(agent._allowed_path("docs/roadmap.md").name, "roadmap.md")
+        equivalent = [
+            "docs//roadmap.md",
+            "./docs/roadmap.md",
+            "docs/./roadmap.md",
+            "docs/roadmap.md/",
+            "hunter350//lead_research.py",
+        ]
+        for path in equivalent:
+            with self.subTest(path=path), self.assertRaises(agent.EngineeringError):
+                agent._allowed_path(path)
+        invalid = [
+            "/docs/roadmap.md",
+            "docs/../docs/roadmap.md",
+            "../outside.md",
+            "C:/docs/roadmap.md",
+            "docs" + chr(92) + "roadmap.md",
+        ]
+        for path in invalid:
+            with self.subTest(path=path), self.assertRaises(agent.EngineeringError):
+                agent._allowed_path(path)
+            with self.subTest(path=path, canonical=True), self.assertRaises(agent.EngineeringError):
+                agent._canonical_relative_path(path)
+
+    def test_equivalent_spellings_do_not_bypass_open_pr_overlap(self):
+        pull_requests = [
+            {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": ["docs/roadmap.md"]}
+        ]
+        with self.assertRaisesRegex(agent.EngineeringError, "overlap open PR #9"):
+            agent._validate_no_open_pr_file_overlap(["docs//roadmap.md"], pull_requests)
+        matches = agent._matching_open_prs("Edit docs//roadmap.md", pull_requests)
+        self.assertEqual([item["number"] for item in matches], [9])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = self._write_open_prs(root, [
+                {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": ["docs//roadmap.md"]}
+            ])
+            loaded = agent._open_pull_requests(path)
+        self.assertEqual(loaded[0]["files"], ["docs/roadmap.md"])
+
+    def test_proposal_validation_enforces_canonical_path_guards(self):
+        current = self._current_register_text()
+        unauthorized = current.replace("`DEPLOYED-VERIFIED` no", "`DEPLOYED-VERIFIED` yes")
+        evidence_only = current + "- Evidence: operator supplied a bounded diagnostic line.\n"
+        open_prs = [
+            {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": ["docs/roadmap.md"]}
+        ]
+        cases = [
+            ("register guard", [{"path": "docs//roadmap.md", "content": unauthorized}], None),
+            ("open-PR overlap", [{"path": "docs//roadmap.md", "content": evidence_only}], open_prs),
+            (
+                "duplicate equivalent path",
+                [
+                    {"path": "docs/roadmap.md", "content": evidence_only},
+                    {"path": "docs//roadmap.md", "content": evidence_only},
+                ],
+                None,
+            ),
+        ]
+        for label, files, prs in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._write_fixture_register(root, current)
+                result, metadata = self._run_propose_with_files(root, files, prs)
+                roadmap = (root / "docs" / "roadmap.md").read_text(encoding="utf-8")
+                self.assertEqual(result, 0)
+                self.assertEqual(metadata["changes"], [])
+                self.assertEqual(roadmap, current)
 
     def test_provider_defaults_to_freepi_deepseek_model(self):
         with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True), patch("hunter350.ai_analysis._configured_ai_providers",
