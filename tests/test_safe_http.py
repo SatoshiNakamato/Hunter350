@@ -804,6 +804,39 @@ class HttpDiagnosticAggregationTests(unittest.TestCase):
         self.assertNotIn("method", summaries[0])
         self.assertNotIn("CUSTOM-", rendered)
 
+    def test_method_lookup_explosion_never_masks_transport_error(self):
+        # A get_method whose ATTRIBUTE LOOKUP raises (property) must
+        # be contained exactly like a raising call: extraction maps
+        # to __other__, and the original transport exception reaches
+        # the caller unchanged (never replaced by the lookup error).
+        from urllib.error import HTTPError
+
+        from hunter350.safe_http import (
+            OpenerDirector, _DiagnosticOpenerDirector, _request_method_label,
+        )
+
+        class ExplodingLookup:
+            @property
+            def get_method(self):
+                raise RuntimeError("lookup boom")
+
+        self.assertEqual(_request_method_label(ExplodingLookup()), "__other__")
+        # Director level: stub only the transport boundary so
+        # super().open raises before urllib inspects the request;
+        # diagnostic extraction must not mask the original error.
+        opener = _DiagnosticOpenerDirector()
+        original = HTTPError(
+            "https://late.example.com/x", 404, "Not Found", {}, None)
+        with patch.object(OpenerDirector, "open", side_effect=original):
+            with self.assertRaises(HTTPError) as caught:
+                opener.open(ExplodingLookup())
+        self.assertIs(caught.exception, original)
+        failure = URLError(socket.gaierror(socket.EAI_NONAME, "x.example"))
+        with patch.object(OpenerDirector, "open", side_effect=failure):
+            with self.assertRaises(URLError) as caught:
+                opener.open(ExplodingLookup())
+        self.assertIs(caught.exception, failure)
+
 
 if __name__ == "__main__":
     unittest.main()

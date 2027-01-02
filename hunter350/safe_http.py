@@ -436,12 +436,12 @@ def _request_method_label(fullurl: object) -> str:
     it exposes get_method() (urllib Request, as production callers
     pass); other representations have no safely readable method and
     map to "__other__". Extraction must never break transport."""
-    get_method = getattr(fullurl, "get_method", None)
-    if callable(get_method):
-        try:
+    try:
+        get_method = getattr(fullurl, "get_method", None)
+        if callable(get_method):
             return _diag_method_key(get_method())
-        except Exception:  # noqa: BLE001 - diagnostics must never break transport
-            return _DIAG_OTHER_LABEL
+    except Exception:  # noqa: BLE001 - diagnostics must never mask transport failure
+        pass
     return _DIAG_OTHER_LABEL
 
 
