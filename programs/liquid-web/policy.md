@@ -1,147 +1,45 @@
-# Liquid Web bug bounty program
+# Liquid Web bug bounty policy — runtime authorization summary
 
-Source: https://www.liquidweb.com/policies/bug-bounty-program/
-Policy revision stated by Liquid Web: September 2026
-Checked against the official policy on 2027-01-02.
+- Official source: https://www.liquidweb.com/policies/bug-bounty-program/
+- Policy revision shown by Liquid Web: September 2026.
+- Last checked against the official page: 2027-01-02.
+- This file is a concise runtime summary, not a substitute for the full live policy. Re-check the official source before each engagement and whenever the program changes.
 
-## I. In scope
+## Program and reward model
 
-Liquid Web continuously seeks to protect its hosting environment and offer the best service to its customers. We offer a bounty for reporting security vulnerabilities that substantially impact the integrity and confidentiality of user data in our hosting environment. We also encourage researchers to submit reports not explicitly outlined in out of scope environments below. Liquid Web, in its sole discretion, shall determine its eligibility, severity, and amount of the reward.
+Liquid Web offers discretionary bounties for qualifying vulnerabilities that substantially affect the integrity or confidentiality of user data in its hosting environment. Liquid Web determines eligibility, severity, and payout at its discretion.
 
-Currently the following environments are considered in-scope. Any subdomain not specified below is strictly prohibited, but we retain discretion to adjust this list. A domain listed without a subdomain refers to the naked domain only, and not its subdomains, unless otherwise specified.
+**Published reward schedule:** none. The official policy lists no severity tiers, minimum, maximum, or dollar amounts. Hunter350 must not infer or promise a payout.
 
-### 1. Liquid Web
+## Scope boundaries
 
-- liquidweb.com
-- www.liquidweb.com
-- api.liquidweb.com
-- cart.liquidweb.com
-- manage.liquidweb.com
-- login.liquidweb.com
-- ns.liquidweb.com
-- ns1.liquidweb.com
-- Applications hosted on Liquid Web’s GitHub
-- Liquid Web email servers
-- Liquid Web’s Managed WordPress environment
+The official policy enumerates exact domains and subdomains and says any subdomain not explicitly listed is prohibited. A domain listed without a subdomain means the apex only. The network scope in the adjacent `scope.json` is restricted to the exact hostnames and the one explicitly published wildcard copied from that list.
 
-### 2. Nexcess
+The official policy also includes product/service categories that are not necessarily DNS hosts: Liquid Web and Nexcess GitHub-hosted applications, email servers, managed WordPress environments, Nexcess Cloud Managed Environment, Nodeworx/siteworx, named WordPress plugins/themes, and product ecosystems. Hunter350 does not invent hostnames for these categories. They are documented by the official policy but are not network-scanner targets in this program entry until exact assets and a supported adapter are verified.
 
-- nexcess.net
-- nexcess.com
-- nocworx.nexcess.net
-- order.nexcess.net
-- portal.nexcess.net
-- Nexcess Cloud Managed Environment
-- Applications hosted on Nexcess’ GitHub
-- Nodeworx and siteworx
+## Scanner permission and activity boundary
 
-### 3. Future Hosting
+Published policy extract (13 words): “Automated scanning tools such as Burp, Zap, Nessus, OpenVAS etc. are allowed.”
 
-- futurehosting.com
-- my.futurehosting.com
+The policy also says scanner-generated reports are not accepted and warns researchers to avoid denial of service. This is scanner permission, not blanket permission for browser automation, automated active validation, exploitation, account creation, or intrusive testing. Hunter350 may run scanner activity only on the explicitly enumerated network scope. Browser automation and automated active proof validation remain blocked unless Liquid Web publishes broader permission.
 
-### 4. iThemes
+A scanner result is only a lead. A researcher must manually review and validate any candidate, establish real impact, and prepare reproducible textual evidence. No external report or email may be submitted automatically.
 
-- *.ithemes.liquidweb.com
-- WordPress plugins and themes including and not limited to:
-  - iThemes Security Pro
-  - BackupBuddy
-  - Kadence WP
-  - Restrict Content Pro
-  - iThemes Sync
+## Prohibited activity and exclusions
 
-### 5. The Events Calendar
+The official policy excludes or restricts, among other things:
 
-- theeventscalendar.com
-- promoter.theeventscalendar.com
-- Applications hosted on the-events-calendar’s GitHub
-- All WordPress plugins
+- Third-party services/software outside Liquid Web's control (examples include Salesforce, Discourse, Happyfox, and WordPress core), except where Liquid Web's own implementation causes sensitive leakage or account takeover.
+- Recent high-severity CVEs from the preceding six months; zero-days unless in Liquid Web-branded products.
+- Configuration/best-practice observations without exploit impact; basic information disclosure; callback-only DNS/HTTP proofs; low-impact cookie/CSRF/clickjacking issues; cross-domain leakage; low-impact open redirects; password-reset/password-complexity policy issues; theoretical or self-XSS without exploit evidence; physical-access exploits; demo/testing sites.
+- Denial of service, rate-limit testing, brute force, physical attacks, social engineering, compromising other users' or staff accounts, data exfiltration, mass account/service creation, and any testing of unlisted hosts.
 
-### 6. GiveWP
+Do not leave systems unusable. Testing must not affect service availability, violate terms, or disrupt or compromise data that is not yours. Maintain confidentiality until the issue is confirmed and fixed; the policy requires the researcher to be the first to disclose. Reports are sent by the researcher to the contact address on the official policy page, one vulnerability per report, with impact and step-by-step textual reproduction instructions. Hunter350 does not send reports.
 
-- givewp.com
-- wpbusinessreviews.com
-- All WordPress plugins
+## Eligibility
 
-### 7. StellarWP products and environments including but not limited to
+The policy excludes people resident in or submitting from countries subject to specified US, EU, UK, Canadian, or Australian sanctions/export controls/trade restrictions, as well as Liquid Web employees and their immediate family. It is void where prohibited and subject to applicable law. Eligibility must be checked by the researcher; this program entry does not make a legal eligibility determination.
 
-- stellarwp.com
-- Iconicwp.com
-- demos.iconicwp.com
-- orderable.com
-- my.orderable.com
-- fluxcheckout.com
-- learndash.com
-- support.learndash.com
+## Runtime scope mapping
 
-## II. Out of scope
-
-The following items will not be eligible for bounty unless our implementation has resulted in data leakage or account takeover. Generally anything out of Liquid Web’s control is out of scope, such as our Jira instance hosted on atlassian.net, but we will accept reports regarding our settings that resulted in leakage of sensitive information. Contact Liquid Web if unsure whether an environment is eligible. This list may be updated; review it before engagements.
-
-- Third-party software such as Salesforce, Discourse, Happyfox, or WordPress core.
-- High severity CVEs within the last 6 months.
-- 0day exploits unless the product is made by Liquid Web brands.
-- Configuration and best practices such as SPF/DMARC, missing security headers including CSP, or insecure SSL/TLS ciphers that do not lead to an exploit.
-- Information disclosure such as software version, file path, email or IP addresses.
-- PoC that solely rely on DNS lookup or HTTP request from tools such as Burp Collaborator or webhook.site.
-- Lack of Secure/HTTPOnly flags and CSRF tokens on non-sensitive pages (anonymous form or logout page).
-- Clickjacking that does not exist in Liquid Web’s in-scope pages.
-- Cross-domain leakage.
-- Open redirects, unless the impact is high.
-- Email and account policies such as reset method and password complexity.
-- Theoretical XSS or Self-XSS attacks without evidence of exploitability, such as input being reflected in response.
-- Exploits that require physical access to victim’s device.
-- Demo and testing sites.
-
-### Strictly prohibited
-
-- Do not leave any system in an unusable state. Simply leaving a text file to demonstrate access is sufficient.
-- Do not test any domain or subdomains not listed above unless authorized.
-- Do not perform denial-of-service attacks, including testing of rate limits and brute force.
-- Do not perform physical attacks against offices and data centers.
-- Do not perform social engineering of the service desk, employees or contractors.
-- Do not compromise users’ or employee accounts, including interacting with accounts you do not own.
-- Do not exfiltrate any data.
-- Do not mass-create accounts or services.
-
-### Automated scanning
-
-Automated scanning tools such as Burp, ZAP, Nessus, OpenVAS etc. are allowed. However, reports generated from scanning tools are not accepted. Be mindful of denial of service when using those tools.
-
-## III. Submitting reports
-
-To submit a bug bounty report, review the program information carefully and send the report to the email address listed on the official policy page. Only one vulnerability per submission. By submitting a report, you represent and warrant that the submission is original and you have the right to its content. Redact private and identifiable information such as credit card numbers, passwords, addresses, etc.
-
-Include:
-
-- The type of security vulnerability in the subject.
-- The in-scope environment containing the vulnerability.
-- The impact of the vulnerability.
-- Step-by-step textual reproduction instructions. Video-only submissions will not be considered.
-- Mitigation, if available.
-
-Liquid Web says it will contact the researcher to confirm receipt and asks researchers to follow up if no response arrives within 72 hours. Once confirmed, a bug bounty ID will be provided.
-
-Keep issues confidential during investigation. Do not publicly discuss, imply, or hint at the issue before confirmation and remediation. Failure to maintain confidentiality disqualifies the researcher from rewards and future submissions. The researcher must be the first to disclose the issue. Publication is permitted after confirmation and implementation of a fix, with Liquid Web information redacted.
-
-## IV. Legal
-
-Testing must not affect service availability, violate Liquid Web’s terms of service, or disrupt or compromise data that is not yours.
-
-To be eligible, a researcher must not:
-- Be resident in or submit from a country against which the United States, European Union, United Kingdom, Canada, or Australia has issued sanctions, export controls, or other trade restrictions (the policy lists Cuba, Iran, North Korea, Sudan, and Syria as examples).
-- Be an individual or affiliated with an entity subject to trade restrictions.
-- Be employed by Liquid Web.
-- Be an immediate family member of a Liquid Web employee.
-
-The program is void where prohibited by law and subject to applicable laws and regulations. Liquid Web reserves the right to modify or cancel the program at any time.
-
-## V. Rewards
-
-Liquid Web states that it offers bounties for qualifying vulnerabilities and that it alone determines eligibility, severity, and reward amount. The official policy publishes no reward tiers, minimum, maximum, or severity-to-dollar schedule. Do not assume a payout amount.
-
-## VI. Hunter350 scope mapping and runtime limits
-
-The adjacent `scope.json` contains only the explicit DNS names and wildcard hostname published in the policy. It does not invent hosts for product names, managed environments, email servers, or GitHub-hosted applications. Those product/source-code categories remain documented here but are not network-scanner targets until their exact assets and a supported adapter are verified.
-
-The official policy expressly permits automated scanners, but does not expressly grant browser automation or automated active validation. Hunter350 must therefore treat this as scanner permission only: automated scanner activity may run on the enumerated network scope; browser automation and automated active proof validation remain blocked. Scanner output is a lead, not a reportable finding; a researcher must manually assess and validate impact. No external report or email may be submitted automatically.
+Only the explicit network assets in `scope.json` are eligible for Hunter350 network scanning. Wildcards are not expanded or guessed. Product names, GitHub-hosted applications, email infrastructure, and managed environments are not translated into guessed network targets. If the official policy changes, disable this program until policy and scope are reviewed together.
