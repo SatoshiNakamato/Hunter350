@@ -435,6 +435,16 @@ Unknowns: exact revision and boot_id were not captured."""
                 agent._allowed_path(path)
             with self.subTest(path=path, canonical=True), self.assertRaises(agent.EngineeringError):
                 agent._canonical_relative_path(path)
+        self.assertEqual(agent._canonical_path_set(["docs//roadmap.md"]), {"docs/roadmap.md"})
+        for values in (
+            ["/docs/roadmap.md"],
+            ["docs/../docs/roadmap.md"],
+            [123],
+            "docs/roadmap.md",
+            None,
+        ):
+            with self.subTest(values=values), self.assertRaises(agent.EngineeringError):
+                agent._canonical_path_set(values)
 
     def test_equivalent_spellings_do_not_bypass_open_pr_overlap(self):
         pull_requests = [
@@ -451,6 +461,26 @@ Unknowns: exact revision and boot_id were not captured."""
             ])
             loaded = agent._open_pull_requests(path)
         self.assertEqual(loaded[0]["files"], ["docs/roadmap.md"])
+        with self.assertRaises(agent.EngineeringError):
+            agent._validate_no_open_pr_file_overlap(["docs/../docs/roadmap.md"], pull_requests)
+        with self.assertRaises(agent.EngineeringError):
+            agent._matching_open_prs("Edit docs/../docs/roadmap.md", pull_requests)
+        malformed_files = [
+            [123],
+            [None],
+            [{"path": 123}],
+            [{}],
+            "docs/roadmap.md",
+            {"path": "docs/roadmap.md"},
+        ]
+        for files in malformed_files:
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = self._write_open_prs(root, [
+                    {"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": files}
+                ])
+                with self.assertRaises(agent.EngineeringError):
+                    agent._open_pull_requests(path)
 
     def test_proposal_validation_enforces_canonical_path_guards(self):
         current = self._current_register_text()
@@ -469,6 +499,16 @@ Unknowns: exact revision and boot_id were not captured."""
                     {"path": "docs//roadmap.md", "content": evidence_only},
                 ],
                 None,
+            ),
+            (
+                "invalid traversal path",
+                [{"path": "docs/../docs/roadmap.md", "content": evidence_only}],
+                None,
+            ),
+            (
+                "malformed open-PR file entry",
+                [{"path": "docs/roadmap.md", "content": evidence_only}],
+                [{"number": 9, "title": "Roadmap work", "body": "", "headRefName": "work", "files": [123]}],
             ),
         ]
         for label, files, prs in cases:

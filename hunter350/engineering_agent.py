@@ -302,12 +302,18 @@ def _canonical_relative_path(value: object) -> str:
 
 
 def _canonical_path_set(values) -> set[str]:
+    """Canonicalize every path in a security-sensitive collection or fail closed.
+
+    Free-form task text is first reduced to path-like tokens by
+    ``_path_tokens``; those extracted tokens are then validated here without
+    silently discarding invalid entries.
+    """
+
+    if values is None or isinstance(values, (str, bytes, dict)):
+        raise EngineeringError("Invalid proposed path collection.")
     canonical: set[str] = set()
-    for value in values or []:
-        try:
-            canonical.add(_canonical_relative_path(value))
-        except EngineeringError:
-            continue
+    for value in values:
+        canonical.add(_canonical_relative_path(value))
     return canonical
 
 
@@ -456,12 +462,20 @@ def _open_pull_requests(path: str | Path | None = None) -> list[dict]:
     for item in data:
         if not isinstance(item, dict):
             raise EngineeringError("Open-PR overlap data contains a non-object entry.")
+        raw_files = item.get("files", [])
+        if not isinstance(raw_files, list):
+            raise EngineeringError("Open-PR overlap data contains a malformed files entry.")
         files: list[str] = []
-        for file_value in item.get("files") or []:
-            if isinstance(file_value, dict) and isinstance(file_value.get("path"), str):
-                files.append(_canonical_relative_path(file_value["path"]))
+        for file_value in raw_files:
+            if isinstance(file_value, dict):
+                file_path = file_value.get("path")
+                if not isinstance(file_path, str):
+                    raise EngineeringError("Open-PR overlap data contains a malformed file entry.")
+                files.append(_canonical_relative_path(file_path))
             elif isinstance(file_value, str):
                 files.append(_canonical_relative_path(file_value))
+            else:
+                raise EngineeringError("Open-PR overlap data contains a malformed file entry.")
         pull_requests.append(
             {
                 "number": item.get("number"),
@@ -498,6 +512,12 @@ def _covered_register_ids(open_prs: list[dict]) -> set[str]:
 
 
 def _path_tokens(text: str) -> set[str]:
+    """Tolerantly extract path-like tokens from free-form task text.
+
+    Extraction is not validation: security-sensitive matching must pass these
+    tokens through ``_canonical_path_set`` and fail closed on invalid paths.
+    """
+
     paths = set()
     for match in re.findall(
         r"(?:hunter350|tests|docs|scripts|research)/[A-Za-z0-9_.\-/]+|"
@@ -513,8 +533,8 @@ def _matching_open_prs(text: str, open_prs: list[dict]) -> list[dict]:
     task_paths = _canonical_path_set(_path_tokens(text))
     matches: list[dict] = []
     for pull_request in open_prs:
-        pr_ids = _register_ids_in(_pr_search_text(pull_request))
         pr_paths = _canonical_path_set(pull_request.get("files", []))
+        pr_ids = _register_ids_in(_pr_search_text(pull_request))
         if (task_ids and task_ids.intersection(pr_ids)) or (
             task_paths and task_paths.intersection(pr_paths)
         ):
